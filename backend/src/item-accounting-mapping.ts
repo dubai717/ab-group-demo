@@ -1,4 +1,4 @@
-import { requireOk } from './core.js';
+import { ApiError } from './core.js';
 
 export const itemAccountFields = ['receivableId', 'revenueId', 'expenseId', 'payableId', 'taxAccountId', 'taxRate'] as const;
 const prefix = 'ledger-item-mapping:';
@@ -30,9 +30,8 @@ export function validItemAccounts(data: any, charts: any[], currency?: string) {
         chart.currency === code && chart.definition_id === data[field] && kinds.includes(chart.kind))));
 }
 
-export function companyItemData(definition: any, companyId: string, approved?: any) {
-    const original = !definition.mappingPending && (!definition.companyIds?.length || definition.companyIds.includes(companyId));
-    return approved ? { ...definition, ...approved } : original ? definition : null;
+export function companyItemData(definition: any, approved?: any) {
+    return approved ? { ...definition, ...approved, mappingPending:false } : definition.mappingPending ? null : definition;
 }
 
 export async function approvedItemMapping(c: any, cipher: any, itemId: string, companyId: string) {
@@ -40,6 +39,53 @@ export async function approvedItemMapping(c: any, cipher: any, itemId: string, c
     return row ? cipher.open(row.value.cipher) : undefined;
 }
 
+export async function itemAccountDefinitions(c:any){
+    const rows=(await c.query('select id,code,name_ar,name_en from ab.finance_accounts')).rows;
+    return new Map<string,{nameAr:string;nameEn:string;code:string}>(rows.map((row:any)=>[
+        row.id,{code:row.code,nameAr:row.name_ar,nameEn:row.name_en}
+    ]));
+}
+
+export function missingItemAccounts(data:any,charts:any[],definitions:Awaited<ReturnType<typeof itemAccountDefinitions>>,currency?:string){
+    const required=requiredItemAccounts(data);
+    const currencies=currency?[currency]:[...new Set(charts.map(chart=>chart.currency))];
+    const missingFor=(code:string)=>required.filter(([field,kinds])=>!charts.some(chart=>
+        chart.currency===code&&chart.definition_id===data[field]&&kinds.includes(chart.kind)));
+    const missing=currencies.length?currencies.map(missingFor).reduce((best,next)=>next.length<best.length?next:best):required;
+    return missing.map(([field])=>({field,...definitions.get(data[field])}));
+}
+
 export async function checkItemAccounts(c: any, data: any, companyId: string, currency?: string) {
-    requireOk(validItemAccounts(data, await itemAccountCharts(c, companyId), currency), 409, 'itemAccountingMappingPending');
+    const charts=await itemAccountCharts(c,companyId);
+    if(!data.mappingPending&&validItemAccounts(data,charts,currency))return;
+    throw Object.assign(new ApiError(409,'itemAccountingMappingPending'),{
+        missingAccounts:missingItemAccounts(data,charts,await itemAccountDefinitions(c),currency)
+    });
+}
+
+// Install only canonical group account definitions used by active shared items.
+// Bank accounts, company overrides, balances and posting configuration stay local.
+export async function setupSharedItemAccounts(c:any,cipher:any,tenantId:string,companyId:string,actorId:string){
+    if(!(await c.query("select to_regclass('ab.finance_items') ok")).rows[0].ok)return [];
+    const items=(await c.query("select payload_cipher from ab.finance_items where active and category<>'monthly_followup'")).rows;
+    const required=new Set<string>();
+    for(const row of items){
+        const data=cipher.open(row.payload_cipher);
+        if(data.mappingPending)continue;
+        for(const [field] of requiredItemAccounts(data))if(data[field])required.add(data[field]);
+    }
+    if(!required.size)return [];
+    return (await c.query(`insert into ab.finance_chart
+        (id,tenant_id,company_id,code,name_ar,name_en,kind,currency,created_by,definition_id)
+        select gen_random_uuid(),$1,$2,account.code||':'||source.currency,account.name_ar,account.name_en,
+               account.kind,source.currency,$3,account.id
+        from ab.finance_accounts account
+        join lateral (select distinct currency from ab.finance_chart chart
+            where chart.tenant_id=$1 and chart.definition_id=account.id and chart.active
+              and chart.kind=account.kind and chart.bank_account_id is null) source on true
+        where account.tenant_id=$1 and account.active and account.id=any($4::uuid[])
+          and not exists(select 1 from ab.finance_chart local where local.tenant_id=$1
+              and local.company_id=$2 and local.definition_id=account.id and local.currency=source.currency)
+        on conflict(tenant_id,company_id,code) do nothing returning id,definition_id,currency`,
+        [tenantId,companyId,actorId,[...required]])).rows;
 }

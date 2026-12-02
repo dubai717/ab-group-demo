@@ -88,7 +88,7 @@
         }
         catch (err) {
             if (n === epoch)
-                notice = message(err.message);
+                notice = [message(err.message),FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — ');
         }
         finally {
             if (n === epoch) {
@@ -257,7 +257,7 @@
         return d;
     };
     async function refresh() { book = null; await load(); }
-    function show(err) { notice = message(err.message); document.getElementById('ld-notice').textContent = notice; }
+    function show(err) { notice = [message(err.message),FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — '); document.getElementById('ld-notice').textContent = notice; }
     async function submit(form) {
         const key = form.dataset.ldForm, d = serialize(form), fd = new FormData(form);
         drafts[key] = { ...d };

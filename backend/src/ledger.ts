@@ -1,4 +1,4 @@
-import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
+import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
@@ -71,7 +71,7 @@ async function definitionReview(c:any,cipher:any,m:any,items:any[],definitions:M
         const accountsByItem=new Map(matches.map(row=>{
             const definition=definitions.get(row.id);
             const mappingsByCompany=scope.filter(co=>canInspect(row.id,co)).map(co=>
-                itemAccountMapping(companyItemData(definition,co,mappings.get(itemMappingKey(row.id,co)))||{}));
+                itemAccountMapping(companyItemData(definition,mappings.get(itemMappingKey(row.id,co)))||{}));
             return [row.id,mappingsByCompany] as const;
         }));
         const value=(row:any,key:string)=>{
@@ -89,7 +89,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         need(m, 'view', co);
         const tables = ['finance_accounts', 'finance_items', 'finance_chart', 'finance_funds', 'finance_vouchers', 'finance_deposits', 'finance_custody_transfers', 'finance_journals', 'finance_periods', 'finance_cards', 'finance_card_charges', 'finance_statements', 'finance_intercompany', 'finance_kpi_facts'];
         const out: any = { companyId: co, rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
-        const itemCharts=await itemAccountCharts(c,co);
+        const itemCharts=await itemAccountCharts(c,co),accountDefinitions=await itemAccountDefinitions(c);
         const mappings=new Map((await c.query("select key,value from ab.settings where key like 'ledger-item-mapping:%:'||$1",[co])).rows
             .map((row:any)=>[row.key,cipher.open(row.value.cipher)]));
         for (const tab of tables) {
@@ -105,11 +105,13 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                         (definition.permission&&!financeRight(m,definition.permission,co)))return [];
                     definitions.set(row.id,{...definition,mappingPending});
                     const override=mappings.get(itemMappingKey(row.id,co));
-                    const local=companyItemData({...definition,mappingPending},co,override);
+                    const local=companyItemData({...definition,mappingPending},override);
                     const canEdit=row.category!=='monthly_followup'&&!override&&definition.companyIds?.includes(co)&&
                         definition.companyIds.every((id:string)=>financeRight(m,'ledger_view',id)&&canChangeItem(m,id));
                     const details={...definition,...itemAccountMapping(local||{}),companyIds:canEdit?definition.companyIds:[co]};
-                    return [{...record,details,canEdit,mappingReady:!!local&&validItemAccounts(local,itemCharts)}];
+                    const mappingReady=!!local&&validItemAccounts(local,itemCharts);
+                    return [{...record,details,canEdit,mappingReady,mappingSource:override?'company':'group',
+                        missingAccounts:mappingReady?[]:missingItemAccounts(local||definition,itemCharts,accountDefinitions)}];
                 });
                 out.itemDefinitionReview=await definitionReview(c,cipher,m,out[tab],definitions);
                 continue;
@@ -158,6 +160,15 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.get('/api/ledger/card-charges/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_card_charges where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'cards', r.company_id); const rows = (await c.query('select * from ab.finance_card_splits where charge_id=$1', [r.id])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)); return { id: r.id, splits: rows }; }));
     app.get('/api/ledger/preferences', route(async (c: any, m: any, s: any) => { const r = (await c.query('select value from ab.settings where key=$1', ['ledger-prefs:' + s.user_id])).rows[0]; return r ? cipher.open(r.value.cipher) : {}; }));
     app.post('/api/ledger/preferences', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, tab: z.enum(['dashboard', 'invoices', 'collect', 'custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'reports', 'setup', 'import', 'closing', 'work', 'intercompany', 'reconciliation','priorities','compliance','entitlements','documents','receivables','cost-centres','taxes']), columns: z.array(z.string().max(60)).max(30).default([]) }).strict().parse(req.body); need(m, 'view', d.companyId); await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger-prefs:' + s.user_id, { cipher: cipher.seal(d) }]); return { saved: true }; }));
+    app.post('/api/ledger/accounts/setup-shared',route(async(c:any,m:any,s:any,req:any)=>{
+        const {companyId}=z.object({companyId:id}).strict().parse(req.body);
+        need(m,'view',companyId);
+        need(m,'account_manage',companyId);
+        company(m,companyId);
+        const accounts=await setupSharedItemAccounts(c,cipher,s.tenant_id,companyId,s.user_id);
+        if(accounts.length)await event(c,cipher,s,companyId,companyId,'shared_item_accounts_configured',null,{accounts});
+        return {installed:accounts.length};
+    }));
     app.post('/api/ledger/accounts', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({ code: z.string().trim().min(1).max(30), nameAr: text, nameEn: text, kind: z.enum(['asset', 'liability', 'equity', 'income', 'expense']), parentId: opt, eliminate: z.boolean().default(false), cashFlow: z.enum(['operating', 'investing', 'financing']).nullish(), companyIds: z.array(id).min(1).max(100), currency, bankAccountId: opt }).strict().parse(req.body);
         for (const co of d.companyIds) {
@@ -227,7 +238,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const definition=cipher.open(row.payload_cipher);
         if(definition.permission)requireOk(financeRight(m,definition.permission,d.companyId),403,'denied');
         const before=await approvedItemMapping(c,cipher,key,d.companyId), mapping=itemAccountMapping(d);
-        const existing=companyItemData(definition,d.companyId,before);
+        const existing=companyItemData(definition,before);
         if(existing&&itemAccountFields.some(field=>itemAccountMapping(existing)[field]!==mapping[field])){
             const used=(await c.query(`select 1 from ab.finance_invoice_links where company_id=$1 and item_id=$2
                 union all select 1 from ab.finance_receipts where company_id=$1 and item_id=$2
@@ -239,7 +250,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const account=(await c.query('select kind from ab.finance_accounts where id=$1',[mapping.revenueId])).rows[0];
             requireOk(account?.kind==='liability',422,'principalMappingReviewRequired');
         }
-        await checkItemAccounts(c,{...definition,...mapping},d.companyId,d.currency);
+        await checkItemAccounts(c,{...definition,...mapping,mappingPending:false},d.companyId,d.currency);
         await c.query('insert into ab.settings values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
             [s.tenant_id,itemMappingKey(key,d.companyId),{cipher:cipher.seal(mapping)}]);
         await event(c,cipher,s,d.companyId,key,'item_mapping_approved',existing?itemAccountMapping(existing):null,mapping);
@@ -255,9 +266,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             need(m,'view',co);
             requireOk(creating?financeRight(m,'ledger_item_manage',co)||financeRight(m,'ledger_item_create',co):canChangeItem(m,co));
         }
-        for (const k of ['receivableId', 'revenueId', 'expenseId', 'payableId', 'taxAccountId'])
-            if (d[k])
-                {requireOk((await c.query('select 1 from ab.finance_accounts where id=$1 and active', [d[k]])).rowCount,422,'accountMappingRequired');for(const co of d.companyIds)requireOk((await c.query('select 1 from ab.finance_chart where definition_id=$1 and company_id=$2 and active',[d[k],co])).rowCount,422,'accountMappingRequired');}
+        for(const key of itemAccountFields){
+            if(key==='taxRate'||!d[key])continue;
+            requireOk((await c.query('select 1 from ab.finance_accounts where id=$1 and active',[d[key]])).rowCount,422,'accountMappingRequired');
+            if(m.actor.roleId!=='owner')for(const co of d.companyIds)
+                requireOk((await c.query('select 1 from ab.finance_chart where definition_id=$1 and company_id=$2 and active',[d[key],co])).rowCount,422,'accountMappingRequired');
+        }
         if(!hasMapping)return true;
         requireOk(!d.invoice || d.receivableId && d.revenueId, 422, 'accountMappingRequired');
         requireOk(!d.payment || d.expenseId && d.payableId, 422, 'accountMappingRequired');
@@ -447,6 +461,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         for (const selectedItem of selected) {
             const it = await item(c, cipher, m, selectedItem.itemId, d.companyId);
             requireOk(it.data.receipt, 403, 'denied');
+            await checkItemAccounts(c,it.data,d.companyId,d.currency);
             const key = randomUUID(), n = await number(c, s.tenant_id, 'receipt'), state = d.method === 'cheque'||deferUntilDeposit ? 'Pending' : 'Cleared';
             await c.query('insert into ab.finance_receipts(id,tenant_id,company_id,holder_id,amount,currency,kind,cheque_id,reference,created_by,item_id,batch_id,customer_id,vehicle_id,receipt_number,received_on,payment_state,payload_cipher'+corporateColumn+')values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18'+(d.contractingCompanyId?',$19':'')+')', [key, s.tenant_id, d.companyId, s.user_id, selectedItem.amount, d.currency, d.method, chequeId, 'RC-' + n, s.user_id, it.id, batchId, d.customerId, selectedItem.invoiceId?selectedItem.vehicleId:d.vehicleId || null, n, d.receivedOn, state, cipher.seal({ override: d.overridePriority, reason: d.reason,originalReference:d.originalReference,...(deferUntilDeposit?{deferUntilDeposit:true,invoiceAllocations:[{invoiceId:selectedItem.invoiceId,amount:selectedItem.amount}]}:{}),...((selectedItem.invoiceId||d.targetInvoiceId)?{targetInvoiceId:selectedItem.invoiceId||d.targetInvoiceId}:{}),...(d.allocations?{invoiceAllocations:d.allocations.filter((a:any)=>due.find((b:any)=>b.id===a.invoiceId)?.item_id===it.id)}:{}) }),...(d.contractingCompanyId?[d.contractingCompanyId]:[])]);
             const r = (await c.query('select * from ab.finance_receipts where id=$1', [key])).rows[0];
