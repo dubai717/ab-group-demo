@@ -1,3 +1,4 @@
+import {collectionAccount,effectiveCollectionSettings} from './ledger-collection-settings.js';
 import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {reversalCostCentre} from './cost-centres.js';
 import {contractingParty,exactFinancialParty} from './contracting-access.js';
@@ -36,7 +37,7 @@ export async function event(c: any, cipher: any, s: any, co: string, entity: str
 }
 export async function notify(c: any, s: any, co: string, entity: string, action: string, key: string) { await c.query(`insert into ab.finance_notifications(id,tenant_id,company_id,user_id,action,event_key,entity_id)select gen_random_uuid(),u.tenant_id,$1,u.id,$2,$3,$4 from ab.users u where u.tenant_id=$5 and u.status='Active' and (u.role_id='owner' or exists(select 1 from ab.finance_notification_rules r where r.user_id=u.id and r.company_id=$1 and r.action=$2))on conflict(tenant_id,user_id,event_key)do nothing`, [co, action, 'ledger:' + co + ':' + key, entity, s.tenant_id]); }
 export async function fact(c: any, cipher: any, s: any, co: string, employee: string, kind: string, key: string, amount: string | null, payload: any) { const result = await c.query('insert into ab.finance_kpi_facts(id,tenant_id,company_id,employee_id,kind,source_key,amount,payload_cipher,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9)on conflict(tenant_id,source_key)do nothing returning id', [randomUUID(), s.tenant_id, co, employee, kind, key, amount, cipher.seal({ actorType: s.actor_type || 'user', ...payload }), s.user_id]); return result.rows[0]?.id; }
-export async function config(c: any, cipher: any, co: string) { const r = (await c.query('select value from ab.settings where key=$1', ['ledger:' + co])).rows[0]; return r ? cipher.open(r.value.cipher) : {}; }
+export const config=effectiveCollectionSettings;
 export async function chart(c: any, co: string, currency: string, id: string, kind?: string) { const r = (await c.query('select c.*,a.active definition_active from ab.finance_chart c left join ab.finance_accounts a on a.id=c.definition_id where c.id=$1', [id])).rows[0]; requireOk(r && r.active && r.definition_active !== false && r.company_id === co && r.currency === currency && (!kind || r.kind === kind), 422, 'accountMappingRequired'); return r; }
 export async function resolve(c: any, co: string, currency: string, definition: string) { const r = (await c.query('select id from ab.finance_chart where company_id=$1 and currency=$2 and definition_id=$3', [co, currency, definition])).rows[0]; requireOk(r, 422, 'accountMappingRequired'); return chart(c, co, currency, r.id); }
 export async function item(c: any, cipher: any, m: any, id: string, co: string, allowInactive = false) {
@@ -183,7 +184,7 @@ export async function allocateReceipt(c: any, s: any, r: any, cipher: any) {
 export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, method: string, date: string) {
     const it = await item(c, cipher, m, r.item_id, r.company_id, true);
     await checkItemAccounts(c,it.data,r.company_id,r.currency);
-    const cfg = await config(c, cipher, r.company_id), debit = await chart(c, r.company_id, r.currency, method === 'cash' ? cfg.custodyAccountId : cfg.chequeTransitAccountId, 'asset'), ar = await resolve(c, r.company_id, r.currency, it.data.receivableId), credit = await chart(c, r.company_id, r.currency, cfg.customerCreditAccountId, 'liability');
+    const cfg = await config(c, cipher, r.company_id), debit = await chart(c, r.company_id, r.currency, collectionAccount(cfg,r.company_id,method==='cash'?'custodyAccountId':'chequeTransitAccountId'), 'asset'), ar = await resolve(c, r.company_id, r.currency, it.data.receivableId), credit = await chart(c, r.company_id, r.currency, collectionAccount(cfg,r.company_id,'customerCreditAccountId'), 'liability');
     const extra = await allocateReceipt(c, s, r, cipher), settled = L.units(r.amount) - extra, lines = [line(debit, L.units(r.amount))];
     if (settled)
         lines.push(line(ar, -settled));

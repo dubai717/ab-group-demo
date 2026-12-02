@@ -88,7 +88,7 @@
         }
         catch (err) {
             if (n === epoch)
-                notice = [message(err.message),FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — ');
+                notice = collectionError(err);
         }
         finally {
             if (n === epoch) {
@@ -216,7 +216,41 @@
             ?'<p>'+e(t('الدفعة معتمدة','Batch completed'))+'</p>'
             :rows.some(r=>!r.error)&&allowed(importRights[importType])?btn('import-commit',t('اعتماد السجلات الصحيحة','Commit valid records')):'');
     }
-    function setup() { const a = defs(), charts = accountOptions(); return form('account', t('حساب موحد — مرتبط بالشركات المختارة', 'Shared account — mapped to selected companies'), [f('code', 'الرمز', 'Code'), f('nameAr', 'الاسم العربي', 'Arabic name'), f('nameEn', 'الاسم الإنجليزي', 'English name'), f('kind', 'الطبيعة', 'Nature', 'select', 'asset', choice(['asset', 'liability', 'equity', 'income', 'expense'])), f('parentId', 'حساب رئيسي (اختياري)', 'Parent (optional)', 'select', '', a, false), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('bankAccountId', 'ربط حساب بنكي (اختياري)', 'Map existing bank (optional)', 'select', '', book.banks, false), f('eliminate', 'حساب متبادل بين الشركات', 'Intercompany elimination account', 'checkbox', false)], undefined, 'account_manage') + form('config', t('ربط عهدة الشركة والتقويم', 'Company custody mappings and calendar'), [f('currency', 'العملة', 'Currency', 'text', 'AED'), f('custodyAccountId', 'حساب عهدة النقد', 'Cash custody account', 'select', book.config.custodyAccountId || '', charts), f('chequeTransitAccountId', 'حساب الشيكات قيد التحصيل', 'Cheque transit account', 'select', book.config.chequeTransitAccountId || '', charts), f('depositBankAccountId','حساب الإيداع المعتمد (اختياري)','Approved deposit account (optional)','select',book.config.depositBankAccountId||'',book.banks,false), f('customerCreditAccountId', 'أمانات وأرصدة العملاء الدائنة', 'Customer credit/liability', 'select', book.config.customerCreditAccountId || '', charts), f('automaticFinanceJobs', 'تمكين الجدولة للشركة بعد تفعيل عامل الخادم', 'Enable company scheduling after server worker activation', 'checkbox', book.config.automaticFinanceJobs || false), f('depositDays', 'مهلة الإيداع بأيام العمل', 'Deposit working days', 'number', book.config.depositDays || 1), f('holidays', 'العطلات: تاريخ واحد في كل سطر', 'Holidays: one date per line', 'textarea', (book.config.holidays || []).join('\n'), null, false)], undefined, 'configure'); }
+    const collectionFieldLabels={currency:['العملة','Currency'],custodyAccountId:['حساب عهدة النقد','Cash custody account'],
+        chequeTransitAccountId:['الشيكات قيد التحصيل','Cheques in transit'],customerCreditAccountId:['أمانات العملاء','Customer credit account'],
+        depositDays:['مهلة الإيداع','Deposit deadline'],workdays:['أيام العمل','Workdays'],holidays:['العطلات','Holidays']};
+    const differencesText=rows=>(rows||[]).map(row=>(getLocale()==='ar'?row.nameAr||row.nameEn:row.nameEn||row.nameAr)
+        +' — '+row.fields.map(key=>t(...collectionFieldLabels[key])).join(' · ')).join('\n');
+    const collectionError=err=>{
+        const name=cap?.companies.find(company=>company.id===err.companyId);
+        return [message(err.message),name&&t(name.arabicName||name.englishName,name.englishName||name.arabicName),
+            FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — ');
+    };
+    function groupSetup(accounts){
+        const settings=book.collectionSettings,group=settings?.group||{},owner=ABCentral.actor.roleId==='owner';
+        const action=(key,ar,en)=>form(key,t(ar,en),[],t(ar,en),'configure');
+        const status=settings?.group?'<p>'+e(settings.localOverride?t('استثناء محلي محفوظ لهذه الشركة','Saved local exception for this company'):
+            t('الشركة ترث إعدادات المجموعة','This company inherits the group defaults'))+'</p>':'';
+        const differences=settings?.differences?.length?'<details><summary>'+t('اختلافات الشركات المحفوظة','Saved company differences')+
+            '</summary><p>'+e(differencesText(settings.differences)).replaceAll('\n','<br>')+'</p></details>':'';
+        const missing=book.config.missingCollectionAccounts?.length?'<p role="status">'+e(t('حسابات ناقصة للشركة','Missing company accounts')+
+            ' — '+FinancialPackageUI.missingAccountNames(book.config.missingCollectionAccounts))+'</p>':'';
+        const inherit=settings?.group&&settings.localOverride?action('config-inherit','استخدام إعدادات المجموعة مع إبقاء بنك الإيداع','Inherit group defaults and keep deposit bank'):'';
+        if(!owner)return status+missing+inherit;
+        return status+missing+differences+inherit+action('account-group-prepare','تجهيز الحسابات العامة الحالية لجميع الشركات','Prepare existing general accounts for all companies')+
+            form('config-group',t('الافتراضيات المحاسبية للمجموعة','Group collection defaults'),[
+                f('currency','العملة','Currency','text',group.currency||'AED'),
+                f('custodyDefinitionId','حساب عهدة النقد','Cash custody account','select',group.custodyDefinitionId||'',accounts),
+                f('chequeTransitDefinitionId','حساب الشيكات قيد التحصيل','Cheque transit account','select',group.chequeTransitDefinitionId||'',accounts),
+                f('customerCreditDefinitionId','أمانات العملاء','Customer credit account','select',group.customerCreditDefinitionId||'',accounts),
+                f('depositDays','مهلة الإيداع بأيام العمل','Deposit working days','number',group.depositDays||1),
+                f('workdays','أيام العمل (0 الأحد إلى 6 السبت)','Workdays (0 Sunday to 6 Saturday)','text',(group.workdays||[1,2,3,4,5]).join(',')),
+                f('holidays','العطلات: تاريخ واحد في كل سطر','Holidays: one date per line','textarea',(group.holidays||[]).join('\n'),null,false)
+            ],t('مراجعة وحفظ للمجموعة','Review and save for group'),'configure');
+    }
+    function setup() { const a = defs(), charts = accountOptions(); return groupSetup(a)+form('config-bank',t('بنك الإيداع لهذه الشركة','Deposit bank for this company'),[
+        f('depositBankAccountId','حساب الإيداع المعتمد (اختياري)','Approved deposit account (optional)','select',book.config.depositBankAccountId||'',book.banks,false)
+    ],t('حفظ بنك الشركة','Save company bank'),'configure')+form('account', t('حساب عام للمجموعة أو حساب خاص للشركة', 'Group account or company-specific account'), [...(ABCentral.actor.roleId==='owner'?[f('scope','نطاق الحساب','Account scope','select','group',[{id:'group',name:t('المجموعة','Group')},{id:'company',name:t('الشركة فقط','Company only')}])]:[]),f('code', 'الرمز', 'Code'), f('nameAr', 'الاسم العربي', 'Arabic name'), f('nameEn', 'الاسم الإنجليزي', 'English name'), f('kind', 'الطبيعة', 'Nature', 'select', 'asset', choice(['asset', 'liability', 'equity', 'income', 'expense'])), f('parentId', 'حساب رئيسي (اختياري)', 'Parent (optional)', 'select', '', a, false), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('bankAccountId', 'ربط حساب بنكي (اختياري)', 'Map existing bank (optional)', 'select', '', book.banks, false), f('eliminate', 'حساب متبادل بين الشركات', 'Intercompany elimination account', 'checkbox', false)], undefined, 'account_manage') + form('config', t('استثناء العهدة والتقويم للشركة', 'Company custody and calendar exception'), [f('currency', 'العملة', 'Currency', 'text', 'AED'), f('custodyAccountId', 'حساب عهدة النقد', 'Cash custody account', 'select', book.config.custodyAccountId || '', charts), f('chequeTransitAccountId', 'حساب الشيكات قيد التحصيل', 'Cheque transit account', 'select', book.config.chequeTransitAccountId || '', charts), f('customerCreditAccountId', 'أمانات وأرصدة العملاء الدائنة', 'Customer credit/liability', 'select', book.config.customerCreditAccountId || '', charts), f('automaticFinanceJobs', 'تمكين الجدولة للشركة بعد تفعيل عامل الخادم', 'Enable company scheduling after server worker activation', 'checkbox', book.config.automaticFinanceJobs || false), f('depositDays', 'مهلة الإيداع بأيام العمل', 'Deposit working days', 'number', book.config.depositDays || 1), f('workdays','أيام العمل (0 الأحد إلى 6 السبت)','Workdays (0 Sunday to 6 Saturday)','text',(book.config.workdays||[1,2,3,4,5]).join(',')), f('holidays', 'العطلات: تاريخ واحد في كل سطر', 'Holidays: one date per line', 'textarea', (book.config.holidays || []).join('\n'), null, false)], undefined, 'configure'); }
     function renderNavigation() {
         return `<nav class="ld-navigation" dir="${getLocale() === 'ar' ? 'rtl' : 'ltr'}" aria-label="${t('أقسام الإدارة المالية', 'Financial management sections')}">
             ${navigationGroups.map(({ titles, tabs }) => `<section class="ld-navigation-group" aria-label="${e(t(...titles))}">
@@ -257,7 +291,7 @@
         return d;
     };
     async function refresh() { book = null; await load(); }
-    function show(err) { notice = [message(err.message),FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — '); document.getElementById('ld-notice').textContent = notice; }
+    function show(err) { notice = collectionError(err); document.getElementById('ld-notice').textContent = notice; }
     async function submit(form) {
         const key = form.dataset.ldForm, d = serialize(form), fd = new FormData(form);
         drafts[key] = { ...d };
@@ -464,16 +498,32 @@
         }
         if (key === 'account') {
             endpoint = 'accounts';
-            payload = { ...d, companyIds: [co], eliminate: d.eliminate };
+            payload = { ...d, scope:d.bankAccountId?'company':d.scope||'company', companyIds: [co], eliminate: d.eliminate };
         }
         if (key === 'item') {
             endpoint = 'items';
             payload = { ...d, companyIds: [co], priority: Number(d.priority), annualMonth: Number(d.annualMonth), active: true, methods: ['manual', 'automatic', 'bulk'] };
         }
-        if (key === 'config') {
-            endpoint = 'configuration';
-            payload = { ...d, companyId: co, depositBankAccountId:d.depositBankAccountId||null, depositDays: Number(d.depositDays), workdays: book.config.workdays || [1, 2, 3, 4, 5], holidays: d.holidays.split(/\r?\n/).map(x => x.trim()).filter(Boolean) };
+        if (key === 'config'||key==='config-group') {
+            const choices={...d,depositDays:Number(d.depositDays),workdays:d.workdays.split(/[,،\s]+/).filter(Boolean).map(Number),
+                holidays:d.holidays.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)};
+            if(key==='config-group'){
+                endpoint='configuration/group';
+                payload=choices;
+                const draft=await api('configuration/group-preview?'+new URLSearchParams({companyId:co,draft:JSON.stringify(payload)}));
+                if(!confirm([t('حفظ الافتراضيات مع إبقاء استثناءات الشركات؟','Save defaults and retain company exceptions?'),
+                    differencesText(draft.differences)].filter(Boolean).join('\n\n')))return;
+            }else{
+                endpoint='configuration';
+                payload={...choices,companyId:co};
+            }
         }
+        if(key==='config-bank'){endpoint='configuration/bank';payload={companyId:co,depositBankAccountId:d.depositBankAccountId||null};}
+        if(key==='config-inherit'){
+            if(!confirm(t('استبدال استثناء العهدة والتقويم بافتراضيات المجموعة لهذه الشركة؟','Replace this company’s custody and calendar exception with group defaults?')))return;
+            endpoint='configuration/inherit';payload={companyId:co};
+        }
+        if(key==='account-group-prepare'){endpoint='accounts/prepare-group';payload={};}
         if (key === 'report') {
             drafts.report = { ...d, companies: fd.getAll('reportCompany').join(',') || co };
             await loadReport('json', 0);

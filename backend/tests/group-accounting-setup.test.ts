@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ledgerFixture } from './ledger-fixture.js';
+
+test('group chart and collection defaults prepare existing and new companies without moving their balances', async () => {
+    const f = await ledgerFixture();
+    try {
+        const account = (code: string, scope?: 'group' | 'company') => f.req('POST', '/api/ledger/accounts', {
+            code, scope, nameAr: code, nameEn: code, kind: 'income', companyIds: [f.co1], currency: 'AED'
+        });
+        const shared = await account('test-group-income', 'group');
+        const legacy = await account('test-legacy-income');
+        const local = await account('test-local-income', 'company');
+        const bank = await f.bank();
+        await f.req('POST', '/api/ledger/configuration', {
+            companyId: f.co1, currency: 'AED', custodyAccountId: f.accounts.custody.charts[f.co1],
+            chequeTransitAccountId: f.accounts.cheques.charts[f.co1], customerCreditAccountId: f.accounts.credit.charts[f.co1],
+            depositBankAccountId: bank.id, depositDays: 4
+        });
+        const item = await f.req('POST', '/api/ledger/items', {
+            nameAr: 'رسم تجريبي', nameEn: 'Synthetic group collection', category: 'general',
+            companyIds: [f.co1], invoice: true, receipt: true, payment: false, methods: ['manual'],
+            receivableId: f.accounts.ar.id, revenueId: shared.id
+        });
+        const defaults = {
+            currency: 'AED', custodyDefinitionId: f.accounts.custody.id, chequeTransitDefinitionId: f.accounts.cheques.id,
+            customerCreditDefinitionId: f.accounts.credit.id, depositDays: 2, workdays: [1, 2, 3, 4], holidays: ['2026-01-06']
+        };
+        const charts = async (definition: string) => (await f.admin.query(
+            'select id,company_id,code from ab.finance_chart where definition_id=$1 order by company_id', [definition])).rows;
+        const initial = await charts(legacy.id);
+        const preview = await f.req('GET', '/api/ledger/configuration/group-preview?companyId=' + f.co1
+            + '&draft=' + encodeURIComponent(JSON.stringify(defaults)));
+        assert.equal(preview.differences.length, 2);
+        assert(preview.differences.every((row: any) => row.fields.includes('depositDays') && !row.fields.includes('depositBankAccountId')));
+        await f.req('POST', '/api/ledger/configuration/group', defaults);
+        const co3 = (await f.req('POST', '/api/companies', {
+            arabicName: 'شركة اختبار جديدة', englishName: 'New synthetic group company', tradeLicenseNumber: 'GROUP-SETUP-NEW', status: 'Active'
+        })).id;
+        for (const definition of [legacy.id, shared.id]) {
+            const rows = await charts(definition);
+            assert.deepEqual(new Set(rows.map(row => row.company_id)), new Set([f.co1, f.co2, co3]));
+            assert.equal(rows.length, 3);
+            assert.equal(new Set(rows.map(row => row.code)).size, 1);
+        }
+        assert.deepEqual((await charts(legacy.id)).find(row => row.company_id === f.co1), initial[0]);
+        assert.deepEqual((await charts(local.id)).map(row => row.company_id), [f.co1]);
+        assert.equal((await f.req('POST', '/api/ledger/accounts/prepare-group', {})).installed, 0);
+
+        const book = (companyId: string) => f.req('GET', '/api/ledger/workbench?companyId=' + companyId);
+        const inherited = await book(co3);
+        assert.equal(inherited.config.depositDays, defaults.depositDays);
+        assert.deepEqual(inherited.config.workdays, defaults.workdays);
+        assert.deepEqual(inherited.config.holidays, defaults.holidays);
+        assert.equal(inherited.config.depositBankAccountId, undefined);
+        await f.req('POST', '/api/ledger/configuration/bank', {companyId: co3, depositBankAccountId: bank.id}, 422);
+        await f.req('POST', '/api/ledger/configuration/bank', {companyId: co3, depositBankAccountId: null});
+        assert.equal((await book(co3)).collectionSettings.localOverride, false);
+        assert.equal((await book(f.co2)).config.depositDays, 1);
+        assert.equal((await book(f.co1)).config.depositDays, 4);
+        await f.req('POST', '/api/ledger/configuration/inherit', {companyId: f.co1});
+        const inheritedWithBank = (await book(f.co1)).config;
+        assert.equal(inheritedWithBank.depositDays, defaults.depositDays);
+        assert.equal(inheritedWithBank.depositBankAccountId, bank.id);
+
+        for (const co of [f.co1, f.co2, co3]) {
+            const current = await book(co);
+            assert(current.finance_items.find((row: any) => row.id === item.id)?.mappingReady);
+        }
+        const journals = async () => (await f.admin.query('select distinct company_id from ab.finance_journals where company_id=any($1::uuid[])',
+            [[f.co1, f.co2, co3]])).rows.map(row => row.company_id);
+        assert.deepEqual(await journals(), []);
+        const invoice = await f.bill('300', item.id);
+        await f.collection('100', {targetInvoiceId: invoice.id, items: [{itemId: item.id, amount: '100'}]});
+        const rows = (await f.req('GET', '/api/ledger/invoices?companyId=' + f.co1)).rows;
+        assert.equal(rows.find((row: any) => row.id === invoice.id)?.outstanding, '200.000');
+        assert.deepEqual(await journals(), [f.co1]);
+
+        const employee = await f.employee();
+        await f.req('POST', '/api/users/' + employee.id + '/grants', {
+            action: 'ledger_view', scope: {type: 'company', id: f.co1}, delegable: false
+        });
+        await f.login(employee.username, employee.password);
+        await f.req('POST', '/api/ledger/accounts/prepare-group', {}, 403);
+        await f.req('POST', '/api/ledger/configuration/group', defaults, 403);
+        await f.req('GET', '/api/ledger/workbench?companyId=' + co3, undefined, 403);
+    } finally {
+        await f.close();
+    }
+});
