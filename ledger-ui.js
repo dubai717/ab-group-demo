@@ -17,7 +17,7 @@
     const label = k => labels[k] ? t(...labels[k]) : words[k] ? t(...words[k]) : k;
     Object.assign(words, { cash: ['نقد', 'Cash'], cheque: ['شيك', 'Cheque'], transfer: ['تحويل بنكي', 'Bank transfer'], manual: ['يدوي', 'Manual'], automatic: ['تلقائي بالأولوية', 'Automatic by priority'], monthly: ['شهري', 'Monthly'], annual: ['سنوي', 'Annual'], none: ['بدون تكرار', 'No recurrence'], trial: ['ميزان المراجعة', 'Trial balance'], balance: ['الميزانية العمومية', 'Balance sheet'], profit: ['الربح والخسارة', 'Profit and loss'], cashflow: ['حركات نقدية مصنفة', 'Classified cash movements'], ledger: ['الأستاذ العام', 'General ledger'], journal: ['اليومية', 'Journal'], receivables: ['المستحقات وأعمار الديون', 'Receivables and ageing'], custody: ['العهد', 'Custody'], vouchers: ['سندات الصرف', 'Payment vouchers'], cards: ['البطاقات', 'Cards'], kpi: ['وقائع الأداء', 'Performance facts'], vat: ['تقرير ضريبة إداري', 'Tax management report'], asset: ['أصل', 'Asset'], liability: ['التزام', 'Liability'], equity: ['حقوق الملكية', 'Equity'], income: ['إيراد', 'Income'], expense: ['مصروف', 'Expense'] });
     Object.assign(words, { collections: ['التحصيل الفعلي', 'Actual collections'], deposits: ['الإيداعات', 'Deposits'], cheques: ['الشيكات', 'Cheques'], funds: ['الصناديق', 'Funds'], intercompany: ['الحسابات المتقابلة', 'Intercompany'], installments: ['التمويلات والأقساط', 'Financing & installments'], adjustments: ['الخصومات والشطب', 'Credits & write-offs'], 'cost-centres':['مراكز التكلفة','Cost centres'],profitability: ['ربحية البنود', 'Item profitability'] });
-    const errors = {itemAccountingMappingPending:['بانتظار إعداد الربط المحاسبي','Awaiting accounting mapping'],invalidCostCentre:['اختر مركز تكلفة نشطاً تابعاً للشركة.','Choose an active cost centre for this company.'],amountMismatch:['مجموع المبالغ المختارة لا يطابق الإجمالي؛ راجع مبلغ كل سند والمبلغ المطلوب.','Selected receipt amounts do not match the total. Check each amount and the requested total.'],receiptMismatchReviewRequired:['توجد فروق في قراءة الإيصال؛ صحح بيانات الإيداع أو اطلب معالجة رقابية موثقة وفق كشف البنك.','Receipt facts differ. Correct the deposit or request a documented authorized resolution against the bank record.'],duplicateDepositEvidence:['صورة الإيصال مرتبطة بإيداع آخر؛ لم تُنشأ حركة أو عهدة جديدة.','This receipt image belongs to another deposit; no new movement or custody was created.'], ledgerSchemaPending: ['الترحيل المالي 012 لم يُعتمد أو يُطبّق بعد. تبقى الوحدات السابقة متاحة.', 'Financial migration 012 has not been approved/applied. Previous modules remain available.'], accountMappingRequired: ['أكمل ربط الحسابات المحاسبية لهذا البند والشركة والعملة.', 'Complete account mappings for this item, company and currency.'], priorityOverrideRequired: ['يوجد بند أعلى أولوية؛ استخدم التوزيع التلقائي أو تفويض تجاوز الأولوية مع السبب.', 'A higher priority item is due. Use automatic allocation or delegated override with a reason.'], documentQuarantined: ['المستند محجور حتى فحصه فعلياً.', 'Evidence is quarantined until actually scanned.'], periodClosed: ['الفترة المالية مغلقة؛ استخدم فترة مفتوحة.', 'Financial period is closed; use an open period.'], closingChecklistIncomplete: ['توجد التزامات أو مطابقات معلقة؛ راجع قائمة الإغلاق.', 'Outstanding obligations or reconciliations prevent closing.'], denied: ['الإجراء خارج نطاق التفويض.', 'Action is outside delegated scope.'], duplicate: ['المستند أو المرجع موجود؛ لم ينشأ تكرار.', 'Document/reference already exists; no duplicate created.'], insufficientCustody: ['الرصيد المتاح في العهدة غير كافٍ.', 'Available custody is insufficient.'], unresolvedDifference: ['توجد فروقات تحتاج مراجعة فعلية.', 'Unresolved differences require actual review.'] };
+    const errors = {usedAccountNatureImmutable:['طبيعة الحساب ثابتة لأنه مرتبط بإعداد محاسبي أو بحركة مالية. تقدر تعدّل الاسم أو حالة التفعيل.','The account nature is locked because the account is linked to accounting settings or a transaction. You can still edit its name or active status.'],itemAccountingMappingPending:['بانتظار إعداد الربط المحاسبي','Awaiting accounting mapping'],invalidCostCentre:['اختر مركز تكلفة نشطاً تابعاً للشركة.','Choose an active cost centre for this company.'],amountMismatch:['مجموع المبالغ المختارة لا يطابق الإجمالي؛ راجع مبلغ كل سند والمبلغ المطلوب.','Selected receipt amounts do not match the total. Check each amount and the requested total.'],receiptMismatchReviewRequired:['توجد فروق في قراءة الإيصال؛ صحح بيانات الإيداع أو اطلب معالجة رقابية موثقة وفق كشف البنك.','Receipt facts differ. Correct the deposit or request a documented authorized resolution against the bank record.'],duplicateDepositEvidence:['صورة الإيصال مرتبطة بإيداع آخر؛ لم تُنشأ حركة أو عهدة جديدة.','This receipt image belongs to another deposit; no new movement or custody was created.'], ledgerSchemaPending: ['الترحيل المالي 012 لم يُعتمد أو يُطبّق بعد. تبقى الوحدات السابقة متاحة.', 'Financial migration 012 has not been approved/applied. Previous modules remain available.'], accountMappingRequired: ['أكمل ربط الحسابات المحاسبية لهذا البند والشركة والعملة.', 'Complete account mappings for this item, company and currency.'], priorityOverrideRequired: ['يوجد بند أعلى أولوية؛ استخدم التوزيع التلقائي أو تفويض تجاوز الأولوية مع السبب.', 'A higher priority item is due. Use automatic allocation or delegated override with a reason.'], documentQuarantined: ['المستند محجور حتى فحصه فعلياً.', 'Evidence is quarantined until actually scanned.'], periodClosed: ['الفترة المالية مغلقة؛ استخدم فترة مفتوحة.', 'Financial period is closed; use an open period.'], closingChecklistIncomplete: ['توجد التزامات أو مطابقات معلقة؛ راجع قائمة الإغلاق.', 'Outstanding obligations or reconciliations prevent closing.'], denied: ['الإجراء خارج نطاق التفويض.', 'Action is outside delegated scope.'], duplicate: ['المستند أو المرجع موجود؛ لم ينشأ تكرار.', 'Document/reference already exists; no duplicate created.'], insufficientCustody: ['الرصيد المتاح في العهدة غير كافٍ.', 'Available custody is insufficient.'], unresolvedDifference: ['توجد فروقات تحتاج مراجعة فعلية.', 'Unresolved differences require actual review.'] };
     const message = x => errors[x] ? t(...errors[x]) : t('تعذر الحفظ. راجع البيانات والصلاحيات؛ بقيت المدخلات في النموذج.', 'Save failed. Check fields and permissions; input remains in this form.') + ' (' + x + ')';
     const api = async (path, method = 'GET', data, key) => {
         const n = epoch, who = ABCentral.actor?.id, r = await ABCentral.api('ledger/' + path, method, data, key);
@@ -144,7 +144,7 @@
         if (tab === 'setup')
             return FinancialPackageUI.itemPanel(packageContext()) +
                 '<h3>'+e(t('دليل الحسابات','Chart of accounts'))+'</h3>' +
-                table(book.finance_accounts, ['code', 'name_ar', 'name_en', 'kind', 'active'], r => allowed('account_manage') ? btn('account-edit', t('تعديل / تفعيل', 'Edit / activate'), r.id) : '') + setup();
+                table(book.finance_accounts, ['code', 'name_ar', 'name_en', 'kind', 'active'], r => allowed('account_manage') && !ABCentral.viewAs ? btn('account-open', t('فتح الحساب', 'Open account'), r.id) : '') + setup();
         if (tab === 'import') return accountingImportPanel();
         if (tab === 'closing')
             return form('closing-review', t('قائمة الإغلاق قبل الاعتماد', 'Closing checklist before approval'), [f('month', 'أول يوم من الشهر', 'First day of month', 'date', now().slice(0, 7) + '-01')], t('فحص النواقص', 'Review blockers'), 'close') + (report?.problems ? `<p>${Object.entries(report.problems).map(([k, n]) => e(k) + ': ' + e(n)).join(' | ') || t('اجتازت قائمة الفحص', 'Checklist passed')}</p>${report.canClose ? btn('close-confirm', t('اعتماد إغلاق الشهر', 'Approve monthly close')) : ''}` : '') + table(book.finance_periods, ['month', 'created_at']);
@@ -326,10 +326,6 @@
         if (key === 'credit-apply') {
             endpoint = 'credits/apply';
             payload = { ...d, companyId: co };
-        }
-        if (key === 'account-edit') {
-            endpoint = 'accounts/' + selected;
-            httpMethod = 'PATCH';
         }
         if (key === 'item-edit') {
             endpoint = 'items/' + selected;
@@ -706,9 +702,28 @@
                 }
                 if (action === 'credit-apply')
                     dialog(t('تطبيق أمانة سابقة دون قبض جديد', 'Apply existing customer credit without new money'), action, [...refFields(), f('sourceReceiptId', 'سند القبض الأصلي ذو الفائض', 'Original receipt containing excess credit'), ...itemFields(), ...amounts(), f('reason', 'السبب', 'Reason')]);
-                if (action === 'account-edit') {
-                    const a = book.finance_accounts.find(r => r.id === key);
-                    dialog(t('تعديل حساب دون تغيير طبيعته', 'Edit account without changing its nature'), action, [f('nameAr', 'الاسم العربي', 'Arabic name', 'text', a.name_ar), f('nameEn', 'الاسم الإنجليزي', 'English name', 'text', a.name_en), f('active', 'نشط', 'Active', 'checkbox', a.active)]);
+                if (action === 'account-open') {
+                    const account = book.finance_accounts.find(row => row.id === key);
+                    if (!account || !allowed('account_manage') || ABCentral.viewAs) return;
+                    CenterForms.form(t('تفاصيل الحساب', 'Account details') + ' · ' + account.code, [
+                        {name:'nameAr',ar:'الاسم العربي',en:'Arabic name',value:account.name_ar},
+                        {name:'nameEn',ar:'الاسم الإنجليزي',en:'English name',value:account.name_en},
+                        {name:'kind',ar:'الطبيعة',en:'Nature',value:account.kind,
+                            options:choice(['asset','liability','equity','income','expense'])},
+                        {name:'active',ar:'نشط',en:'Active',type:'checkbox',value:account.active}
+                    ], async (values, requestKey) => {
+                        try {
+                            const {kind,...details} = values;
+                            await api('accounts/' + account.id,'PATCH',
+                                kind===account.kind?details:{...details,kind},requestKey);
+                        } catch (err) {
+                            if (err.message === 'usedAccountNatureImmutable') throw Error(message(err.message));
+                            throw err;
+                        }
+                        notice = t('تم حفظ الحساب.', 'Account saved.');
+                        await refresh();
+                    });
+                    return;
                 }
                 if (action === 'item-edit') {
                     const a = book.finance_items.find(r => r.id === key);

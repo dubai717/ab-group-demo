@@ -88,3 +88,45 @@ test('group chart and collection defaults prepare existing and new companies wit
         await f.close();
     }
 });
+
+test('account nature can be corrected across the group before use and is protected after use', async () => {
+    const f = await ledgerFixture();
+    try {
+        const created = await f.req('POST', '/api/ledger/accounts', {
+            code:'3102', scope:'group', nameAr:'الأرباح المحتجزة', nameEn:'Retained Earnings',
+            kind:'asset', companyIds:[f.co1], currency:'AED'
+        });
+        const path = '/api/ledger/accounts/' + created.id;
+        const details = {nameAr:'الأرباح المحتجزة', nameEn:'Retained Earnings', active:true};
+        const linked = async () => (await f.admin.query(
+            'select id,company_id,kind from ab.finance_chart where definition_id=$1 order by company_id',
+            [created.id])).rows;
+        const initial = await linked();
+        assert.equal(initial.length,2);
+        await f.req('PATCH',path,{...details,kind:'equity'});
+        assert.deepEqual(await linked(),initial.map(row=>({...row,kind:'equity'})));
+        assert.equal((await f.admin.query('select code,kind from ab.finance_accounts where id=$1',
+            [created.id])).rows[0].code,'3102');
+
+        const mapping = await f.req('PATCH','/api/ledger/accounts/' + f.accounts.custody.id,
+            {...details,kind:'equity'},409);
+        assert.equal(mapping.error,'usedAccountNatureImmutable');
+
+        const entry = await f.req('POST','/api/ledger/journals',{
+            companyId:f.co2, currency:'AED', effectiveOn:f.date, reason:'Synthetic journal',
+            lines:[
+                {chartId:f.accounts.cash.charts[f.co2],debit:'10',credit:'0'},
+                {chartId:initial.find(row=>row.company_id===f.co2).id,debit:'0',credit:'10'}
+            ]
+        });
+        await f.req('POST','/api/ledger/journals/' + entry.id + '/post',{});
+        const used = await f.req('PATCH',path,{...details,kind:'asset'},409);
+        assert.equal(used.error,'usedAccountNatureImmutable');
+        await f.req('PATCH',path,{...details,nameEn:'Retained Earnings (updated)'});
+        assert.deepEqual(await linked(),initial.map(row=>({...row,kind:'equity'})));
+        assert.equal((await f.admin.query('select name_en,kind from ab.finance_accounts where id=$1',
+            [created.id])).rows[0].name_en,'Retained Earnings (updated)');
+    } finally {
+        await f.close();
+    }
+});

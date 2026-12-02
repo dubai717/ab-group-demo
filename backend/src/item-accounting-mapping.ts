@@ -78,8 +78,15 @@ export async function setupSharedItemAccounts(c:any,cipher:any,tenantId:string,c
     return prepareGroupChart(c,tenantId,companyId,actorId,[...required]);
 }
 
+export async function lockAccountNature(c:any,tenantId:string,exclusive=false){
+    const query=exclusive?'select pg_advisory_xact_lock(hashtextextended($1,0))':
+        'select pg_advisory_xact_lock_shared(hashtextextended($1,0))';
+    await c.query(query,[tenantId+':ledger-account-nature']);
+}
+
 export async function prepareGroupChart(c:any,tenantId:string,companyId:string,actorId:string,definitionIds:string[]|null=null){
     if(!(await c.query("select to_regclass('ab.finance_accounts') ok")).rows[0].ok)return [];
+    await lockAccountNature(c,tenantId);
     return (await c.query(`insert into ab.finance_chart
         (id,tenant_id,company_id,code,name_ar,name_en,kind,currency,created_by,definition_id)
         select gen_random_uuid(),$1,$2,account.code||':'||source.currency,account.name_ar,account.name_en,
