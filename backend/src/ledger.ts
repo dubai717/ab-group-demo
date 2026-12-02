@@ -1,5 +1,5 @@
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
-import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
+import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
@@ -23,6 +23,7 @@ import { customerCan } from './customers.js';
 import { number, today } from './vehicle-domain.js';
 import {createFinancialVoucher} from './ledger-domain.js';
 import { L, P, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
+const accountNature = z.enum(['asset', 'liability', 'equity', 'income', 'expense']);
 const id = z.uuid(), day = z.iso.date(), money = z.string().regex(/^\d{1,15}(\.\d{1,3})?$/), positive = money.refine(x => L.units(x) > 0n), currency = z.string().regex(/^[A-Z]{3}$/), text = z.string().trim().min(1).max(2000), opt = id.nullish();
 const invoiceSchema = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, itemId: id, amount: positive, currency, issuedOn: day, dueOn: day, sourceKey: z.string().trim().min(1).max(160), description: z.string().max(2000).default('') }).strict().refine(exactFinancialParty,'financialPartyRequired');
 const catalogueScopeReady=async(c:any)=>Boolean((await c.query(
@@ -146,8 +147,12 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
 export function registerLedger(app: any, call: any, cipher: any, options:any={}) {
     const route = (fn: any) => call(async (c: any, m: any, s: any, req: any) => {
         await ready(c);
-        if (req.method !== 'GET')
+        if (req.method !== 'GET') {
             requireOk(!!req.headers['idempotency-key'], 422, 'idempotencyRequired');
+            // Keep nature changes isolated while ledger writers resolve accounts and save their references.
+            await lockAccountNature(c,s.tenant_id,req.method==='PATCH' &&
+                /^\/api\/ledger\/accounts\/[^/?]+(?:\?|$)/.test(req.url) && req.body?.kind!==undefined);
+        }
         try {
             if(req.method!=='GET'&&/^\/api\/ledger\/(collections|custody|deposits)(\/|$)/.test(req.url))await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':canonical-cash-custody']);
             return await fn(c, m, s, req);
@@ -191,7 +196,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {installed:accounts.length};
     }));
     app.post('/api/ledger/accounts', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ code: z.string().trim().min(1).max(30), nameAr: text, nameEn: text, kind: z.enum(['asset', 'liability', 'equity', 'income', 'expense']), parentId: opt, eliminate: z.boolean().default(false), cashFlow: z.enum(['operating', 'investing', 'financing']).nullish(), companyIds: z.array(id).min(1).max(100), currency, bankAccountId: opt,scope:z.enum(['group','company']).optional() }).strict().parse(req.body);
+        const d = z.object({ code: z.string().trim().min(1).max(30), nameAr: text, nameEn: text, kind: accountNature, parentId: opt, eliminate: z.boolean().default(false), cashFlow: z.enum(['operating', 'investing', 'financing']).nullish(), companyIds: z.array(id).min(1).max(100), currency, bankAccountId: opt,scope:z.enum(['group','company']).optional() }).strict().parse(req.body);
         if(d.scope==='group'){
             requireOk(m.actor.roleId==='owner',403,'ownerOnly');
             requireOk(!d.bankAccountId,422,'invalidReference');
@@ -238,15 +243,43 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return { id: key, charts };
     }));
     app.patch('/api/ledger/accounts/:id', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ nameAr: text, nameEn: text, active: z.boolean() }).strict().parse(req.body), r = (await c.query('select * from ab.finance_accounts where id=$1', [id.parse(req.params.id)])).rows[0];
-        requireOk(r, 404, 'notFound');
-        const cos = (await c.query('select distinct company_id from ab.finance_chart where definition_id=$1', [r.id])).rows;
-        for (const co of cos)
-            need(m, 'account_manage', co.company_id);
-        requireOk(cos.length > 0);
-        await c.query('update ab.finance_accounts set name_ar=$2,name_en=$3,active=$4 where id=$1', [r.id, d.nameAr, d.nameEn, d.active]);
-        for (const co of cos)
-            await event(c, cipher, s, co.company_id, r.id, 'account_updated', { nameAr: r.name_ar, nameEn: r.name_en, active: r.active }, d);
+        const d = z.object({nameAr:text,nameEn:text,active:z.boolean(),kind:accountNature.optional()}).strict().parse(req.body);
+        const r = (await c.query('select * from ab.finance_accounts where id=$1 for update',[id.parse(req.params.id)])).rows[0];
+        requireOk(r,404,'notFound');
+        const charts = (await c.query('select id,company_id,bank_account_id,kind from ab.finance_chart where definition_id=$1 order by id for update',[r.id])).rows;
+        const companies = new Set<string>(charts.map((row:any)=>row.company_id));
+        for(const co of companies)need(m,'account_manage',co);
+        requireOk(companies.size>0);
+        const kind = d.kind ?? r.kind;
+        const reclassified = kind!==r.kind;
+        if(reclassified){
+            const chartIds = charts.map((row:any)=>row.id);
+            const used = (await c.query(`select exists(
+                select 1 from ab.finance_entries where chart_id=any($1::uuid[])
+                union all select 1 from ab.finance_funds where chart_id=any($1::uuid[])
+                union all select 1 from ab.finance_operations where counterpart_id=any($1::uuid[])
+                    or intercompany_from_id=any($1::uuid[]) or intercompany_to_id=any($1::uuid[])
+            ) used`,[chartIds])).rows[0].used;
+            requireOk(!used&&!charts.some((row:any)=>row.bank_account_id||row.kind==='bank'),409,'usedAccountNatureImmutable');
+            const settings = (await c.query(`select value->>'cipher' cipher from ab.settings
+                where key=$1 or key like 'ledger-item-mapping:%'
+                   or key ~ '^ledger:[0-9a-f-]{36}$'
+                   or key like 'financial-package-v1:monthly-followup:%'
+                union all select payload_cipher from ab.finance_items`,[groupCollectionKey])).rows;
+            const references = new Set([r.id,...chartIds]);
+            const fields = [...itemAccountFields,...Object.entries(collectionAccounts).flatMap(([field,[definition]])=>
+                [field,definition]),'incomeAccountId'];
+            requireOk(!settings.some(({cipher:payload}:any)=>{
+                const value = cipher.open(payload);
+                return fields.some(field=>references.has(value[field]));
+            }),409,'usedAccountNatureImmutable');
+        }
+        await c.query('update ab.finance_accounts set name_ar=$2,name_en=$3,active=$4,kind=$5 where id=$1',
+            [r.id,d.nameAr,d.nameEn,d.active,kind]);
+        if(reclassified)await c.query('update ab.finance_chart set kind=$2 where definition_id=$1',[r.id,kind]);
+        for(const co of companies)
+            await event(c,cipher,s,co,r.id,'account_updated',
+                {nameAr:r.name_ar,nameEn:r.name_en,active:r.active,kind:r.kind},{...d,kind});
         return { id: r.id };
     }));
     const itemSchema = z.object({ code: z.string().trim().min(1).max(40).optional(), nameAr: text, nameEn: text, category: z.string().min(1).max(100), priority: z.number().int().min(0).max(10000).default(100), active: z.boolean().default(true), companyIds: z.array(id).min(1).max(100), invoice: z.boolean(), receipt: z.boolean(), payment: z.boolean(), methods: z.array(z.enum(['manual', 'automatic', 'bulk'])).min(1), receivableId: opt, revenueId: opt, expenseId: opt, payableId: opt, permission: z.enum(L.rights).optional(), recurrence: z.enum(['none', 'monthly', 'annual', 'contract']).default('none'), annualMonth: z.number().int().min(0).max(12).default(0), recurrenceStart: day.optional(), recurringAmount: money.default('0'), templateItemId:id.optional(),recurrenceBinding:z.enum(['explicit','legacy']).optional(), dueDateBasis:z.enum(['relationship_start','vehicle_registration','specific']).optional(), taxAccountId: opt, taxRate: z.string().regex(/^\d{1,2}(\.\d{1,3})?$/).default('0') }).strict();

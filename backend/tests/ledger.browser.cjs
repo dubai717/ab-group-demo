@@ -17,6 +17,25 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
     else {
         await p.locator('#ld-company').waitFor();await p.evaluate(async co=>{LedgerUI.reset();await LedgerUI.openNotification(co);},f.otherCompanyId);await p.waitForFunction(co=>document.querySelector('#ld-company')?.value===co,f.otherCompanyId);
         await p.locator('#ld-company').selectOption(f.companyId);
+        await p.evaluate(async companyId=>ABCentral.api('ledger/accounts','POST',{
+            code:'3102',nameAr:'الأرباح المحتجزة',nameEn:'Retained Earnings',
+            kind:'asset',scope:'group',companyIds:[companyId],currency:'AED'
+        },crypto.randomUUID()),f.companyId);
+        await p.locator('[data-ld="reload"]').click();
+        await p.locator('[data-ld="tab"][data-id="setup"]').click();
+        const accountRow = p.locator('tr[data-register-open]').filter({has:p.getByRole('cell',{name:'3102',exact:true})});
+        await accountRow.getByRole('cell',{name:'3102',exact:true}).click();
+        const accountDialog = p.getByRole('dialog').filter({hasText:/تفاصيل الحساب|Account details/});
+        await accountDialog.waitFor();
+        assert.equal(await accountDialog.locator('[name="kind"]').inputValue(),'asset');
+        await accountDialog.locator('[name="kind"]').selectOption('equity');
+        await accountDialog.locator('[type="submit"]').click();
+        await accountDialog.waitFor({state:'hidden'});
+        await accountRow.getByRole('cell',{name:/حقوق الملكية|Equity/}).waitFor();
+        await accountRow.press('Enter');
+        await accountDialog.waitFor();
+        assert.equal(await accountDialog.locator('[name="kind"]').inputValue(),'equity');
+        await accountDialog.locator('[data-cancel]').click();
         await p.locator('[data-ld="tab"][data-id="invoices"]').click();
         const form = p.locator('[data-ld-form="invoice"]');
         await form.waitFor();
