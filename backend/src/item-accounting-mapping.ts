@@ -59,7 +59,7 @@ export async function checkItemAccounts(c: any, data: any, companyId: string, cu
     const charts=await itemAccountCharts(c,companyId);
     if(!data.mappingPending&&validItemAccounts(data,charts,currency))return;
     throw Object.assign(new ApiError(409,'itemAccountingMappingPending'),{
-        missingAccounts:missingItemAccounts(data,charts,await itemAccountDefinitions(c),currency)
+        companyId,missingAccounts:missingItemAccounts(data,charts,await itemAccountDefinitions(c),currency)
     });
 }
 
@@ -75,6 +75,11 @@ export async function setupSharedItemAccounts(c:any,cipher:any,tenantId:string,c
         for(const [field] of requiredItemAccounts(data))if(data[field])required.add(data[field]);
     }
     if(!required.size)return [];
+    return prepareGroupChart(c,tenantId,companyId,actorId,[...required]);
+}
+
+export async function prepareGroupChart(c:any,tenantId:string,companyId:string,actorId:string,definitionIds:string[]|null=null){
+    if(!(await c.query("select to_regclass('ab.finance_accounts') ok")).rows[0].ok)return [];
     return (await c.query(`insert into ab.finance_chart
         (id,tenant_id,company_id,code,name_ar,name_en,kind,currency,created_by,definition_id)
         select gen_random_uuid(),$1,$2,account.code||':'||source.currency,account.name_ar,account.name_en,
@@ -83,9 +88,13 @@ export async function setupSharedItemAccounts(c:any,cipher:any,tenantId:string,c
         join lateral (select distinct currency from ab.finance_chart chart
             where chart.tenant_id=$1 and chart.definition_id=account.id and chart.active
               and chart.kind=account.kind and chart.bank_account_id is null) source on true
-        where account.tenant_id=$1 and account.active and account.id=any($4::uuid[])
+        where account.tenant_id=$1 and account.active and ($4::uuid[] is null or account.id=any($4::uuid[]))
+          and not exists(select 1 from ab.settings policy where policy.tenant_id=$1
+              and policy.key='ledger-account-local:'||account.id::text)
+          and not exists(select 1 from ab.finance_chart bank where bank.tenant_id=$1
+              and bank.definition_id=account.id and bank.bank_account_id is not null)
           and not exists(select 1 from ab.finance_chart local where local.tenant_id=$1
               and local.company_id=$2 and local.definition_id=account.id and local.currency=source.currency)
         on conflict(tenant_id,company_id,code) do nothing returning id,definition_id,currency`,
-        [tenantId,companyId,actorId,[...required]])).rows;
+        [tenantId,companyId,actorId,definitionIds])).rows;
 }
