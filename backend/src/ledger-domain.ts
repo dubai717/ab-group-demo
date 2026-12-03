@@ -184,12 +184,24 @@ export async function allocateReceipt(c: any, s: any, r: any, cipher: any) {
 export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, method: string, date: string) {
     const it = await item(c, cipher, m, r.item_id, r.company_id, true);
     await checkItemAccounts(c,it.data,r.company_id,r.currency);
-    const cfg = await config(c, cipher, r.company_id), debit = await chart(c, r.company_id, r.currency, collectionAccount(cfg,r.company_id,method==='cash'?'custodyAccountId':'chequeTransitAccountId'), 'asset'), ar = await resolve(c, r.company_id, r.currency, it.data.receivableId), credit = await chart(c, r.company_id, r.currency, collectionAccount(cfg,r.company_id,'customerCreditAccountId'), 'liability');
+    const cfg = await config(c, cipher, r.company_id);
+    const postingAccount=async(field:'custodyAccountId'|'chequeTransitAccountId'|'customerCreditAccountId',kind:string)=>{
+        const ref=collectionAccount(cfg,r.company_id,field);
+        try{return await chart(c,r.company_id,r.currency,ref,kind);}
+        catch(error){
+            if(!(error instanceof ApiError)||error.message!=='accountMappingRequired')throw error;
+            const names=ref?(await c.query('select name_ar "nameAr",name_en "nameEn" from ab.finance_chart where id=$1 and company_id=$2',
+                [ref,r.company_id])).rows[0]:null;
+            throw Object.assign(new ApiError(409,'itemAccountingMappingPending'),{companyId:r.company_id,itemId:r.item_id,missingAccounts:[{field,...names}]});
+        }
+    };
+    const debit=await postingAccount(method==='cash'?'custodyAccountId':'chequeTransitAccountId','asset');
+    const ar=await resolve(c,r.company_id,r.currency,it.data.receivableId);
     const extra = await allocateReceipt(c, s, r, cipher), settled = L.units(r.amount) - extra, lines = [line(debit, L.units(r.amount))];
     if (settled)
         lines.push(line(ar, -settled));
     if (extra)
-        lines.push(line(credit, -extra));
+        lines.push(line(await postingAccount('customerCreditAccountId','liability'), -extra));
     await journal(c, cipher, s, r.company_id, date, r.currency, 'receipt:' + r.id, lines, { receiptId: r.id, excess: L.money(extra), method });
     return extra;
 }

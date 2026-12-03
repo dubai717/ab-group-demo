@@ -1422,3 +1422,18 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .ld-invoice-details::backdrop { background:#26171488; }
 .ld-invoice-details dt { font-weight:700; }
 .ld-invoice-details dd { margin:0 0 .65rem; overflow-wrap:anywhere; }
+
+[data-collection-register] fieldset {display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin-block:.75rem;}
+.ld-collection-dialog {width:min(75rem,calc(100% - 2rem));max-height:88vh;border:1px solid var(--line);border-radius:12px;padding:1rem;background:var(--panel);color:var(--text);}
+.ld-collection-dialog::backdrop {background:#26171488;}
+.ld-collection-dialog input[inputmode="decimal"] {min-width:6rem;}
+[data-cr-payment-error] {color:#8e231c;}
+.vehicle-licence-summary {min-inline-size:0;margin-block:12px;}
+[data-cu-register] [data-cu-heading="fileNumber"],
+[data-cu-register] [data-cu-file-number] {inline-size:9rem;isolation:isolate;background-clip:border-box;}
+[data-cu-register] [data-cu-heading="fileNumber"] {z-index:6;}
+[data-cu-register] [data-cu-file-number] {z-index:3;}
+.cr-due {display:inline-block;border-radius:999px;padding:.15rem .55rem;white-space:nowrap;margin-block:.1rem;background:#e7f1e5;color:#244429;}
+.cr-due-late {background:#f8ded8;color:#781d12;}
+.cr-due-today {background:#f7e8c8;color:#5c3a08;}
+.cr-due-future {background:#ece9e7;color:#3f3734;}

@@ -95,6 +95,11 @@ async function pinned(p,locale){
     await go(p,'vehicles');
     await p.locator('.vehicle-register-summary .customer-matrix').waitFor();
     assert.equal(await p.locator('.vehicle-register-summary thead th').count(),6);
+    const licences=p.locator('.vehicle-licence-summary');
+    await licences.locator('[data-licence-finance]').selectOption('cash');
+    const licenceCell=licences.locator('button[data-summary-finance=cash][data-summary-license]:not([data-summary-license=""])').first();
+    await licenceCell.waitFor();
+
     if(output)await p.screenshot({path:output+'/vehicles-'+locale+'-'+width+'.png',fullPage:true});
     await go(p,'customers');
     await summaries.locator('.customer-matrix').first().waitFor();
