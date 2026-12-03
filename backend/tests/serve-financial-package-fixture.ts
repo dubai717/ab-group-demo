@@ -24,9 +24,18 @@ for(const permission of [null,'ledger_item_create','ledger_item_edit']){
     }
     catalogueActors.push({username:actor.username,password:actor.password,permission});
 }
+let manualInvoice;
+if(process.env.AB_MANUAL_INVOICE_BROWSER==='1'){
+    const vehicle=await f.register((await f.request({financeType:'cash'})).id,{plate:'TEST-319'});
+    const item=await f.req('POST','/api/ledger/items',{
+        nameAr:'رسوم الأرقام',nameEn:'Number Charge',category:'general',companyIds:[f.co1],
+        invoice:true,receipt:true,payment:false,methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.income.id
+    });
+    manualInvoice={vehicleId:vehicle.id,itemId:item.id,otherCustomerId:f.client2};
+}
 await f.app.close();
 const app = await build({ pool: f.runtime, key: f.secret.key, origin: 'http://127.0.0.1:3646', secureCookies: false, auth: f.auth, objects: f.objects, scan: async () => 'clean' });
 await app.listen({ host: '127.0.0.1', port: 3646 });
-await writeFile('work/financial-package-fixture.json', JSON.stringify({ username: f.username, password: f.password, companyId: f.co1, customerId: f.client, invoiceId: bill?.id, bankId:bank.id, catalogueActors, scopedItemId:scopedItem.id, itemId: f.items.salik, proofId: proof, receivableId: f.accounts.ar.id, incomeId: f.accounts.income.id }), { mode: 0o600 });
+await writeFile('work/financial-package-fixture.json', JSON.stringify({ username: f.username, password: f.password, companyId: f.co1, customerId: f.client, invoiceId: bill?.id, bankId:bank.id, catalogueActors, manualInvoice, scopedItemId:scopedItem.id, itemId: f.items.salik, proofId: proof, receivableId: f.accounts.ar.id, incomeId: f.accounts.income.id }), { mode: 0o600 });
 console.log('SYNTHETIC_FINANCIAL_PACKAGE_READY');
 process.on('SIGTERM', async () => { await app.close(); await f.close(); process.exit(0); });

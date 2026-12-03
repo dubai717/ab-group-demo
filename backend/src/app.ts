@@ -220,8 +220,8 @@ export async function build(options: Options) {
       requireOk(!dashboardProjection||['GET','HEAD'].includes(req.method),403,'dashboardPreviewReadOnly');
       if(req.body)req.body=normalizeContactPayload(req.body);
       return transaction(pool, s.tenant_id, s.user_id, async (c) => {
-        // Personnel export contains personal contact data; never cache the file in request_dedup.
-        const key = s.viewAs || dashboardProjection || req.method === "GET" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
+        // Personnel exports are never cached. Manual invoice replays recheck scope and read the invoice itself.
+        const key = s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
         const fingerprint = cipher.digest(
           req.method + req.url + JSON.stringify(req.body || null),
         );

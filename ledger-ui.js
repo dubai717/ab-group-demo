@@ -3,6 +3,8 @@
     'use strict';
     let preferencesLoaded = false;
     let cap = null, book = null, co = '', tab = 'dashboard', actor = '', epoch = 0, busy = false, notice = '', customers = [], vehicles = [], docs = [], bills = [], report = null, preview = null, selected = '', drafts = {}, context = null, importJob = null, importType = 'invoice';
+    const invoiceDrafts = new Map();
+    const manual = () => { if (!invoiceDrafts.has(co)) invoiceDrafts.set(co, {}); return invoiceDrafts.get(co); };
     const t = (a, b) => getLocale() === 'ar' ? a : b, e = x => WorkspaceUI.esc(x ?? ''), now = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date()), L = LedgerPolicy;
     const labels = { receivables:['مستحقات العملاء','Customer receivables'], dashboard: ['الرقابة المالية', 'Financial control'], invoices: ['الفواتير', 'Invoices'], collect: ['تنظيم التحصيل', 'Organize collection'], custody: ['العهد والتسليم', 'Custody & handover'], deposits: ['الإيداعات', 'Deposits'], vouchers: ['سندات الصرف المعلقة', 'Pending payment vouchers'], funds: ['الصناديق والنثريات', 'Funds & petty cash'], cards: ['بطاقات الائتمان', 'Credit cards'], journals: ['القيود', 'Journals'], reports: ['القوائم والتقارير', 'Statements & reports'], work: ['Work Amount', 'Work Amount'], intercompany: ['التحويلات بين الشركات', 'Intercompany transfers'], reconciliation: ['المطابقة البنكية والبطاقات', 'Bank/card reconciliation'], setup: ['دليل الحسابات والبنود', 'Accounts & financial items'], import: ['استيراد المستندات المحاسبية', 'Accounting document import'], closing: ['الإغلاق المالي', 'Financial closing'] };
     Object.assign(labels,FinancialPackageUI.names);
@@ -18,9 +20,15 @@
     Object.assign(words, { cash: ['نقد', 'Cash'], cheque: ['شيك', 'Cheque'], transfer: ['تحويل بنكي', 'Bank transfer'], manual: ['يدوي', 'Manual'], automatic: ['تلقائي بالأولوية', 'Automatic by priority'], monthly: ['شهري', 'Monthly'], annual: ['سنوي', 'Annual'], none: ['بدون تكرار', 'No recurrence'], trial: ['ميزان المراجعة', 'Trial balance'], balance: ['الميزانية العمومية', 'Balance sheet'], profit: ['الربح والخسارة', 'Profit and loss'], cashflow: ['حركات نقدية مصنفة', 'Classified cash movements'], ledger: ['الأستاذ العام', 'General ledger'], journal: ['اليومية', 'Journal'], receivables: ['المستحقات وأعمار الديون', 'Receivables and ageing'], custody: ['العهد', 'Custody'], vouchers: ['سندات الصرف', 'Payment vouchers'], cards: ['البطاقات', 'Cards'], kpi: ['وقائع الأداء', 'Performance facts'], vat: ['تقرير ضريبة إداري', 'Tax management report'], asset: ['أصل', 'Asset'], liability: ['التزام', 'Liability'], equity: ['حقوق الملكية', 'Equity'], income: ['إيراد', 'Income'], expense: ['مصروف', 'Expense'] });
     Object.assign(words, { collections: ['التحصيل الفعلي', 'Actual collections'], deposits: ['الإيداعات', 'Deposits'], cheques: ['الشيكات', 'Cheques'], funds: ['الصناديق', 'Funds'], intercompany: ['الحسابات المتقابلة', 'Intercompany'], installments: ['التمويلات والأقساط', 'Financing & installments'], adjustments: ['الخصومات والشطب', 'Credits & write-offs'], 'cost-centres':['مراكز التكلفة','Cost centres'],profitability: ['ربحية البنود', 'Item profitability'] });
     const errors = {usedAccountNatureImmutable:['طبيعة الحساب ثابتة لأنه مرتبط بإعداد محاسبي أو بحركة مالية. تقدر تعدّل الاسم أو حالة التفعيل.','The account nature is locked because the account is linked to accounting settings or a transaction. You can still edit its name or active status.'],itemAccountingMappingPending:['بانتظار إعداد الربط المحاسبي','Awaiting accounting mapping'],invalidCostCentre:['اختر مركز تكلفة نشطاً تابعاً للشركة.','Choose an active cost centre for this company.'],amountMismatch:['مجموع المبالغ المختارة لا يطابق الإجمالي؛ راجع مبلغ كل سند والمبلغ المطلوب.','Selected receipt amounts do not match the total. Check each amount and the requested total.'],receiptMismatchReviewRequired:['توجد فروق في قراءة الإيصال؛ صحح بيانات الإيداع أو اطلب معالجة رقابية موثقة وفق كشف البنك.','Receipt facts differ. Correct the deposit or request a documented authorized resolution against the bank record.'],duplicateDepositEvidence:['صورة الإيصال مرتبطة بإيداع آخر؛ لم تُنشأ حركة أو عهدة جديدة.','This receipt image belongs to another deposit; no new movement or custody was created.'], ledgerSchemaPending: ['الترحيل المالي 012 لم يُعتمد أو يُطبّق بعد. تبقى الوحدات السابقة متاحة.', 'Financial migration 012 has not been approved/applied. Previous modules remain available.'], accountMappingRequired: ['أكمل ربط الحسابات المحاسبية لهذا البند والشركة والعملة.', 'Complete account mappings for this item, company and currency.'], priorityOverrideRequired: ['يوجد بند أعلى أولوية؛ استخدم التوزيع التلقائي أو تفويض تجاوز الأولوية مع السبب.', 'A higher priority item is due. Use automatic allocation or delegated override with a reason.'], documentQuarantined: ['المستند محجور حتى فحصه فعلياً.', 'Evidence is quarantined until actually scanned.'], periodClosed: ['الفترة المالية مغلقة؛ استخدم فترة مفتوحة.', 'Financial period is closed; use an open period.'], closingChecklistIncomplete: ['توجد التزامات أو مطابقات معلقة؛ راجع قائمة الإغلاق.', 'Outstanding obligations or reconciliations prevent closing.'], denied: ['الإجراء خارج نطاق التفويض.', 'Action is outside delegated scope.'], duplicate: ['المستند أو المرجع موجود؛ لم ينشأ تكرار.', 'Document/reference already exists; no duplicate created.'], insufficientCustody: ['الرصيد المتاح في العهدة غير كافٍ.', 'Available custody is insufficient.'], unresolvedDifference: ['توجد فروقات تحتاج مراجعة فعلية.', 'Unresolved differences require actual review.'] };
+    Object.assign(errors,{
+        invalid:['راجع قيمة الحقل المحدد.','Check the highlighted field.'],
+        invalidItem:['اختر بندًا ماليًا نشطًا.','Select an active financial item.'],
+        loginRequired:['انتهت الجلسة. سجّل الدخول للمتابعة.','Your session ended. Sign in to continue.'],
+        idempotencyConflict:['سبق استخدام مرجع هذه المحاولة لبيانات مختلفة. افتح سجل الفواتير للتحقق.','This attempt reference already belongs to different data. Check the invoice register.']
+    });
     const message = x => errors[x] ? t(...errors[x]) : t('تعذر الحفظ. راجع البيانات والصلاحيات؛ بقيت المدخلات في النموذج.', 'Save failed. Check fields and permissions; input remains in this form.') + ' (' + x + ')';
-    const api = async (path, method = 'GET', data, key) => {
-        const n = epoch, who = ABCentral.actor?.id, r = await ABCentral.api('ledger/' + path, method, data, key);
+    const api = async (path, method = 'GET', data, key, options) => {
+        const n = epoch, who = ABCentral.actor?.id, r = await ABCentral.api('ledger/' + path, method, data, key, options);
         if (n !== epoch || who !== ABCentral.actor?.id)
             throw Error('staleSession');
         return r;
@@ -28,11 +36,12 @@
     const allowed = x => book?.rights.includes('ledger_' + x), opts = (rows, value) => '<option value="">—</option>' + rows.map(r => `<option value="${e(r.id)}" ${String(r.id) === String(value) ? 'selected' : ''}>${e(r.name || r.name_en || r.englishName || r.accountName || r.title || r.fullName || r.fileNumber || r.id)}</option>`).join('');
     const choice = values => values.map(v => ({ id: v, name: v === 'balance' ? t('الميزانية العمومية', 'Balance sheet') : label(v) }));
     function f(name, ar, en, type = 'text', value = '', options = null, required = true) { return { name, title: t(ar, en), type, value, options, required }; }
-    function field(x, key) { const v = drafts[key]?.[x.name] ?? x.value, required = x.required ? 'required' : ''; return `<label>${e(x.title)}${x.required ? ' *' : ''}${x.options ? `<select class="input" name="${x.name}" ${required}>${opts(x.options, v)}</select>` : x.type === 'checkbox' ? `<input type="checkbox" name="${x.name}" ${v ? 'checked' : ''} />` : x.type === 'textarea' ? `<textarea class="input" name="${x.name}" ${required}>${e(v)}</textarea>` : `<input class="input" name="${x.name}" type="${x.type}" value="${x.type === 'file' ? '' : e(v)}" ${required} ${x.type === 'file' ? 'accept=".csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"' : ''} />`}</label>`; }
+    function field(x, key) { const v = (key==='invoice'?manual().values:drafts[key])?.[x.name] ?? x.value, required = x.required ? 'required' : ''; return `<label>${e(x.title)}${x.required ? ' *' : ''}${x.options ? `<select class="input" name="${x.name}" ${required}>${opts(x.options, v)}</select>` : x.type === 'checkbox' ? `<input type="checkbox" name="${x.name}" ${v ? 'checked' : ''} />` : x.type === 'textarea' ? `<textarea class="input" name="${x.name}" ${required}>${e(v)}</textarea>` : `<input class="input" name="${x.name}" type="${x.type}" value="${x.type === 'file' ? '' : e(v)}" ${required} ${x.type === 'file' ? 'accept=".csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"' : ''} />`}</label>`; }
     function form(key, title, fields, button = t('حفظ البيانات', 'Save data'), right = null, extra = '') {
         if (right && !allowed(right))
             return '';
-        return `<details class="ld-form-section" ${['collect', 'collection-filter', 'invoice'].includes(key) ? 'open' : ''}><summary>${e(title)}</summary><form class="form-grid ld-form" data-ld-form="${key}">${fields.map(x => field(x, key)).join('')}${extra}<div class="full"><button class="primary-btn" type="submit">${e(button)}</button></div></form></details>`;
+        const opened = key === 'invoice' ? !manual().saved : ['collect', 'collection-filter'].includes(key);
+        return `<details class="ld-form-section" ${opened ? 'open' : ''}><summary>${e(title)}</summary><form class="form-grid ld-form" data-ld-form="${key}">${fields.map(x => field(x, key)).join('')}${extra}<div class="full">${key==='invoice'?'<p id="ld-invoice-error" data-invoice-error role="alert" hidden></p>':''}<button class="primary-btn" type="submit">${e(button)}</button></div></form></details>`;
     }
     const btn = (action, text, id = '') => `<button class="ghost-btn" type="button" data-ld="${action}" data-id="${e(id)}">${e(text)}</button>`;
     const registerScope=()=>`ledger:${tab}:${co}${tab==='reports'?':'+JSON.stringify([drafts.report?.kind||'trial',drafts.report?.from||'',drafts.report?.to||'',drafts.report?.companies||'',drafts.report?.currency||'',drafts.report?.groupBy||'day']):''}`;
@@ -98,7 +107,7 @@
             }
         }
     }
-    function reset() { ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
+    function reset() { invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
     function body() {
         const packageBody=FinancialPackageUI.body(tab,packageContext());if(packageBody!==null)return packageBody;
@@ -106,7 +115,8 @@
         if (tab === 'dashboard')
             return `<p>${t('الأرصدة من قيود فعلية؛ العملات والشركات منفصلة. الشيك المعلق لا يسدد فاتورة. قراءة الإيصالات محلية وللمراجعة فقط؛ الربط المصرفي وWhatsApp غير مفعّلين.', 'Balances come from actual entries; companies/currencies stay separate. Pending cheques do not pay invoices. Receipt extraction is local and review-only; bank feeds and WhatsApp are inactive.')}</p><div class="ve-summary">${[['collect', t('سندات القبض', 'Receipts'), book.receipts.length], ['custody', t('العهد المفتوحة', 'Open custody'), book.custody.length], ['vouchers', t('صرف معلق', 'Pending vouchers'), book.finance_vouchers.filter(v => v.status === 'Pending').length], ['deposits', t('إيداعات للمراجعة', 'Deposits in review'), book.finance_deposits.filter(v => v.status === 'Review').length], ['cards', t('البطاقات', 'Cards'), book.finance_cards.length]].map(([v, title, n]) => '<article>' + btn('tab', title + ' — ' + n, v) + '</article>').join('')}</div>${btn('run-recurring', t('إصدار البنود الدورية المعرفة', 'Issue configured recurring items'))}${btn('reminders', t('فحص مواعيد الإيداع والبطاقات', 'Check deposit/card deadlines'))}<p>${t('التنبيهات المجدولة تحتاج تفعيل عامل التشغيل؛ هذا الزر ينفذ الفحص الفعلي الآن.', 'Scheduled reminders require an enabled worker; this button performs an actual check now.')}</p>`;
         if (tab === 'invoices')
-            return form('invoice', t('فاتورة مستقلة لكل بند', 'Separate invoice per item'), [...refFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('sourceKey', 'مرجع مصدر فريد', 'Unique source reference'), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => btn('invoice-correct', t('تصحيح دون حذف', 'Correct without deleting'), r.id)) + form('adopt', t('تصنيف فاتورة مركبة قائمة في الدفتر (غير مسددة وغير معدلة)', 'Classify existing vehicle invoice (unpaid/unadjusted)'), [f('invoiceId', 'مرجع الفاتورة القائمة', 'Existing invoice reference'), ...itemFields(), f('issuedOn', 'تاريخ التصنيف المحاسبي', 'Accounting classification date', 'date', now()), f('confirmHistoricalClassification', 'تأكيد مراجعة التصنيف', 'Confirm classification review', 'checkbox', false)], undefined, 'journal_approve');
+            return invoiceSuccess() + form('invoice', t('فاتورة مستقلة لكل بند', 'Separate invoice per item'), [...manualInvoiceFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('externalReference', 'مرجع المستند الخارجي (اختياري)', 'External document reference (optional)', 'text', '', null, false), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => (r.id===manual().saved?.id?'<span data-new-invoice></span>':'') +
+                btn('invoice-details',t('فتح الفاتورة','Open invoice'),r.id) + btn('invoice-correct', t('تصحيح دون حذف', 'Correct without deleting'), r.id)) + form('adopt', t('تصنيف فاتورة مركبة قائمة في الدفتر (غير مسددة وغير معدلة)', 'Classify existing vehicle invoice (unpaid/unadjusted)'), [f('invoiceId', 'مرجع الفاتورة القائمة', 'Existing invoice reference'), ...itemFields(), f('issuedOn', 'تاريخ التصنيف المحاسبي', 'Accounting classification date', 'date', now()), f('confirmHistoricalClassification', 'تأكيد مراجعة التصنيف', 'Confirm classification review', 'checkbox', false)], undefined, 'journal_approve');
         if(tab==='receivables')return ReceivablesUI.body();
         if (tab === 'collect') {
             if (!context)
@@ -222,7 +232,7 @@
     const differencesText=rows=>(rows||[]).map(row=>(getLocale()==='ar'?row.nameAr||row.nameEn:row.nameEn||row.nameAr)
         +' — '+row.fields.map(key=>t(...collectionFieldLabels[key])).join(' · ')).join('\n');
     const collectionError=err=>{
-        const name=cap?.companies.find(company=>company.id===err.companyId);
+        const name=cap?.companies?.find(company=>company.id===err.companyId);
         return [message(err.message),name&&t(name.arabicName||name.englishName,name.englishName||name.arabicName),
             FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — ');
     };
@@ -331,10 +341,6 @@
             endpoint = 'items/' + selected;
             httpMethod = 'PATCH';
             payload = { ...book.finance_items.find(i => i.id === selected).details, ...d, priority: Number(d.priority) };
-        }
-        if (key === 'invoice') {
-            endpoint = 'invoices';
-            payload = { ...d, companyId: co };
         }
         if (key === 'adopt') {
             endpoint = 'invoices/adopt';
@@ -559,8 +565,150 @@
         if (refreshAfter)
             await refresh();
     }
+    const customerOption = row => ({id:row.id, name:[row.fileNumber,row.fullName].filter(Boolean).join(' — ')});
+    function manualInvoiceFields() {
+        const state = manual();
+        const current = customers.filter(row=>row.status==='Active').map(customerOption);
+        if(state.customer && !current.some(row=>row.id===state.customer.id))current.unshift(state.customer);
+        return [
+            f('customerSearch','بحث برقم الملف أو اسم العميل','Search by file number or customer name','search','',null,false),
+            f('customerId','العميل','Customer','select','',current),
+            f('vehicleId','المركبة (اختياري)','Vehicle (optional)','select','',[],false)
+        ];
+    }
+    function invoiceSuccess() {
+        const saved = manual().saved;
+        if(!saved)return '';
+        return '<div class="ld-invoice-success"><p role="status">'+e(t('تم حفظ الفاتورة رقم ','Invoice saved, number ')+saved.invoiceNumber)+'</p>'+
+            btn('invoice-details',t('فتح الفاتورة','Open invoice'),saved.id)+'</div>';
+    }
+    function invoiceProblem(form,err,payload) {
+        const node=form.querySelector('[data-invoice-error]');
+        const item=book?.finance_items.find(row=>row.id===payload.itemId);
+        const company=cap?.companies?.find(row=>row.id===payload.companyId);
+        const mapping=err.message==='itemAccountingMappingPending';
+        const fields=Object.keys(err.fields||{});
+        for(const control of form.elements){
+            if(!fields.includes(control.name))continue;
+            control.setAttribute('aria-invalid','true');
+            control.setAttribute('aria-describedby',node.id);
+        }
+        const fieldNames=fields.map(field=>form.elements[field]?.closest('label')?.firstChild?.textContent?.trim()).filter(Boolean);
+        const connection=err.uncertain;
+        const reason=connection?t('لم يتأكد حفظ الفاتورة. أعد المحاولة للتحقق من نفس الطلب.','Invoice save is unconfirmed. Retry to check the same request.'):
+            err.message==='invalidReference'&&fields.includes('vehicleId')?t('المركبة غير مرتبطة بهذا العميل في الشركة المختارة.','The vehicle is not linked to this customer in the selected company.'):message(err.message);
+        node.textContent=[reason,...(mapping?[
+            item&&t(item.name_ar,item.name_en),
+            company&&t(company.arabicName||company.englishName,company.englishName||company.arabicName),
+            FinancialPackageUI.missingAccountNames(err.missingAccounts)
+        ]:fieldNames)].filter(Boolean).join(' — ');
+        node.hidden=false;
+    }
+    function bindManualInvoice(form) {
+        const companyId=co,state=manual(),{customerSearch,customerId,vehicleId}=form.elements;
+        const submitButton=form.querySelector('[type="submit"]');
+        const inputs=[...form.elements].filter(control=>control!==submitButton);
+        const status=document.createElement('span');
+        status.setAttribute('role','status');
+        vehicleId.after(status);
+        if(state.saving||state.uncertain)for(const input of inputs)input.disabled=true;
+        if(state.saving){
+            submitButton.disabled=true;
+            submitButton.textContent=t('جارٍ الحفظ…','Saving…');
+        }
+        let vehicleRequest=0,searchRequest=0,searchTimer;
+        async function updateVehicles(selected='') {
+            const request=++vehicleRequest, client=customerId.value;
+            vehicleId.innerHTML=opts([], '');
+            vehicleId.disabled=true;
+            status.textContent='';
+            if(!client)return;
+            status.textContent=t('جارٍ تحميل المركبات…','Loading vehicles…');
+            try{
+                const result=await api('invoices/manual-vehicles?'+new URLSearchParams({companyId,customerId:client}),'GET',undefined,undefined,{control:false});
+                if(!form.isConnected||request!==vehicleRequest)return;
+                vehicleId.innerHTML=opts(result.rows.map(row=>({id:row.id,name:[row.plateCode,row.plate].filter(Boolean).join(' ')||'#'+row.fileNumber})), selected);
+                vehicleId.disabled=state.saving||state.uncertain||!result.rows.length;
+                status.textContent=result.rows.length?'':t('لا توجد مركبات مرتبطة بهذا العميل','No vehicles linked to this customer');
+            }catch(err){
+                if(form.isConnected&&request===vehicleRequest)status.textContent=message(err.message);
+            }
+        }
+        customerSearch.maxLength=240;
+        form.elements.externalReference.maxLength=160;
+        customerSearch.oninput=()=>{
+            const request=++searchRequest;
+            clearTimeout(searchTimer);
+            searchTimer=setTimeout(async()=>{
+                try{
+                    const {rows}=await ABCentral.api('customers?'+new URLSearchParams({limit:100,statuses:'Active',q:customerSearch.value.trim()}),'GET',undefined,undefined,{control:false});
+                    if(!form.isConnected||request!==searchRequest)return;
+                    const client=customerId.value,options=rows.map(customerOption);
+                    if(client&&!options.some(row=>row.id===client))options.unshift({id:client,name:customerId.selectedOptions[0].textContent});
+                    customerId.innerHTML=opts(options,client);
+                }catch(err){if(form.isConnected&&request===searchRequest)invoiceProblem(form,err,{});}
+            },220);
+        };
+        customerId.onchange=()=>{
+            state.customer=customerId.value?{id:customerId.value,name:customerId.selectedOptions[0].textContent}:null;
+            void updateVehicles();
+            state.values=serialize(form);
+        };
+        form.oninput=ev=>{
+            if(ev.target===customerSearch||ev.target===customerId||state.saving||state.uncertain)return;
+            ev.target.removeAttribute('aria-invalid');
+            ev.target.removeAttribute('aria-describedby');
+            state.values=serialize(form);
+        };
+        if(state.uncertain)invoiceProblem(form,{uncertain:true},state.payload);
+        void updateVehicles(state.values?.vehicleId);
+        form.onsubmit=async ev=>{
+            ev.preventDefault();
+            if(state.saving)return;
+            const {customerSearch:query,...values}=serialize(form);
+            const payload=state.uncertain?state.payload:{...values,companyId,draftId:state.draftId??=crypto.randomUUID()};
+            state.values=state.uncertain?state.values:values;
+            state.payload=payload;
+            state.saving=true;
+            submitButton.disabled=true;
+            submitButton.textContent=t('جارٍ الحفظ…','Saving…');
+            form.querySelector('[data-invoice-error]').hidden=true;
+            const wasUncertain=state.uncertain;
+            for(const input of inputs){input.disabled=true;input.removeAttribute('aria-invalid');}
+            try{
+                const saved=await api('invoices/manual','POST',payload,payload.draftId,{timeoutMs:20000,control:false});
+                state.saved=saved;
+                state.uncertain=false;
+                state.values=state.payload=state.draftId=state.customer=undefined;
+                if(co!==companyId||tab!=='invoices'||!form.isConnected)return;
+                const localItem=book.finance_items.find(row=>row.id===payload.itemId);
+                const localRow={...saved,name_en:localItem?.name_en,dueOn:payload.dueOn,amount:payload.amount,paid:'0.000',outstanding:payload.amount,status:'Unpaid'};
+                bills=[localRow,...bills.filter(row=>row.id!==saved.id)];
+                try{
+                    const result=await api('invoices?'+new URLSearchParams({companyId}), 'GET', undefined, undefined, {timeoutMs:6000,control:false});
+                    if(co!==companyId||tab!=='invoices')return;
+                    bills=[...result.rows.filter(row=>row.id===saved.id),...result.rows.filter(row=>row.id!==saved.id)];
+                }catch(err){if(err.message==='staleSession')return;}
+                state.saving=false;
+                if(co===companyId&&tab==='invoices'&&app.state.currentPage==='financialManagement')render();
+            }catch(err){
+                if(err.message==='staleSession'){state.uncertain=true;return;}
+                state.uncertain=!err.status||err.status>=500||(wasUncertain&&[401,403,429].includes(err.status));
+                err.uncertain=state.uncertain;
+                if(form.isConnected)invoiceProblem(form,err,payload);
+            }finally{
+                state.saving=false;
+                if(form.isConnected){
+                    inputs.forEach(input=>{input.disabled=state.uncertain||(input===vehicleId&&!vehicleId.options[1]);});
+                    submitButton.disabled=false;
+                    submitButton.textContent=t('حفظ البيانات','Save data');
+                }
+            }
+        };
+    }
     function bindForms() {
         document.querySelectorAll('[data-ld-form]').forEach(form => {
+            if(form.dataset.ldForm==='invoice'){bindManualInvoice(form);return;}
             form.oninput = () => { drafts[form.dataset.ldForm] = serialize(form); };
             form.onsubmit = async (ev) => {
                 ev.preventDefault();
@@ -603,6 +751,21 @@
     function bindRegisterActions(host=document){host.querySelectorAll('[data-ld]').forEach(button => button.onclick = async () => {
             const action = button.dataset.ld, key = button.dataset.id;
             try {
+                if(action==='invoice-details'){
+                    const row=await api('invoices/'+key+'/details?'+new URLSearchParams({companyId:co}));
+                    const texts=[['رقم الفاتورة','Invoice number',row.invoiceNumber],['البند','Item',t(row.name_ar,row.name_en)],
+                        ['المبلغ','Amount',row.amount+' '+row.currency],['المستحق','Outstanding',row.outstanding],
+                        ['تاريخ الاستحقاق','Due date',row.dueOn],['مرجع المستند الخارجي','External document reference',row.externalReference],
+                        ['الوصف','Description',row.description]];
+                    const modal=document.createElement('dialog');
+                    modal.className='ld-invoice-details';
+                    modal.innerHTML='<form method="dialog"><button type="submit" aria-label="'+t('إغلاق','Close')+'">×</button></form>'+
+                        '<dl>'+texts.filter(([, ,value])=>value).map(([ar,en,value])=>'<dt>'+e(t(ar,en))+'</dt><dd>'+e(value)+'</dd>').join('')+'</dl>';
+                    document.querySelector('.ld-section').append(modal);
+                    modal.addEventListener('close',()=>{modal.remove();button.focus();},{once:true});
+                    modal.showModal();
+                    return;
+                }
                 if (action === 'tab') {
                     if(key==='setup')FinancialPackageUI.clearItemSelection();
                     tab = key;
@@ -777,7 +940,9 @@
             if(!importTypes[ev.target.value])return;
             importType=ev.target.value;importJob=null;notice='';delete drafts['import-preview'];render();
         });
-        document.getElementById('ld-company')?.addEventListener('change', async (ev) => { epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
+        document.getElementById('ld-company')?.addEventListener('change', async (ev) => {
+            if(manual().values&&!manual().uncertain&&!manual().saving)delete manual().values.vehicleId;
+            epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
         FinancialTables.bind(document.querySelector(".ld-section"),bindRegisterActions);
         bindForms();
         bindRegisterActions();

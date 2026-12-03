@@ -1412,3 +1412,13 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .summary-count:hover,.summary-count:focus-visible {background:var(--primary-soft);color:var(--primary-strong);}
 .summary-filter {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;margin-block:8px;background:var(--panel-alt);border-radius:6px;}
 .summary-filter span {padding:4px 9px;border-radius:12px;background:var(--panel);}
+
+.ld-invoice-success { background:#e7f1e5; border-inline-start:4px solid #397045; padding:.6rem 1rem; margin-block:1rem; }
+.ld-invoice-success p { margin-block:.2rem .5rem; }
+.ld-section tr:has([data-new-invoice]) > td { background:#e7f1e5; }
+.ld-form [data-invoice-error] { color:#8e231c; margin-block:.35rem .65rem; }
+.ld-form [aria-invalid="true"] { border-color:#a02d24; }
+.ld-invoice-details { width:min(32rem,calc(100% - 2rem)); max-height:85vh; border:1px solid #dec7be; border-radius:12px; padding:1.25rem; color:inherit; background:#fffaf7; }
+.ld-invoice-details::backdrop { background:#26171488; }
+.ld-invoice-details dt { font-weight:700; }
+.ld-invoice-details dd { margin:0 0 .65rem; overflow-wrap:anywhere; }

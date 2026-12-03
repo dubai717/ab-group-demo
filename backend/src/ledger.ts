@@ -20,12 +20,16 @@ import { ApiError, requireOk, sha } from './core.js';
 import { financeRight } from './finance.js';
 import {canReadLedgerDeposit} from './ledger-deposit-access.js';
 import { customerCan } from './customers.js';
-import { number, today } from './vehicle-domain.js';
+import { number, today, vehicleData, vehicleRight } from './vehicle-domain.js';
 import {createFinancialVoucher} from './ledger-domain.js';
 import { L, P, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
 const accountNature = z.enum(['asset', 'liability', 'equity', 'income', 'expense']);
 const id = z.uuid(), day = z.iso.date(), money = z.string().regex(/^\d{1,15}(\.\d{1,3})?$/), positive = money.refine(x => L.units(x) > 0n), currency = z.string().regex(/^[A-Z]{3}$/), text = z.string().trim().min(1).max(2000), opt = id.nullish();
-const invoiceSchema = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, itemId: id, amount: positive, currency, issuedOn: day, dueOn: day, sourceKey: z.string().trim().min(1).max(160), description: z.string().max(2000).default('') }).strict().refine(exactFinancialParty,'financialPartyRequired');
+const invoiceFields = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, itemId: id, amount: positive, currency, issuedOn: day, dueOn: day, sourceKey: z.string().trim().min(1).max(160), description: z.string().max(2000).default('') });
+const invoiceSchema=invoiceFields.strict().refine(exactFinancialParty,'financialPartyRequired');
+const manualInvoiceSchema=invoiceFields.omit({sourceKey:true,contractingCompanyId:true}).extend({
+    customerId:id, draftId:id, externalReference:z.string().trim().max(160).default('')
+}).strict();
 const catalogueScopeReady=async(c:any)=>Boolean((await c.query(
     "select 1 from pg_attribute where attrelid='ab.finance_items'::regclass and attname='catalogue_company_ids' and not attisdropped"
 )).rowCount);
@@ -476,6 +480,63 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.vehicle_billing_jobs(tenant_id,company_id,enabled,financial_enabled,financial_actor_id)values($1,$2,false,$3,$4)on conflict(tenant_id,company_id)do update set financial_enabled=excluded.financial_enabled,financial_actor_id=excluded.financial_actor_id', [s.tenant_id, d.companyId, d.automaticFinanceJobs, s.user_id]);
         await event(c, cipher, s, d.companyId, d.companyId, 'ledger_configured', before, d);
         return { saved: true };
+    }));
+    app.get('/api/ledger/invoices/manual-vehicles',route(async(c:any,m:any,_s:any,req:any)=>{
+        const {companyId,customerId}=z.object({companyId:id,customerId:id}).strict().parse(req.query);
+        need(m,'invoice_create',companyId);
+        await customer(c,m,customerId,companyId);
+        if(!vehicleRight(m,'view',companyId))return {rows:[]};
+        const rows=(await c.query('select * from ab.vehicles where company_id=$1 and customer_id=$2 order by file_number',
+            [companyId,customerId])).rows;
+        return {rows:rows.map((row:any)=>{
+            const {plate,plateCode,fileNumber}=vehicleData(row,cipher);
+            return {id:row.id,plate,plateCode,fileNumber};
+        })};
+    }));
+    app.post('/api/ledger/invoices/manual',route(async(c:any,m:any,s:any,req:any)=>{
+        const checked=manualInvoiceSchema.safeParse(req.body);
+        if(!checked.success)throw Object.assign(new ApiError(422,'invalid'),{
+            fieldErrors:Object.fromEntries(checked.error.issues.filter(issue=>issue.path.length).map(issue=>[issue.path[0],'invalid']))
+        });
+        const d=checked.data;
+        need(m,'invoice_create',d.companyId);
+        try{await customer(c,m,d.customerId,d.companyId);}
+        catch(error){if(error instanceof ApiError)Object.assign(error,{fieldErrors:{customerId:error.message}});throw error;}
+        if(d.vehicleId){
+            if(!vehicleRight(m,'view',d.companyId))throw Object.assign(new ApiError(403,'denied'),{fieldErrors:{vehicleId:'denied'}});
+            const match=await c.query('select id from ab.vehicles where id=$1 and company_id=$2 and customer_id=$3 for share',
+                [d.vehicleId,d.companyId,d.customerId]);
+            if(!match.rowCount)throw Object.assign(new ApiError(422,'invalidReference'),{fieldErrors:{vehicleId:'invalidReference'}});
+        }
+        const sourceKey='manual-invoice:'+d.draftId;
+        const fingerprint=cipher.digest(JSON.stringify(d));
+        // The tenant transaction lock covers this lookup and the ensuing invoice and journal writes.
+        const existing=(await c.query(`select i.id,i.invoice_number,i.created_by,i.payload_cipher
+            from ab.finance_invoice_links l join ab.vehicle_invoices i on i.id=l.invoice_id
+            where l.company_id=$1 and l.source_key=$2`,[d.companyId,sourceKey])).rows[0];
+        if(existing){
+            requireOk(existing.created_by===s.user_id&&cipher.open(existing.payload_cipher).manualFingerprint===fingerprint,409,'idempotencyConflict');
+            return {id:existing.id,invoiceNumber:String(existing.invoice_number)};
+        }
+        try{
+            return await invoice(c,cipher,m,s,{...d,sourceKey,manualFingerprint:fingerprint});
+        }catch(error){
+            if(error instanceof ApiError&&error.message==='itemAccountingMappingPending')
+                Object.assign(error,{fieldErrors:{itemId:error.message}});
+            if(error instanceof ApiError&&error.message==='periodClosed')
+                Object.assign(error,{fieldErrors:{issuedOn:error.message}});
+            throw error;
+        }
+    }));
+    app.get('/api/ledger/invoices/:id/details',route(async(c:any,m:any,_s:any,req:any)=>{
+        const {companyId}=z.object({companyId:id}).strict().parse(req.query);
+        need(m,'view',companyId);
+        const invoiceId=id.parse(req.params.id);
+        const row=(await invoices(c,{companyId,invoiceIds:[invoiceId]}))[0];
+        requireOk(row&&(!row.contracting_company_id||contractingRight(m,'view',companyId)),404,'notFound');
+        const stored=(await c.query('select payload_cipher from ab.vehicle_invoices where id=$1 and company_id=$2',[invoiceId,companyId])).rows[0];
+        const details=cipher.open(stored.payload_cipher);
+        return {...row,description:details.description||'',externalReference:details.externalReference||''};
     }));
     app.post('/api/ledger/invoices', route(async (c: any, m: any, s: any, req: any) => { const d = invoiceSchema.parse(req.body); need(m, 'invoice_create', d.companyId); return invoice(c, cipher, m, s, d); }));
     app.post('/api/ledger/invoices/adopt', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ invoiceId: id, itemId: id, issuedOn: day, confirmHistoricalClassification: z.literal(true) }).strict().parse(req.body), i = (await c.query('select * from ab.vehicle_invoices where id=$1', [d.invoiceId])).rows[0]; requireOk(i, 404, 'notFound'); need(m, 'invoice_create', i.company_id); need(m, 'journal_approve', i.company_id); requireOk(!(await c.query('select 1 from ab.vehicle_allocations where invoice_id=$1', [i.id])).rowCount && !(await c.query('select 1 from ab.vehicle_invoice_adjustments where invoice_id=$1', [i.id])).rowCount, 409, 'historicalAccountingReviewRequired'); const it = await item(c, cipher, m, d.itemId, i.company_id); await linkInvoice(c, cipher, m, s, i.id, it, d.issuedOn, 'vehicle:' + i.id); return { id: i.id }; }));
