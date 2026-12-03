@@ -145,6 +145,20 @@ jobs:
             wait "$fixture_pid"
             trap - EXIT
           done
+      - name: Manual invoice retry and register readback in a synthetic browser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          AB_FINANCE_ACCEPTANCE=1 AB_MANUAL_INVOICE_BROWSER=1 node --import tsx backend/tests/serve-financial-package-fixture.ts > work/manual-invoice-browser.log 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3646/api/health >/dev/null && grep -q SYNTHETIC_FINANCIAL_PACKAGE_READY work/manual-invoice-browser.log; then break; fi
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then cat work/manual-invoice-browser.log; exit 1; fi
+            sleep 1
+          done
+          grep -q SYNTHETIC_FINANCIAL_PACKAGE_READY work/manual-invoice-browser.log
+          node backend/tests/manual-invoice.browser.cjs
       - name: Personnel with and without proposed 013, synthetic providers only
         shell: bash
         run: |

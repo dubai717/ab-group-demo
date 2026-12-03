@@ -42,7 +42,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await form.locator('[name="customerId"]').selectOption(f.customerId);
         await form.locator('[name="itemId"]').selectOption(f.itemId);
         await form.locator('[name="amount"]').fill('1000.001');
-        await form.locator('[name="sourceKey"]').fill('browser-' + Date.now());
+        await form.locator('[name="externalReference"]').fill('browser-' + Date.now());
         await form.locator('[type="submit"]').click();
         await p.getByRole('cell', { name: '1000.001', exact: true }).first().waitFor();
         await p.locator('[data-ld="tab"][data-id="collect"]').click();
