@@ -159,10 +159,14 @@ const output=process.env.AB_DASHBOARD_SCREENSHOTS||'work';
   const employeeNumber=(await manager.locator('span').innerText()).split(' · ')[0];
   assert.match(employeeNumber,/^\d+$/);
   for(const query of ['معاينة جزئية',employeeNumber,'Preview Department','general_manager']){
+   // The target also exists in the unfiltered list, so its visibility alone
+   // does not establish that the current search has updated the picker.
    await search.fill(query);
+   const filteredCount=picker.locator('[data-preview-count]').filter({hasText:/^[١-٣] \/ ٤$/});
+   await filteredCount.waitFor();
+   assert.equal(await search.inputValue(),query);
    await manager.waitFor();
-   const count=await picker.locator('[data-preview-count]').innerText();
-   assert.match(count,/^[١-٣] \/ ٤$/);
+   assert.match(await filteredCount.innerText(),/^[١-٣] \/ ٤$/);
   }
   await search.fill('معاينة جزئية');
   const selection=await manager.locator('strong').innerText();
