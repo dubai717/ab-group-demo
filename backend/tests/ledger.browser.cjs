@@ -43,8 +43,15 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await form.locator('[name="itemId"]').selectOption(f.itemId);
         await form.locator('[name="amount"]').fill('1000.001');
         await form.locator('[name="externalReference"]').fill('browser-' + Date.now());
+        const invoiceSaved = p.waitForResponse(r => r.url().endsWith('/api/ledger/invoices/manual') && r.request().method() === 'POST');
         await form.locator('[type="submit"]').click();
-        await p.getByRole('cell', { name: '1000.001', exact: true }).first().waitFor();
+        const invoiceResponse = await invoiceSaved;
+        assert.equal(invoiceResponse.status(), 200);
+        const invoice = await invoiceResponse.json();
+        const invoiceRow = p.locator('#ld-body [data-ft-table] tbody tr').filter({
+            has: p.locator('[data-ld="invoice-details"][data-id="' + invoice.id + '"]')
+        });
+        await invoiceRow.getByRole('cell', { name: '1000.001', exact: true }).first().waitFor();
         await p.locator('[data-ld="tab"][data-id="collect"]').click();
         const filter = p.locator('[data-ld-form="collection-filter"]');
         await filter.locator('[name="customerId"]').selectOption(f.customerId);
@@ -61,7 +68,17 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await p.locator('#ld-company').waitFor();
         await p.locator('#ld-company').selectOption(f.companyId);
         await p.locator('[data-ld="tab"][data-id="invoices"]').click();
-        await p.getByRole('cell', { name: '400.001', exact: true }).waitFor();
+        await invoiceRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
+        await p.locator('[data-ld="tab"][data-id="collect"]').click();
+        const accounts = p.locator('[data-collection-register="collect"] [data-cr-accounts]');
+        const customerRow = accounts.getByRole('row').filter({
+            has: p.locator('[data-cr="account"][data-id="' + [f.customerId, f.companyId, 'AED'].join(':') + '"]')
+        });
+        const totalRow = accounts.getByRole('row').filter({
+            has: p.getByRole('cell', { name: /^(الإجمالي|Total)$/ })
+        });
+        await customerRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
+        await totalRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
         await require('./receivables.browser.cjs').exercise(p,f);
         for (const tab of ['custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'setup', 'reports', 'closing', 'reconciliation', 'work', 'intercompany']) {
             await p.locator('[data-ld="tab"][data-id="' + tab + '"]').click();
