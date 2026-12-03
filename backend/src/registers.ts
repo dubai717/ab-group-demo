@@ -9,11 +9,14 @@ export function registerRegisters(app:any,call:any,cipher:any){app.get('/api/reg
  const fields=cols[kind];let filters:any,state:any;try{filters=z.record(z.string(),z.string().max(5000)).parse(JSON.parse(q.query));state=z.object({version:z.literal(2).optional(),sort:z.enum(fields as any).optional(),direction:z.enum(['asc','desc']).optional(),values:z.record(z.string(),z.array(z.string().max(5000)).max(1000)).optional(),conditions:z.record(z.string(),z.object({op:z.string().max(30),type:z.enum(['text','number','date']).optional(),value:z.string().max(5000).optional(),value2:z.string().max(5000).optional()}).strict()).optional()}).strict().parse(JSON.parse(q.grid));}catch{requireOk(false,422,'invalidRegisterFilters');}for(const k of ['minNumber','maxNumber'])if(filters[k])requireOk(/^\d+$/.test(filters[k]),422,'invalidRegisterRange');requireOk([...Object.keys(state.values||{}),...Object.keys(state.conditions||{})].every(k=>fields.includes(k)),422,'invalidRegisterColumn');for(const [key,r]of Object.entries(state.conditions||{})as any){const type=fieldTypes[key]||'text';requireOk(Grid.operators[type].includes(r.op),422,'invalidRegisterCondition');r.type=type;if(!['blank','notBlank'].includes(r.op)){for(const v of r.op==='between'?[r.value,r.value2]:[r.value]){requireOk(typeof v==='string'&&v.length>0,422,'invalidRegisterCondition');if(type==='number')requireOk(Grid.numeric(v)!==null,422,'invalidRegisterCondition');if(type==='date')requireOk(/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v,422,'invalidRegisterCondition');}}}
  const companies=Object.fromEntries(m.state.companies.map((co:any)=>[co.id,q.locale==='ar'?co.arabicName||co.englishName:co.englishName||co.arabicName])),bankNames=Object.fromEntries(m.state.bankReference.map((r:any)=>[r.id,q.locale==='ar'?r.ar||r.en:r.en||r.ar])),purposes=Object.fromEntries(m.state.bankAccountPurposes.map((r:any)=>[r.id,q.locale==='ar'?r.ar||r.en:r.en||r.ar]));
  let rows:any[]=[];const right=(co:string,a:string)=>kind==='customers'?customerCan(m,a,co):kind==='vehicles'?vehicleRight(m,a,co):kind==='banks'?a==='view'?m.bank.can('view',co):m.actor.roleId==='owner':a==='view'?m.company.canRead():m.actor.roleId==='owner';const allowed=m.state.companies.filter((co:any)=>(securityRoleCompany(m,co.id))&&right(co.id,'view')&&(q.format==='json'||right(co.id,q.format==='print'?'print':'export'))).map((co:any)=>co.id);
- const fromSummary=filters.summaryView!==undefined||filters.summaryCompany!==undefined||filters.summaryStatus!==undefined||filters.summaryFinance!==undefined;
+ const fromSummary=filters.summaryView!==undefined||filters.summaryCompany!==undefined||filters.summaryStatus!==undefined||filters.summaryFinance!==undefined||filters.summaryLicense!==undefined;
  if(fromSummary){
   requireOk(filters.summaryView==='1'&&['customers','vehicles'].includes(kind),422,'invalidSummaryFilter');
   requireOk(!filters.summaryStatus||(kind==='customers'?['Active','Pending','Prospect','Ended']:['Active','Pending','Ended']).includes(filters.summaryStatus),422,'invalidSummaryFilter');
   requireOk(filters.summaryCompany===undefined||kind==='customers'&&z.uuid().safeParse(filters.summaryCompany).success,422,'invalidSummaryFilter');
+  requireOk(filters.summaryLicense===undefined||kind==='vehicles'&&(filters.summaryLicense==='unrecorded'||z.uuid().safeParse(filters.summaryLicense).success),422,'invalidSummaryFilter');
+  if(filters.summaryLicense&&filters.summaryLicense!=='unrecorded')
+   requireOk(m.state.companies.some((co:any)=>allowed.includes(co.id)&&co.licenseId===filters.summaryLicense),403,'denied');
   requireOk(filters.summaryFinance===undefined||kind==='vehicles'&&['cash','group','bank','investor'].includes(filters.summaryFinance),422,'invalidSummaryFilter');
  }
  if(filters.summaryCompany)requireOk(customerSummaryCompanies(m).some((co:any)=>co.id===filters.summaryCompany),403,'denied');
@@ -29,7 +32,7 @@ export function registerRegisters(app:any,call:any,cipher:any){app.get('/api/reg
    }
   }else{
    const matching=new Set((await summaryVehicles(c,m)||[]).filter((row:any)=>
-    (!filters.summaryStatus||vehicleBucket(row.status)===filters.summaryStatus)&&(!filters.summaryFinance||row.finance_type===filters.summaryFinance)
+    (!filters.summaryLicense||row.licenseId===filters.summaryLicense)&&(!filters.summaryStatus||vehicleBucket(row.status)===filters.summaryStatus)&&(!filters.summaryFinance||row.finance_type===filters.summaryFinance)
    ).map((row:any)=>row.id));
    source=source.filter((row:any)=>matching.has(row.id));
   }

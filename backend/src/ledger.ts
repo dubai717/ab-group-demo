@@ -3,7 +3,7 @@ import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCha
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
-import {registerReceivables} from './receivables.js';
+import {registerReceivables,receivables} from './receivables.js';
 import {registerManualVoucher,recordFinancialDocument,registerFinancialPackage,priorityPolicy,orderDues,financialApproval,saveMonthlyFollowup,hasItemRules} from './financial-package.js';
 import{assertServiceRequestVoucher,serviceRequest}from'./customer-service-requests.js';
 import {contractingParty,contractingRight,exactFinancialParty} from './contracting-access.js';
@@ -578,7 +578,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         company(m,d.companyId);
         if(d.contractingCompanyId)await contractingParty(c,m,d.contractingCompanyId,d.companyId);
         else if(deferUntilDeposit)await requireDepositCustomer(c,d);
-        else await customer(c,m,d.customerId,d.companyId,d.vehicleId);
+        else await customer(c,m,d.customerId,d.companyId,d.vehicleId||undefined);
         await open(c,d.companyId,d.receivedOn);
         let selected = d.items;
         let due = (await invoices(c, d)).filter((i: any) => invoiceRows.length||i.vehicle_id === (d.vehicleId || null));
@@ -640,9 +640,14 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.finance_receipt_batches(id,tenant_id,company_id,customer_id,vehicle_id,method,currency,amount,received_on,cheque_id,operation_id,payload_cipher,created_by'+corporateColumn+')values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13'+(d.contractingCompanyId?',$14':'')+')', [batchId, s.tenant_id, d.companyId, d.customerId, d.vehicleId || null, d.method, d.currency, d.amount, d.receivedOn, chequeId, transfer?.id || null, cipher.seal(d), s.user_id,...(d.contractingCompanyId?[d.contractingCompanyId]:[])]);
         const result = [];
         for (const selectedItem of selected) {
-            const it = await item(c, cipher, m, selectedItem.itemId, d.companyId);
-            requireOk(it.data.receipt, 403, 'denied');
-            await checkItemAccounts(c,it.data,d.companyId,d.currency);
+            let it;
+            try{
+                it=await item(c,cipher,m,selectedItem.itemId,d.companyId);
+                requireOk(it.data.receipt,403,'denied');
+                await checkItemAccounts(c,it.data,d.companyId,d.currency);
+            }catch(error){
+                if(error instanceof ApiError)Object.assign(error,{itemId:selectedItem.itemId});throw error;
+            }
             const key = randomUUID(), n = await number(c, s.tenant_id, 'receipt'), state = d.method === 'cheque'||deferUntilDeposit ? 'Pending' : 'Cleared';
             await c.query('insert into ab.finance_receipts(id,tenant_id,company_id,holder_id,amount,currency,kind,cheque_id,reference,created_by,item_id,batch_id,customer_id,vehicle_id,receipt_number,received_on,payment_state,payload_cipher'+corporateColumn+')values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18'+(d.contractingCompanyId?',$19':'')+')', [key, s.tenant_id, d.companyId, s.user_id, selectedItem.amount, d.currency, d.method, chequeId, 'RC-' + n, s.user_id, it.id, batchId, d.customerId, selectedItem.invoiceId?selectedItem.vehicleId:d.vehicleId || null, n, d.receivedOn, state, cipher.seal({ override: d.overridePriority, reason: d.reason,originalReference:d.originalReference,...(deferUntilDeposit?{deferUntilDeposit:true,invoiceAllocations:[{invoiceId:selectedItem.invoiceId,amount:selectedItem.amount}]}:{}),...((selectedItem.invoiceId||d.targetInvoiceId)?{targetInvoiceId:selectedItem.invoiceId||d.targetInvoiceId}:{}),...(d.allocations?{invoiceAllocations:d.allocations.filter((a:any)=>due.find((b:any)=>b.id===a.invoiceId)?.item_id===it.id)}:{}) }),...(d.contractingCompanyId?[d.contractingCompanyId]:[])]);
             const r = (await c.query('select * from ab.finance_receipts where id=$1', [key])).rows[0];
@@ -733,6 +738,84 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         for(const invoiceId of d.invoices.map(x=>x.invoiceId).sort())await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':invoice-allocation:'+invoiceId]);
         const amount=L.money(d.invoices.reduce((n,x)=>n+L.units(x.amount),0n));
         return collect(c,m,s,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,method:'cash',mode:'manual',amount,items:[],reason:'Explicit invoice collection; actual cash confirmed'},false,d.invoices);
+    }));
+    const collectionRegister = z.enum(['collect','deposits']);
+    const registerCompanies = (m:any) => m.state.companies.filter((co:any)=>financeRight(m,'ledger_view',co.id));
+    app.get('/api/ledger/collection-register/preferences',route(async(c:any,m:any,s:any,req:any)=>{
+        const {screen}=z.object({screen:collectionRegister}).strict().parse(req.query);
+        const companies=registerCompanies(m);
+        const value=(await c.query('select value from ab.settings where key=$1',[screen+'-companies:'+s.user_id])).rows[0]?.value;
+        return {companyIds:(value?.companyIds||[]).filter((key:string)=>companies.some((co:any)=>co.id===key)),
+            companies:companies.map((co:any)=>({id:co.id,nameAr:co.arabicName,nameEn:co.englishName}))};
+    }));
+    app.post('/api/ledger/collection-register/preferences',route(async(c:any,m:any,s:any,req:any)=>{
+        const {screen,companyIds}=z.object({screen:collectionRegister,companyIds:z.array(id).max(100)}).strict().parse(req.body);
+        const companies=registerCompanies(m);
+        requireOk(companies.length&&companyIds.every(key=>companies.some((co:any)=>co.id===key)),403,'denied');
+        await c.query('insert into ab.settings values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
+            [s.tenant_id,screen+'-companies:'+s.user_id,{companyIds:[...new Set(companyIds)]}]);
+        return {saved:true};
+    }));
+    app.get('/api/ledger/collection-register',route(async(c:any,m:any,_s:any,req:any)=>{
+        const {screen,companies}=z.object({screen:collectionRegister,companies:z.string().max(4000).optional()}).strict().parse(req.query);
+        const allowed=registerCompanies(m), scope=companies?companies.split(',').map(key=>id.parse(key)):allowed.map((co:any)=>co.id);
+        requireOk(scope.length&&scope.every((key:string)=>allowed.some((co:any)=>co.id===key)),403,'denied');
+        if(screen==='deposits'){
+            const unrestricted=scope.filter((key:string)=>financeRight(m,'ledger_audit',key)||financeRight(m,'ledger_deposit_verify',key));
+            const rows=(await c.query(`select id,company_id,payload_cipher,amount::text,currency,status,created_at
+                from ab.finance_deposits where company_id=any($1::uuid[])
+                and (holder_id=$2 or company_id=any($3::uuid[])) order by created_at desc limit 20001`,
+                [scope,m.actor.id,unrestricted])).rows;
+            requireOk(rows.length<=20000,422,'registerTooLarge');
+            return {rows:rows.map(({payload_cipher,...row}:any)=>({...row,reference:cipher.open(payload_cipher).reference||''}))};
+        }
+        const data=await receivables(c,m,cipher,{companies:scope.join(','),level:'invoice'});
+        const receipts=(await c.query(`select id,company_id,receipt_number::text number,amount::text,currency,kind,payment_state state
+            from ab.finance_receipts where company_id=any($1::uuid[]) and customer_id in
+                (select id from ab.customers where company_id=any($2::uuid[]))
+            order by received_on desc,receipt_number desc limit 100`,[scope,m.state.companies.filter((co:any)=>customerCan(m,'view',co.id)).map((co:any)=>co.id)])).rows;
+        const deferredCompanies=[];
+        for(const key of data.collectCompanies)if(await financialApproval(c,cipher,m,key,'deposit-allocation'))deferredCompanies.push(key);
+        return {rows:data.rows,asOf:data.asOf,collectCompanies:data.collectCompanies,deferredCompanies,banks:data.banks,receipts};
+    }));
+    const exactCollection=z.object({companyId:id,customerId:id,vehicleId:opt,currency,receivedOn:day,
+        method:z.enum(['cash','cheque','transfer']),actualCashReceived:z.literal(true).optional(),amount:positive,overridePriority:z.boolean().default(false),
+        reason:z.string().max(2000).default(''),operationId:id.optional(),
+        cheque:z.object({number:text,bankAccountId:id,beneficiary:text,issuedOn:day,dueOn:day}).strict().optional(),
+        allocations:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100)
+    }).strict();
+    app.post('/api/ledger/collections/register',route(async(c:any,m:any,s:any,req:any)=>{
+        const {allocations,...d}=exactCollection.parse(req.body);
+        need(m,'collect',d.companyId);
+        need(m,'view',d.companyId);
+        await customer(c,m,d.customerId,d.companyId,d.vehicleId||undefined);
+        requireOk(d.receivedOn<=today(),422,'invalidDate');
+        const deferred=d.method==='cash'&&await financialApproval(c,cipher,m,d.companyId,'deposit-allocation');
+        if(deferred)requireOk(d.currency==='AED'&&d.actualCashReceived,422,'actualCashRequired');
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':customer-collection:'+d.customerId]);
+        const due=(await invoices(c,d)).filter((row:any)=>row.customer_id===d.customerId&&L.units(row.outstanding)>0n);
+        const chosen=new Map(allocations.map(row=>[row.invoiceId,L.units(row.amount)]));
+        requireOk(chosen.size===allocations.length&&allocations.reduce((sum,row)=>sum+L.units(row.amount),0n)===L.units(d.amount),422,'amountMismatch');
+        for(const allocation of allocations){
+            const row=due.find((bill:any)=>bill.id===allocation.invoiceId);
+            requireOk(row&&(!deferred||row.dueOn<=d.receivedOn)&&!row.contract_id&&L.units(row.written_off)===0n&&L.units(allocation.amount)<=L.units(row.outstanding),409,'allocationChanged');
+        }
+        const policy=await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId):null;
+        let skipped=false;
+        for(const row of policy?.enabled?orderDues(due,policy):policy?[]:due){
+            const allocated=chosen.get(row.id)||0n;
+            if(skipped&&allocated>0n){
+                requireOk(d.overridePriority&&d.reason.trim(),403,'priorityOverrideRequired');
+                need(m,'collection_override',d.companyId);
+            }
+            if(allocated<L.units(row.outstanding))skipped=true;
+        }
+        try{return await collect(c,m,s,{...d,mode:'manual',items:[]},false,allocations,deferred);}
+        catch(error){
+            if(error instanceof ApiError&&error.message==='itemAccountingMappingPending')
+                Object.assign(error,{fieldErrors:{currency:d.currency,itemId:(error as any).itemId||due.find((row:any)=>chosen.has(row.id))?.item_id}});
+            throw error;
+        }
     }));
     app.post('/api/ledger/collections', route(async (c: any, m: any, s: any, req: any) => collect(c, m, s, collection.parse(req.body))));
     app.post('/api/ledger/cheques/:id/resolve', route(async (c: any, m: any, s: any, req: any) => {

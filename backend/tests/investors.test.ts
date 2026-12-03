@@ -108,6 +108,11 @@ test('Investor capital refunds and return payouts use independent canonical liab
    view=await f.req('GET','/api/investors/agreements/'+a.id);assert.equal(view.capital.refunded,'0.000');assert.equal(view.entitlement.paid,'0.000');assert.equal((await f.admin.query('select count(*)::int n from ab.finance_journals where source_key=$1',['voucher:'+capitalVoucher.voucherId])).rows[0].n,0);assert.equal((await f.admin.query('select count(*)::int n from ab.finance_journals where source_key=$1',['voucher:'+returnsVoucher.voucherId])).rows[0].n,1);
    for(const r of [capitalVoucher,returnsVoucher])await f.req('POST','/api/ledger/vouchers/'+r.voucherId+'/settle',{effectiveOn:'2026-01-05',bankConfirmation:'Synthetic actual bank clearance confirmation'});
    view=await f.req('GET','/api/investors/agreements/'+a.id);assert.equal(view.capital.refunded,'100.000');assert.equal(view.capital.remainingPrincipal,'900.000');assert.equal(view.capital.unused,'900.000');assert.equal(view.entitlement.paid,'7.000');assert.equal(view.entitlement.available,'0.000');
+   const register=(await f.req('GET','/api/investors')).rows.find((row:any)=>row.id===a.id).financialTotals[0];
+   assert.equal(register.capitalReceived,'1000.000');assert.equal(register.actualSpent,'100.000');
+   assert.equal(register.vehicleCount,1);assert.equal(register.capitalReturned,'100.000');
+   assert.equal(register.investorTransferred,'7.000');assert.equal(register.investorUnpaid,'0.000');
+   assert.equal(view.financings[0].vehicle.id,vehicle.id);assert.equal(view.financings[0].actualSpent,'100.000');
    await f.login(u.username,u.password);assert.equal((await f.req('GET','/api/notifications')).rows.filter((r:any)=>r.action==='investor:cheque_approved').length,2);assert.equal((await f.req('GET','/api/investors/agreements/'+a.id)).payouts.filter((p:any)=>p.status!=='Cancelled').every((p:any)=>p.status==='Paid'&&p.chequeStatus==='Collected'),true);await f.login();
   });
 

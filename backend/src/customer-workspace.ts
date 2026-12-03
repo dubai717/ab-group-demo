@@ -15,7 +15,9 @@ export const vehicleBucket=(status:string)=>status==='Active'?'Active':status===
 export async function summaryVehicles(c:any,m:any){
  const scope=m.state.companies.filter((co:any)=>securityRoleCompany(m,co.id)&&vehicleRight(m,'view',co.id)).map((co:any)=>co.id);
  if(!scope.length||!await has(c,'vehicles'))return null;
- return (await c.query('select v.id,v.customer_id,v.company_id,v.status,r.finance_type from ab.vehicles v join ab.vehicle_requests r on r.id=v.request_id where v.company_id=any($1::uuid[])',[scope])).rows;
+ const companies=new Map<string,any>(m.state.companies.map((co:any)=>[co.id,co]));
+ return (await c.query('select v.id,v.customer_id,v.company_id,v.status,r.finance_type from ab.vehicles v join ab.vehicle_requests r on r.id=v.request_id where v.company_id=any($1::uuid[])',[scope])).rows
+  .map((v:any)=>({...v,licenseId:companies.get(v.company_id)?.licenseId||'unrecorded'}));
 }
 export async function vehicleRegisterSummary(c:any,m:any){
  const vehicles=await summaryVehicles(c,m);
@@ -25,7 +27,16 @@ export async function vehicleRegisterSummary(c:any,m:any){
   const row=cells[vehicleBucket(v.status)];
   row[v.finance_type as keyof typeof row]++;
  }
- return {cells,total:vehicles.length};
+ const licences=new Map<string,any>();
+ const blank=()=>({Active:{cash:0,group:0,bank:0,investor:0},Pending:{cash:0,group:0,bank:0,investor:0},Ended:{cash:0,group:0,bank:0,investor:0}});
+ for(const company of m.state.companies.filter((co:any)=>securityRoleCompany(m,co.id)&&vehicleRight(m,'view',co.id)&&co.licenseId)){
+  if(!licences.has(company.licenseId))licences.set(company.licenseId,{id:company.licenseId,nameAr:company.arabicName,nameEn:company.englishName,number:company.tradeLicenseNumber,cells:blank()});
+ }
+ for(const v of vehicles){
+  if(!licences.has(v.licenseId))licences.set(v.licenseId,{id:v.licenseId,cells:blank()});
+  licences.get(v.licenseId).cells[vehicleBucket(v.status)][v.finance_type]++;
+ }
+ return {cells,total:vehicles.length,licences:[...licences.values()]};
 }
 const day=z.iso.date();
 async function residenceSummary(c:any,m:any,cipher:any,clients:any[],allowed:Set<string>){

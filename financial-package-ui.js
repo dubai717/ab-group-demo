@@ -13,8 +13,8 @@
     const itemName = r => getLocale() === 'ar' ? r.name_ar : r.name_en;
     const button = (action, title, id = '') => `<button type="button" class="secondary-btn" data-fp="${action}" data-id="${e(id)}">${e(title)}</button>`;
     const missingLabels={receivableId:['حساب المستحقات','Receivables account'],revenueId:['حساب الإيراد أو الأمانات','Income or liability account'],
-        expenseId:['حساب المصروف','Expense account'],payableId:['حساب الدائنين','Payables account'],taxAccountId:['حساب الضريبة','Tax account']};
-    const missingAccountNames=rows=>(rows||[]).map(row=>t(row.nameAr||row.nameEn,row.nameEn||row.nameAr)||t(...missingLabels[row.field])).join(' · ');
+        expenseId:['حساب المصروف','Expense account'],payableId:['حساب الدائنين','Payables account'],taxAccountId:['حساب الضريبة','Tax account'],custodyAccountId:['حساب عهدة النقد','Cash custody account'],chequeTransitAccountId:['الشيكات قيد التحصيل','Cheques in transit'],customerCreditAccountId:['أمانات العملاء','Customer credit account']};
+    const missingAccountNames=rows=>(rows||[]).map(row=>t(row.nameAr||row.nameEn,row.nameEn||row.nameAr)||t(...(missingLabels[row.field]||[row.field,row.field]))).join(' · ');
     const pendingMapping = () => t('بانتظار إعداد الربط المحاسبي', 'Awaiting accounting mapping');
     const can = key => ctx?.book.rights.includes('ledger_' + key), options = () => ctx.book.finance_items.map(r => ({ id: r.id, name: itemName(r) }));
     const accounts = () => ctx.book.finance_accounts.filter(r => r.active).map(r => ({ id: r.id, name: getLocale() === 'ar' ? r.name_ar : r.name_en }));
@@ -62,7 +62,7 @@
         annualMonth:['شهر الاستحقاق السنوي','Annual due month'],dueDateBasis:['أساس الاستحقاق','Due date basis'],
         receivableId:['حساب المستحقات','Receivables account'], revenueId:['حساب الإيراد','Income account'],
         expenseId:['حساب المصروف','Expense account'], payableId:['حساب الدائنين','Payables account'],
-        taxAccountId:['حساب الضريبة','Tax account'],taxRate:['نسبة الضريبة','Tax rate'],companyRules:['قواعد الرسوم والاستحقاق','Fee and entitlement rules']
+        taxAccountId:['حساب الضريبة','Tax account'],custodyAccountId:['حساب عهدة النقد','Cash custody account'],chequeTransitAccountId:['الشيكات قيد التحصيل','Cheques in transit'],customerCreditAccountId:['أمانات العملاء','Customer credit account'],taxRate:['نسبة الضريبة','Tax rate'],companyRules:['قواعد الرسوم والاستحقاق','Fee and entitlement rules']
     };
     function itemReview() {
         const rows=(ctx.book.itemDefinitionReview||[]).map(r=>({
