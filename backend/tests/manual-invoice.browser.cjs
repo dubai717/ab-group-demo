@@ -7,7 +7,9 @@ const fixture=require('../../work/financial-package-fixture.json');
     const origin='http://127.0.0.1:3646';
     const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:['--no-sandbox']});
     try{
-        for(const viewport of [{width:1440,height:960},{width:390,height:844}]){
+        const viewports=[{width:1440,height:960},{width:390,height:844}];
+        const selected=process.env.AB_MANUAL_INVOICE_VIEWPORT;
+        for(const viewport of viewports.filter(view=>!selected||String(view.width)===selected)){
             for(const locale of ['ar','en']){
                 const page=await browser.newPage({viewport,isMobile:viewport.width<500,hasTouch:viewport.width<500});
                 try{
