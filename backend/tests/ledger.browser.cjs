@@ -22,7 +22,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             kind:'asset',scope:'group',companyIds:[companyId],currency:'AED'
         },crypto.randomUUID()),f.companyId);
         await p.locator('[data-ld="reload"]').click();
-        await p.locator('[data-ld="tab"][data-id="setup"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="setup"]').click();
         const accountRow = p.locator('tr[data-register-open]').filter({has:p.getByRole('cell',{name:'3102',exact:true})});
         await accountRow.getByRole('cell',{name:'3102',exact:true}).click();
         const accountDialog = p.getByRole('dialog').filter({hasText:/تفاصيل الحساب|Account details/});
@@ -36,7 +36,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await accountDialog.waitFor();
         assert.equal(await accountDialog.locator('[name="kind"]').inputValue(),'equity');
         await accountDialog.locator('[data-cancel]').click();
-        await p.locator('[data-ld="tab"][data-id="invoices"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="invoices"]').click();
         const form = p.locator('[data-ld-form="invoice"]');
         await form.waitFor();
         await form.locator('[name="customerId"]').selectOption(f.customerId);
@@ -52,7 +52,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             has: p.locator('[data-ld="invoice-details"][data-id="' + invoice.id + '"]')
         });
         await invoiceRow.getByRole('cell', { name: '1000.001', exact: true }).first().waitFor();
-        await p.locator('[data-ld="tab"][data-id="collect"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
         const filter = p.locator('[data-ld-form="collection-filter"]');
         await filter.locator('[name="customerId"]').selectOption(f.customerId);
         await filter.locator('[type="submit"]').click();await p.locator('#ld-notice').filter({hasText:/تم تحميل المستحقات|Dues loaded/}).waitFor();
@@ -67,9 +67,9 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await p.locator('[data-page="financialManagement"]').click();
         await p.locator('#ld-company').waitFor();
         await p.locator('#ld-company').selectOption(f.companyId);
-        await p.locator('[data-ld="tab"][data-id="invoices"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="invoices"]').click();
         await invoiceRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
-        await p.locator('[data-ld="tab"][data-id="collect"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
         const accounts = p.locator('[data-collection-register="collect"] [data-cr-accounts]');
         const customerRow = accounts.getByRole('row').filter({
             has: p.locator('[data-cr="account"][data-id="' + [f.customerId, f.companyId, 'AED'].join(':') + '"]')
@@ -81,7 +81,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await totalRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
         await require('./receivables.browser.cjs').exercise(p,f);
         for (const tab of ['custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'setup', 'reports', 'closing', 'reconciliation', 'work', 'intercompany']) {
-            await p.locator('[data-ld="tab"][data-id="' + tab + '"]').click();
+            await p.locator('.ld-navigation [data-ld="tab"][data-id="' + tab + '"]').click();
             await p.locator('.ld-section').waitFor();
         }
         for (const width of [1440, 1024, 768, 390]) {
@@ -91,7 +91,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                 await p.locator('[data-action="toggle-language"]').click();
             }
         }
-        await p.locator('[data-ld="tab"][data-id="dashboard"]').click();
+        await p.locator('.ld-navigation [data-ld="tab"][data-id="dashboard"]').click();
         await p.emulateMedia({ colorScheme: 'dark' });
         await p.screenshot({ path: 'work/ledger-phone-dark.png', fullPage: false });
         await p.emulateMedia({ colorScheme: 'light' });
