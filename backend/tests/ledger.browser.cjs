@@ -63,13 +63,44 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await collect.locator('[name="take-' + f.itemId + '"]').fill('600');
         assert(await collect.evaluate(form=>form.checkValidity()),'Collection form must be valid after dues load');const saved=p.waitForResponse(r=>r.url().endsWith('/api/ledger/collections')&&r.request().method()==='POST');await collect.locator('[type="submit"]').click();const savedResponse=await saved;assert.equal(savedResponse.status(),200,(await savedResponse.json()).error||'Collection must commit successfully');
         await p.getByRole('cell', { name: '600', exact: false }).first().waitFor();
+        // Keep the first collection read in flight while the company changes.
+        const preferencesUrl = '**/api/ledger/collection-register/preferences?screen=collect';
+        let releasePreferences, preferencesStarted;
+        const preferencesGate = new Promise(resolve => { releasePreferences = resolve; });
+        const firstPreferences = new Promise(resolve => { preferencesStarted = resolve; });
+        await p.route(preferencesUrl, async route => {
+            const response = await route.fetch();
+            preferencesStarted(response.status());
+            await preferencesGate;
+            await route.fulfill({ response });
+        }, { times: 1 });
         await p.reload();
+        const initialRead = p.waitForRequest(preferencesUrl);
         await p.locator('[data-page="financialManagement"]').click();
+        await initialRead;
+        assert.equal(await firstPreferences, 200, 'The original collection preferences request must succeed');
+        const company = p.locator('#ld-company');
+        const registerResponse = p.waitForResponse(r => {
+            const url = new URL(r.url());
+            return url.pathname === '/api/ledger/collection-register' && url.searchParams.get('screen') === 'collect';
+        });
+        try {
+            await company.selectOption(f.otherCompanyId);
+            await p.locator('#ld-company').waitFor();
+            assert.equal(await company.inputValue(), f.otherCompanyId);
+        } finally {
+            releasePreferences();
+        }
+        await company.selectOption(f.companyId);
         await p.locator('#ld-company').waitFor();
-        await p.locator('#ld-company').selectOption(f.companyId);
         await p.locator('.ld-navigation [data-ld="tab"][data-id="invoices"]').click();
         await invoiceRow.getByRole('cell', { name: '400.001', exact: true }).waitFor();
         await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
+        const readback = await registerResponse;
+        assert.equal(readback.status(), 200, 'Collection register readback must succeed');
+        const { rows } = await readback.json();
+        assert.equal(rows.find(row => row.id === invoice.id && row.customerId === f.customerId &&
+            row.companyId === f.companyId && row.currency === 'AED')?.outstanding, '400.001');
         const accounts = p.locator('[data-collection-register="collect"] [data-cr-accounts]');
         const customerRow = accounts.getByRole('row').filter({
             has: p.locator('[data-cr="account"][data-id="' + [f.customerId, f.companyId, 'AED'].join(':') + '"]')

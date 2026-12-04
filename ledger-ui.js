@@ -614,6 +614,7 @@
     }
     async function loadCollectionRegister(screen,state){
         const request=state.request=(state.request||0)+1;
+        const requestEpoch=state.requestEpoch=epoch;
         try{
             if(!state.preferences){
                 state.preferences=await api('collection-register/preferences?screen='+screen);
@@ -627,7 +628,7 @@
         }catch(error){
             if(request===state.request&&error.message!=='staleSession')state.error=message(error.message);
         }
-        if(request===state.request&&tab===screen&&app.state.currentPage==='financialManagement')drawCollectionRegister(screen);
+        if(request===state.request&&requestEpoch===epoch&&tab===screen&&app.state.currentPage==='financialManagement')drawCollectionRegister(screen);
     }
     const registerButton=(action,title,id='')=>`<button class="${action==='pay'?'primary-btn':'ghost-btn'}" type="button" data-cr="${action}" data-id="${e(id)}">${e(title)}</button>`;
     const registerTable=(heads,rows)=>`<div class="table-wrap"><table class="data-table"><thead><tr>${heads.map(h=>'<th scope="col">'+e(h)+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')||'<tr><td colspan="'+heads.length+'">'+t('لا توجد نتائج','No results')+'</td></tr>'}</tbody></table></div>`;
@@ -658,7 +659,13 @@
     }
     function collectionRegister(screen){
         const state=registerState(screen);
-        if(!state.data&&!state.request)queueMicrotask(()=>void loadCollectionRegister(screen,state));
+        const viewEpoch=epoch;
+        // Switching companies invalidates in-flight reads. A request from that
+        // previous view must not keep the current register in its loading state.
+        if(!state.data&&state.requestEpoch!==viewEpoch)queueMicrotask(()=>{
+            if(epoch===viewEpoch&&tab===screen&&app.state.currentPage==='financialManagement'&&state.requestEpoch!==viewEpoch)
+                void loadCollectionRegister(screen,state);
+        });
         return `<section data-collection-register="${screen}">${collectionRegisterContent(screen,state)}</section>`;
     }
     function collectionRegisterContent(screen,state){
