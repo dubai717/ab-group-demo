@@ -318,6 +318,13 @@ test('Sharjah workers with only workflow grants can deposit Dubai company cash w
   const incoming=await f.req('GET','/api/ledger/custody/deposit-handover');
   assert.deepEqual(incoming.incoming.map((r:any)=>r.id),[handover.id]);
   await f.req('POST','/api/ledger/custody/handovers/'+handover.id+'/receive',{actual:'200',reason:'Synthetic Sharjah handover'});
+  await f.req('GET','/api/ledger/custody/handovers/'+handover.id,undefined,403);
+  await f.login();
+  const traced=await f.req('GET','/api/ledger/custody/handovers/'+handover.id);
+  assert.equal(traced.links[0].amount,'200.000');
+  const invoice=(await f.req('GET','/api/ledger/invoices?companyId='+f.co1)).rows.find((row:any)=>row.id===issued.id);
+  assert.deepEqual(traced.links[0].invoices.map(String),[invoice.invoiceNumber]);
+  await f.login(depositor.username,depositor.password);
   const summary=await f.req('GET','/api/ledger/deposits/held-summary');
   assert.deepEqual(summary.rows.map((r:any)=>[r.companyId,r.amount,r.bankAccountId]),[[f.co1,'200.000',bank.id]]);
   await f.req('GET','/api/ledger/workbench?companyId='+f.co1,undefined,403);

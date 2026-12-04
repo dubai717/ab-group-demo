@@ -38,6 +38,9 @@ test('one journal and receipt for a two-invoice group, followed by receiver-conf
         const retry=randomUUID(),transfer=await f.req('POST',handover,transferBody,200,retry);
         assert.deepEqual(await f.req('POST',handover,transferBody,200,retry),transfer);
         assert.equal(transfer.status,'Pending');
+        const blocked=await f.req('POST',handover,{companyId:f.co1,currency:'AED',amount:'100.000',requestId:randomUUID()},409);
+        assert.equal(blocked.error,'handoverPending');
+        assert.equal(blocked.fieldErrors.requestId,transfer.id);
         assert.equal(await amount(f.org.user),'200.000');
         await f.req('POST',handover+'/'+transfer.id+'/receive',{actual:'100',reason:'Synthetic'},403);
         await f.login(staff.username,staff.password);
