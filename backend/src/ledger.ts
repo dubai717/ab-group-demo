@@ -114,6 +114,16 @@ function activeCustodyRoute(rows:any[],date:string){
 function custodyReceiver(m:any,companyId:string,userId:string){
     return m.state.users.find((user:any)=>user.id===userId&&financeRight({...m,actor:user},'ledger_receive',companyId));
 }
+const uaeHandoverTime=new Intl.DateTimeFormat('sv-SE',{
+    timeZone:'Asia/Dubai',year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+});
+function handoverTimes(row:{created_at:Date;received_at:Date|null}){
+    return {
+        requestCreatedTime:uaeHandoverTime.format(row.created_at)+' +04:00',
+        receiptConfirmedTime:row.received_at?uaeHandoverTime.format(row.received_at)+' +04:00':'—'
+    };
+}
 export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:string){
         const co = id.parse(companyId);
         need(m, 'view', co);
@@ -157,7 +167,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 rows = rows.filter((r: any) => r.employee_id === s.user_id);
             out[tab] = rows.map((r: any) => {
                 const details=r.payload_cipher?cipher.open(r.payload_cipher):undefined;
-                return {...r,...(details?{details}:{}),payload_cipher:undefined};
+                return {...r,...(tab==='finance_custody_transfers'?handoverTimes(r):{}),...(details?{details}:{}),payload_cipher:undefined};
             });
         }
         out.custodyRecipients=m.state.users.filter((u:any)=>custodyReceiver(m,co,u.id))
@@ -1031,7 +1041,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         });
     }
     const handoverResult=(row:any)=>({id:row.id,number:row.id,status:row.status,receiverId:row.receiver_id,
-        senderId:row.sender_id,amount:row.amount,currency:row.currency,kind:row.kind,actual:row.actual});
+        senderId:row.sender_id,amount:row.amount,currency:row.currency,kind:row.kind,actual:row.actual,...handoverTimes(row)});
     app.get('/api/ledger/custody/handovers/:id',route(async(c:any,m:any,s:any,req:any)=>{
         const h=(await c.query('select * from ab.finance_custody_transfers where id=$1',[id.parse(req.params.id)])).rows[0];
         requireOk(h,404,'invalidReference');
@@ -1892,14 +1902,29 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         }
         else if(q.kind==='handover-trace'){
             const audited=selected.filter((co:any)=>financeRight(m,'ledger_audit',co));
-            const transfers=(await c.query(`select id from ab.finance_custody_transfers
-                where company_id=any($1::uuid[]) and status='Accepted' and received_at::date between $2 and $3
+            const transfers=(await c.query(`select id,company_id,sender_id,receiver_id,currency,kind,amount,actual,
+                    created_at,received_at from ab.finance_custody_transfers
+                where company_id=any($1::uuid[]) and status in ('Pending','Accepted')
+                and (coalesce(received_at,created_at) at time zone 'Asia/Dubai')::date between $2 and $3
                 and (company_id=any($4::uuid[]) or $5::uuid in (sender_id,receiver_id))
-                and ($6::text is null or currency=$6) and ($7::uuid is null or $7 in (sender_id,receiver_id))`,
+                and ($6::text is null or currency=$6) and ($7::uuid is null or $7 in (sender_id,receiver_id))
+                order by coalesce(received_at,created_at) desc,id`,
                 [selected,q.from,q.to,audited,s.user_id,q.currency||null,q.employeeId||null])).rows;
-            rows=(await handoverLinks(c,transfers.map((row:any)=>row.id))).map((row:any)=>({...row,
-                effective_on:row.effective_on.toISOString().slice(0,10),invoices:row.invoices.join(', ')}));
-            scope='confirmed custody movements linked to receipts and invoices';
+            const linksByRequest=new Map<string,any[]>();
+            for(const link of await handoverLinks(c,transfers.filter((row:any)=>row.received_at).map((row:any)=>row.id))){
+                const links=linksByRequest.get(link.request_id)||[];
+                links.push(link);
+                linksByRequest.set(link.request_id,links);
+            }
+            rows=transfers.flatMap((row:any)=>{
+                const {id,company_id,sender_id,receiver_id,currency,kind}=row;
+                const request={request_id:id,...handoverTimes(row),company_id,sender_id,receiver_id,currency,kind};
+                const links=linksByRequest.get(id);
+                return links?links.map(link=>({...request,effective_on:link.effective_on.toISOString().slice(0,10),
+                    receipt_number:link.receipt_number,amount:link.amount,invoices:link.invoices.join(', ')})):
+                    [{...request,effective_on:'—',receipt_number:'—',amount:row.received_at?row.actual:row.amount,invoices:'—'}];
+            });
+            scope='pending custody requests and confirmed movements linked to receipts and invoices';
         }
         else if (q.kind === 'custody') {
             if(!selected.every((co:any)=>financeRight(m,'ledger_audit',co))){requireOk(!q.employeeId||q.employeeId===s.user_id,403,'denied');q.employeeId=s.user_id;}
@@ -1940,7 +1965,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const result = { profitByCurrency, unpostedInvoiceAdjustments: unpostedAdjustments, rows, total, page: q.page, pageSize: 200, totals, scope, unclassifiedInvoices: Number(coverage), groupEliminations: eliminationStatus, groupClosingRequired: true, vatReturnCertified: false };
         if (q.format === 'json' || q.format === 'print')
             return result;
-        const columns = [...new Set(rows.flatMap(r => Object.keys(r)))], values = [columns, ...rows.map(r => columns.map(k => r[k] instanceof Date ? r[k].toISOString() : typeof r[k] === 'object' ? JSON.stringify(r[k]) : r[k] ?? ''))];
+        const columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
+        const timestampHeaders:Record<string,string>={
+            requestCreatedTime:'تاريخ ووقت إنشاء الطلب / Request created (UAE)',
+            receiptConfirmedTime:'تاريخ ووقت تأكيد الاستلام / Receipt confirmed (UAE)'
+        };
+        const values = [q.kind==='handover-trace'?columns.map(key=>timestampHeaders[key]||key):columns, ...rows.map(r => columns.map(k => r[k] instanceof Date ? r[k].toISOString() : typeof r[k] === 'object' ? JSON.stringify(r[k]) : r[k] ?? ''))];
         if (q.format === 'csv')
             return { ...result, filename: q.kind + '.csv', mime: 'text/csv;charset=utf-8', data: '\uFEFF' + values.map(r => r.map(L.csvCell).join(',')).join('\r\n') };
         const esc = (x: any) => String(x).replace(/[&<>"']/g, (v: string) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' } as any)[v]);

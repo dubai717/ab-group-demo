@@ -18,6 +18,8 @@
 
     const words = {line:['السطر','Row'], reference:['المرجع الأصلي','Original reference'], reason:['السبب','Reason'],cost_centre_id:['مرجع مركز التكلفة','Cost centre reference'],cost_centre_name_ar:['مركز التكلفة بالعربية','Arabic cost centre'],cost_centre_name_en:['مركز التكلفة بالإنجليزية','English cost centre'],income:['الإيرادات','Income'],expense:['المصروفات','Expenses'],net:['الصافي','Net'],company_id:['الشركة','Company'], id: ['المرجع', 'Reference'], invoiceNumber: ['رقم الفاتورة', 'Invoice number'], receipt_number: ['رقم السند', 'Receipt number'], number: ['الرقم', 'Number'], amount: ['المبلغ', 'Amount'], paid: ['المحصل', 'Paid'], outstanding: ['المستحق', 'Outstanding'], status: ['الحالة', 'Status'], currency: ['العملة', 'Currency'], kind: ['النوع', 'Type'], name: ['الاسم', 'Name'], name_ar: ['الاسم العربي', 'Arabic name'], name_en: ['الاسم الإنجليزي', 'English name'], code: ['الرمز', 'Code'], balance: ['الرصيد', 'Balance'], refill: ['التغذية المطلوبة', 'Refill required'], actual: ['المستلم فعلياً', 'Actually received'], debit: ['مدين', 'Debit'], credit: ['دائن', 'Credit'], net: ['الصافي', 'Net'], company_id: ['الشركة', 'Company'], holder_id: ['الموظف', 'Employee'], dueOn: ['الاستحقاق', 'Due date'], last_four: ['آخر أربعة أرقام', 'Last four'], payment_state: ['حالة التحصيل', 'Collection state'], Active: ['نشط', 'Active'], Pending: ['معلق', 'Pending'], Approved: ['معتمد', 'Approved'], Paid: ['مسدد', 'Paid'], Review: ['للمراجعة', 'Review'], Cleared: ['محصل فعلياً', 'Cleared'], Returned: ['مرتجع', 'Returned'], Partial: ['مسدد جزئياً', 'Partial'], Unpaid: ['غير مسدد', 'Unpaid'], Posted: ['مرحل', 'Posted'], Draft: ['مسودة', 'Draft'], Cancelled: ['ملغى', 'Cancelled'], Corrected: ['مصحح', 'Corrected'] };
     Object.assign(words,{'handover-trace':['تتبّع تسليم العهدة','Custody handover trace'],
+        requestCreatedTime:['تاريخ ووقت إنشاء الطلب','Request creation date and time'],
+        receiptConfirmedTime:['تاريخ ووقت تأكيد الاستلام','Receipt confirmation date and time'],
         request_id:['رقم الطلب','Request number'],sender_id:['المسلّم','Sender'],receiver_id:['المستلم','Receiver'],
         Accepted:['تم الاستلام','Received'],customerNumber:['رقم ملف العميل','Customer file number'],customerName:['العميل','Customer'],
         vehicleLabel:['رقم المركبة / اللوحة','Vehicle number / plate'],requestNumber:['رقم الطلب','Request number'],
@@ -605,7 +607,7 @@
             (allowed('configure')?table(routeRows,['company','sender','receiver','effective_on','until_on','status']):'')+
             (allowed('hand_over')?identity+request:'')+
             (allowed('deposit')?btn('tab',t('انتقل إلى الإيداعات','Go to deposits'),'deposits'):'')+
-            table(book.finance_custody_transfers.map(row=>({...row,requestNumber:row.id,receiver:person(row.receiver_id),status:row.status==='Pending'?'AwaitingReceipt':row.status})),['requestNumber','receiver','amount','actual','currency','status'],
+            table(book.finance_custody_transfers.map(row=>({...row,requestNumber:row.id,receiver:person(row.receiver_id),status:row.status==='Pending'?'AwaitingReceipt':row.status})),['requestNumber','requestCreatedTime','receiptConfirmedTime','receiver','amount','actual','currency','status'],
                 row=>btn('handover-details',t('عرض الطلب','View request'),row.id)+
                     (row.status==='AwaitingReceipt'&&row.receiver_id===routing.senderId&&allowed('receive')?
                         btn('receive',t('تأكيد الاستلام بعد التسليم الفعلي','Confirm receipt after physical handover'),row.id):''));

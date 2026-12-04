@@ -97,6 +97,35 @@ const origin='http://127.0.0.1:3502';
   await transfer.locator('[type=submit]').click();
   await page.locator('#ld-notice').getByText(/100\.000 AED/).waitFor();
   assert.equal(handover.id,payload.requestId);
+  const timestamp=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+04:00$/;
+  const handoverRow=page.locator('tr').filter({has:page.locator('[data-ld=handover-details][data-id="'+handover.id+'"]')});
+  const checkRegister=async confirmation=>{
+   const cells=handoverRow.locator('td');
+   assert.equal(await cells.nth(0).innerText(),handover.id);
+   assert.equal(await cells.nth(1).innerText(),handover.requestCreatedTime);
+   assert.equal(await cells.nth(2).innerText(),confirmation);
+  };
+  assert.match(handover.requestCreatedTime,timestamp);
+  assert.ok(Math.abs(Date.now()-Date.parse(handover.requestCreatedTime.replace(' ','T').replace(' +','+')))<60000);
+  assert.equal(handover.receiptConfirmedTime,'—');
+  await checkRegister('—');
+  const reportQuery={companies:f.companyId,from:'2020-01-01',to:'2099-12-31',kind:'handover-trace'};
+  const checkReport=async confirmation=>{
+   for(const format of ['json','excel']){
+    const report=await page.evaluate(query=>ABCentral.api('ledger/reports?'+new URLSearchParams(query)),{...reportQuery,format});
+    const row=report.rows.find(row=>row.request_id===handover.id);
+    assert.equal(row.amount,'100.000');
+    assert.equal(row.requestCreatedTime,handover.requestCreatedTime);
+    assert.equal(row.receiptConfirmedTime,confirmation);
+    if(format==='excel'){
+     assert.ok(report.data.includes('Request created (UAE)'));
+     assert.ok(report.data.includes('Receipt confirmed (UAE)'));
+     const cells=[handover.id,handover.requestCreatedTime,confirmation].map(value=>'<Cell><Data ss:Type="String">'+value+'</Data></Cell>');
+     assert.ok(report.data.includes(cells.join('')));
+    }
+   }
+  };
+  await checkReport('—');
   const replay=await page.evaluate(data=>ABCentral.api('ledger/custody/handovers','POST',{...data,amount:'100.000'},crypto.randomUUID()),payload);
   assert.equal(replay.id,handover.id);
   await transfer.locator('xpath=parent::details/summary').click();
@@ -122,6 +151,9 @@ const origin='http://127.0.0.1:3502';
   const traced=await page.evaluate(id=>ABCentral.api('ledger/custody/handovers/'+id),handover.id);
   assert.equal(traced.status,'Accepted');
   assert.equal(traced.actual,'100.000');
+  assert.match(traced.receiptConfirmedTime,timestamp);
+  assert.ok(traced.receiptConfirmedTime>=handover.requestCreatedTime);
+  await checkRegister(traced.receiptConfirmedTime);
   assert.equal(traced.links.length,1);
   assert.equal(traced.links[0].amount,'100.000');
   assert.ok(traced.links[0].invoices.length);
@@ -131,10 +163,7 @@ const origin='http://127.0.0.1:3502';
   await transfer.locator('xpath=parent::details/summary').click();
   const remaining=await transfer.locator('[data-handover-balance]').innerText();
   assert.match(remaining,/200\.000 AED.*0\.000 AED.*200\.000 AED/);
-  const report=await page.evaluate(companyId=>ABCentral.api('ledger/reports?'+new URLSearchParams({
-   companies:companyId,from:'2020-01-01',to:'2099-12-31',kind:'handover-trace'
-  })),f.companyId);
-  assert.equal(report.rows.find(row=>row.request_id===handover.id).amount,'100.000');
+  await checkReport(traced.receiptConfirmedTime);
   console.log('PASS grouped receipt, searchable registers and persisted custody handover',locale,width);
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
