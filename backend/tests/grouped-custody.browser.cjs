@@ -1,0 +1,95 @@
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const f=require('../../work/grouped-custody-browser.json');
+const origin='http://127.0.0.1:3502';
+(async()=>{
+ const width=Number(process.env.AB_WIDTH||1440),locale=process.env.AB_LOCALE||'en';
+ const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage({viewport:{width,height:900},isMobile:width<500,hasTouch:width<500});
+  async function login(username,password){
+   const result=await page.request.post(origin+'/api/login',{headers:{origin,'x-ab-request':'1'},data:{username,password}});
+   assert.equal(result.status(),200);
+   await page.goto(origin);
+   await page.locator('.stats-grid').waitFor();
+   await page.evaluate(lang=>setLocale(lang),locale);
+   if(width<500)await page.locator('[data-ws-menu]').click();
+   await page.locator('[data-page=financialManagement]').click();
+   const company=page.locator('#ld-company');
+   await company.waitFor();
+   if(await company.inputValue()!==f.companyId)await company.selectOption(f.companyId);
+  }
+  async function tab(key){
+   const target=page.locator('.ld-navigation [data-id='+key+']');
+   await target.waitFor();
+   if(await target.getAttribute('aria-current')!=='true')await target.click();
+   await page.locator('.ld-navigation [data-id='+key+'][aria-current=true]').waitFor();
+  }
+  await login(f.username,f.password);
+  await tab('invoices');
+  const invoice=page.locator('#ld-body tbody tr').filter({has:page.locator('[data-ld="invoice-details"][data-id="'+f.groupedCase.invoiceId+'"]')});
+  await invoice.waitFor();
+  const file=await invoice.locator('td').nth(1).innerText();
+  const mainSearch=page.locator('[data-ft-search]');
+  await mainSearch.locator('input').fill(file);
+  await mainSearch.locator('button').click();
+  await invoice.waitFor();
+  await tab('collect');
+  const register=page.locator('[data-collection-register=collect]');
+  const customer=register.locator('[data-cr=account]');
+  await customer.waitFor();
+  await register.locator('[data-cr=pay]').click();
+  const payment=page.locator('[data-cr-payment]');
+  const summary=payment.locator('summary').filter({hasText:'900.000 AED'});
+  await summary.click();
+  const group=summary.locator('xpath=..');
+  assert.equal(await group.locator('tbody tr').count(),2);
+  await payment.locator('[name=amount]').fill('200');
+  const saved=page.waitForResponse(r=>r.url().endsWith('/api/ledger/collections/register'));
+  await payment.locator('[type=submit]').click();
+  const response=await saved;
+  assert.equal(response.status(),200,await response.text());
+  const result=await response.json();
+  assert.equal(result.receipts.length,1);
+  await register.locator('.ld-invoice-success [data-cr=receipt]').click();
+  await page.locator('.ld-collection-dialog[open] tbody tr').filter({hasText:'200.000'}).last().waitFor();
+  await page.locator('.ld-collection-dialog[open] form[method=dialog] button').click();
+  await register.locator('[data-cr-search]').fill(file);
+  await register.locator('[data-cr-receipts] [data-cr=receipt]').waitFor();
+  await register.locator('[data-cr-accounts] [data-cr=account]').locator('xpath=ancestor::tr').getByText('700.000',{exact:true}).waitFor();
+
+  await tab('custody');
+  const route=page.locator('[data-ld-form=route]');
+  await route.locator('xpath=parent::details/summary').click();
+  const sender=await page.evaluate(()=>ABCentral.actor.id);
+  await route.locator('[name=senderId]').selectOption(sender);
+  assert.equal(await route.locator('[name=receiverId] option[value="'+sender+'"]').count(),0);
+  await route.locator('[name=receiverId]').selectOption(f.groupedCase.employee.id);
+  await route.locator('[type=submit]').click();
+  await page.locator('#ld-notice').getByText(locale==='ar'?'تم حفظ مسار التسليم':'Custody route saved').waitFor();
+  await page.reload();
+  await page.locator('.stats-grid,[data-page=financialManagement]').first().waitFor({state:'attached'});
+  if(width<500)await page.locator('[data-ws-menu]').click();
+  await page.locator('[data-page=financialManagement]').click();
+  await tab('custody');
+  const transfer=page.locator('[data-ld-form=handover]');
+  await transfer.locator('xpath=parent::details/summary').click();
+  await transfer.locator('[name=amount]').fill('100');
+  const request=page.waitForResponse(r=>r.url().endsWith('/api/ledger/custody/handovers'));
+  await transfer.locator('[type=submit]').click();
+  const handoverResponse=await request;
+  assert.equal(handoverResponse.status(),200,await handoverResponse.text());
+  const handover=await handoverResponse.json();
+  await page.locator('#ld-notice').getByText(new RegExp(handover.id)).waitFor();
+  await page.evaluate(()=>ABCentral.api('logout','POST',{}));
+  await login(f.groupedCase.employee.username,f.groupedCase.employee.password);
+  await tab('custody');
+  await page.locator('[data-ld=receive][data-id="'+handover.id+'"]').click();
+  const receive=page.locator('[data-ld-form=receive]');
+  await receive.locator('[name=actual]').fill('100');
+  await receive.locator('[name=reason]').fill('Synthetic custody received');
+  await receive.locator('[type=submit]').click();
+  await page.getByRole('cell',{name:'100.000',exact:true}).first().waitFor();
+  console.log('PASS grouped receipt, searchable registers and persisted custody handover',locale,width);
+ }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

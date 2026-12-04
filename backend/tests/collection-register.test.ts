@@ -64,7 +64,7 @@ test('collection register keeps per-employee company scope, checks exact amounts
         assert.equal(unavailable.missingAccounts[0].nameEn,'Synthetic custody');
         await f.admin.query('update ab.finance_chart set active=true where id=$1',[cash]);
         const posted=await f.req('POST',endpoint,split);
-        assert.equal(posted.receipts.length,2);
+        assert.equal(posted.receipts.length,1);
         const rows=(await f.req('GET',register+'&companies='+f.co2)).rows;
         assert.equal(rows.find((row:any)=>row.id===invoice.id).outstanding,'0.000');
         assert.equal(rows.find((row:any)=>row.id===two.id).outstanding,'150.000');
