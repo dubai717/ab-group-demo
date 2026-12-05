@@ -22,7 +22,7 @@ import {canReadLedgerDeposit} from './ledger-deposit-access.js';
 import { customerCan } from './customers.js';
 import { number, today, vehicleData, vehicleRight } from './vehicle-domain.js';
 import {createFinancialVoucher} from './ledger-domain.js';
-import { L, P, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
+import { L, P, ledgerRights, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
 const accountNature = z.enum(['asset', 'liability', 'equity', 'income', 'expense']);
 const id = z.uuid(), day = z.iso.date(), money = z.string().regex(/^\d{1,15}(\.\d{1,3})?$/), positive = money.refine(x => L.units(x) > 0n), currency = z.string().regex(/^[A-Z]{3}$/), text = z.string().trim().min(1).max(2000), opt = id.nullish();
 const invoiceFields = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, itemId: id, amount: positive, currency, issuedOn: day, dueOn: day, sourceKey: z.string().trim().min(1).max(160), description: z.string().max(2000).default('') });
@@ -124,9 +124,42 @@ function handoverTimes(row:{created_at:Date;received_at:Date|null}){
         receiptConfirmedTime:row.received_at?uaeHandoverTime.format(row.received_at)+' +04:00':'—'
     };
 }
+const custodySources=new Set(['finance_custody_transfers','custody']);
+async function custodyRegister(c:any,m:any,s:any,co:string){
+    const auditAccess=financeRight(m,'ledger_audit',co);
+    const requests=(await c.query(`select id,sender_id,receiver_id,kind,currency,amount::text,actual::text,status,created_at,received_at
+        from ab.finance_custody_transfers where company_id=$1 and ($2 or $3::uuid in (sender_id,receiver_id))
+        order by created_at desc,id limit 20001`,[co,auditAccess,s.user_id])).rows;
+    requireOk(requests.length<=20000,422,'registerTooLarge');
+    const participants=new Set([s.user_id,...requests.flatMap((row:any)=>[row.sender_id,row.receiver_id])]);
+    const users=m.state.users.filter((u:any)=>participants.has(u.id))
+        .map((u:any)=>({id:u.id,name:u.nameEn||u.fullName||u.username}));
+    const names=new Map(users.map((u:any)=>[u.id,u.name]));
+    const custody=(await c.query(`select m.holder_id,m.currency,r.kind,sum(m.amount)::text amount
+        from ab.finance_custody_moves m join ab.finance_receipts r on r.id=m.receipt_id
+        where m.company_id=$1 and ($2 or m.holder_id=$3) group by m.holder_id,m.currency,r.kind having sum(m.amount)<>0`,
+        [co,auditAccess,s.user_id])).rows;
+    return {users,custody,custodyRecipients:[],custodyRouting:{senderId:s.user_id,routes:[]},
+        finance_custody_transfers:requests.map((r:any)=>({...r,...handoverTimes(r),requestNumber:r.id,
+            receiver:names.get(r.receiver_id)||r.receiver_id}))};
+}
+const restrictedRegisters:Record<string,string>={
+    finance_funds:'funds', finance_vouchers:'vouchers', finance_periods:'closing',
+    finance_journals:'journals', finance_cards:'cards', finance_card_charges:'cards',
+    finance_statements:'reconciliation', finance_intercompany:'intercompany'
+};
+function canReadRegister(m:any,companyId:string,source:string){
+    const tab=restrictedRegisters[source];
+    return !tab || L.tabRights[tab].some((right:string)=>financeRight(m,'ledger_'+right,companyId));
+}
 export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:string){
         const co = id.parse(companyId);
-        need(m, 'view', co);
+        const has=ledgerRights(m,co);
+        requireOk(L.canEnter(has));
+        if(!has('view')){
+            return {companyId:co,rights:L.rights.filter(r=>has(r.slice(7))),finance_items:[],finance_chart:[],package:{},
+                ...(has('custody_view')?await custodyRegister(c,m,s,co):{})};
+        }
         const tables = ['finance_accounts', 'finance_items', 'finance_chart', 'finance_funds', 'finance_vouchers', 'finance_deposits', 'finance_custody_transfers', 'finance_journals', 'finance_periods', 'finance_cards', 'finance_card_charges', 'finance_statements', 'finance_intercompany', 'finance_kpi_facts'];
         const out: any = { companyId: co, rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
         if(financeRight(m,'ledger_configure',co))
@@ -135,6 +168,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         const mappings=new Map((await c.query("select key,value from ab.settings where key like 'ledger-item-mapping:%:'||$1",[co])).rows
             .map((row:any)=>[row.key,cipher.open(row.value.cipher)]));
         for (const tab of tables) {
+            if(!canReadRegister(m,co,tab)){out[tab]=[];continue;}
             const filter=tab==='finance_accounts'? ` where exists(select 1 from ab.finance_chart local
                     where local.definition_id=finance_accounts.id and local.company_id=$1)
                 or (not exists(select 1 from ab.settings policy where policy.key='ledger-account-local:'||finance_accounts.id::text)
@@ -181,6 +215,10 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                     custodyReceiver(m,co,row.receiver_id)?'Active':'Ineligible'}))};
         out.receipts = (await c.query('select id,receipt_number,customer_id,vehicle_id,item_id,kind,amount::text,currency,holder_id,payment_state,received_on,batch_id from ab.finance_receipts where company_id=$1 and item_id is not null order by created_at desc limit 20001', [co])).rows;
         if(!financeRight(m,'ledger_audit',co))out.finance_custody_transfers=out.finance_custody_transfers.filter((r:any)=>r.sender_id===s.user_id||r.receiver_id===s.user_id);
+        for(const row of out.finance_custody_transfers){
+            row.requestNumber=row.id;
+            row.receiver=out.users.find((u:any)=>u.id===row.receiver_id)?.name||row.receiver_id;
+        }
         out.finance_deposits=out.finance_deposits.filter((r:any)=>canReadLedgerDeposit(m,r));
         out.custody = (await c.query('select m.holder_id,m.currency,r.kind,sum(m.amount)::text amount from ab.finance_custody_moves m join ab.finance_receipts r on r.id=m.receipt_id where m.company_id=$1 group by m.holder_id,m.currency,r.kind having sum(m.amount)<>0', [co])).rows.filter((r: any) => r.holder_id === s.user_id || financeRight(m, 'ledger_audit', co));
         for (const f of out.finance_funds) {
@@ -211,14 +249,15 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     });
     registerReceivables(app,route,cipher);
     app.post('/api/ledger/deposit-receipt-review',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({companyId:id,bankAccountId:id,documentVersionId:id,amount:positive,effectiveOn:day,reference:text}).strict().parse(req.body);need(m,'deposit',d.companyId);return reviewDepositReceipt(c,m,cipher,options.objects,d);}));
-    const companyIds = (m: any, right = 'view') => m.state.companies.filter((co: any) => financeRight(m, 'ledger_' + right, co.id)).map((co: any) => co.id);
-    app.get('/api/ledger/capabilities', call(async (c: any, m: any) => ({ available: !!(await c.query("select to_regclass('ab.finance_journals') ok")).rows[0].ok, companies: m.state.companies.filter((co: any) => companyIds(m).includes(co.id)), rights: L.rights, ocr: true, ocrMode:'local-image-or-PDF-text-review-only',bankFeed: false, whatsapp: false, cloudMigrationsAppliedByThisFeature: false })));
-    app.get('/api/ledger/register-view',route(async(c:any,m:any,s:any,req:any)=>{const q=z.object({companyId:id,source:z.enum(['finance_accounts','finance_items','finance_chart','finance_funds','finance_vouchers','finance_deposits','finance_custody_transfers','finance_journals','finance_periods','finance_cards','finance_card_charges','finance_statements','finance_intercompany','finance_kpi_facts','receipts','custody','invoices']),columns:z.string().max(2000),page:z.coerce.number().int().min(0).max(10000).default(0),...registerArgs,format:z.enum(['json','csv','excel','print']).default('json')}).strict().parse(req.query);need(m,'view',q.companyId);if(q.format!=='json'){need(m,'report',q.companyId);need(m,q.format==='print'?'print':'export',q.companyId);}const book=await ledgerWorkbench(c,m,s,cipher,q.companyId),rows=q.source==='invoices'?await invoiceRegister(c,m,cipher,{companyId:q.companyId}):book[q.source],fields=q.columns.split(',');requireOk(fields.length<=30&&fields.every(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(k)&&!/(cipher|password|token)/i.test(k)&&(!rows.length||rows.some((r:any)=>Object.hasOwn(r,k)))),422,'invalidRegisterColumn');return registerResponse(rows,q,fields,q.source);}));
+    app.get('/api/ledger/capabilities', call(async (c: any, m: any) => ({ available: !!(await c.query("select to_regclass('ab.finance_journals') ok")).rows[0].ok, companies: m.state.companies.filter((co: any) => L.canEnter(ledgerRights(m,co.id))).map((co:any)=>({...co,reportAccess:L.canOpen('reports',ledgerRights(m,co.id))})), rights: L.rights, ocr: true, ocrMode:'local-image-or-PDF-text-review-only',bankFeed: false, whatsapp: false, cloudMigrationsAppliedByThisFeature: false })));
+    app.get('/api/ledger/register-view',route(async(c:any,m:any,s:any,req:any)=>{const q=z.object({companyId:id,source:z.enum(['finance_accounts','finance_items','finance_chart','finance_funds','finance_vouchers','finance_deposits','finance_custody_transfers','finance_journals','finance_periods','finance_cards','finance_card_charges','finance_statements','finance_intercompany','finance_kpi_facts','receipts','custody','invoices']),columns:z.string().max(2000),page:z.coerce.number().int().min(0).max(10000).default(0),...registerArgs,format:z.enum(['json','csv','excel','print']).default('json')}).strict().parse(req.query);const has=ledgerRights(m,q.companyId),custodySource=custodySources.has(q.source);
+    requireOk(custodySource?L.canOpen('custody',has):has('view')&&canReadRegister(m,q.companyId,q.source));
+    if(q.format!=='json'){requireOk(has('report')||(custodySource&&has('custody_view')));need(m,q.format==='print'?'print':'export',q.companyId);}const book=await ledgerWorkbench(c,m,s,cipher,q.companyId),rows=q.source==='invoices'?await invoiceRegister(c,m,cipher,{companyId:q.companyId}):book[q.source],fields=q.columns.split(',');requireOk(fields.length<=30&&fields.every(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(k)&&!/(cipher|password|token)/i.test(k)&&(!rows.length||rows.some((r:any)=>Object.hasOwn(r,k)))),422,'invalidRegisterColumn');return registerResponse(rows,q,fields,q.source);}));
     app.get('/api/ledger/workbench',route(async(c:any,m:any,s:any,req:any)=>ledgerWorkbench(c,m,s,cipher,req.query.companyId)));
     app.get('/api/ledger/receipt-batches/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_receipt_batches where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'view', r.company_id); return { id: r.id, chequeId: r.cheque_id, operationId: r.operation_id }; }));
     app.get('/api/ledger/card-charges/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_card_charges where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'cards', r.company_id); const rows = (await c.query('select * from ab.finance_card_splits where charge_id=$1', [r.id])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)); return { id: r.id, splits: rows }; }));
     app.get('/api/ledger/preferences', route(async (c: any, m: any, s: any) => { const r = (await c.query('select value from ab.settings where key=$1', ['ledger-prefs:' + s.user_id])).rows[0]; return r ? cipher.open(r.value.cipher) : {}; }));
-    app.post('/api/ledger/preferences', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, tab: z.enum(['dashboard', 'invoices', 'collect', 'custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'reports', 'setup', 'import', 'closing', 'work', 'intercompany', 'reconciliation','priorities','compliance','entitlements','documents','receivables','cost-centres','taxes']), columns: z.array(z.string().max(60)).max(30).default([]) }).strict().parse(req.body); need(m, 'view', d.companyId); await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger-prefs:' + s.user_id, { cipher: cipher.seal(d) }]); return { saved: true }; }));
+    app.post('/api/ledger/preferences', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, tab: z.enum(['dashboard', 'invoices', 'collect', 'custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'reports', 'setup', 'import', 'closing', 'work', 'intercompany', 'reconciliation','priorities','compliance','entitlements','documents','receivables','cost-centres','taxes']), columns: z.array(z.string().max(60)).max(30).default([]) }).strict().parse(req.body); const has=ledgerRights(m,d.companyId);requireOk(has('view')||(['reports','custody'].includes(d.tab)&&L.canOpen(d.tab,has))); await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger-prefs:' + s.user_id, { cipher: cipher.seal(d) }]); return { saved: true }; }));
     async function prepareAllGroupCharts(c:any,m:any,s:any){
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
         let installed=0;
@@ -1045,10 +1084,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.get('/api/ledger/custody/handovers/:id',route(async(c:any,m:any,s:any,req:any)=>{
         const h=(await c.query('select * from ab.finance_custody_transfers where id=$1',[id.parse(req.params.id)])).rows[0];
         requireOk(h,404,'invalidReference');
-        need(m,'view',h.company_id);
+        const has=ledgerRights(m,h.company_id);
+        requireOk(L.canOpen('custody',has));
         requireOk(h.sender_id===s.user_id||h.receiver_id===s.user_id||financeRight(m,'ledger_audit',h.company_id),403,'denied');
         const links=await handoverLinks(c,[h.id]);
-        return {...handoverResult(h),links};
+        return {...handoverResult(h),links:has('view')?links:links.map((row:any)=>({...row,invoices:[]}))};
     }));
     app.post('/api/ledger/custody/handovers',route(async(c:any,m:any,s:any,req:any)=>{
         const d=z.object({companyId:id,receiverId:id.optional(),currency,amount:positive,requestId:id.optional(),
@@ -1776,11 +1816,8 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const cos = [...new Set(q.companies.split(',').map((x: string) => id.parse(x)))];
         requireOk(q.to >= q.from, 422, 'invalidDate');
         for (const co of cos) {
-            need(m, 'report', co);
-            if (q.kind === 'kpi')
-                need(m, 'audit', co);
-            if (q.format !== 'json' && q.format !== 'print')
-                need(m, 'export', co);
+            requireOk(L.canReport(q.kind,ledgerRights(m,co)));
+            if (q.format !== 'json' && q.format !== 'print')need(m, 'export', co);
         }
         const selected = cos.filter((co: any) => { const row = m.state.companies.find((x: any) => x.id === co); return row && (!q.emirate || [row.emirate, row.emirateId].includes(q.emirate)) && (!q.areaId || row.areaId === q.areaId); });
         let eliminationStatus = 'not_requested';

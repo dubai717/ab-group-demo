@@ -16,6 +16,14 @@ export function catalogueMigration(root='.'){
  need(envelope,'CATALOGUE_TRANSACTION_ENVELOPE');
  return {name:catalogueName,path:cataloguePath,sha256:catalogueHash,tables:[],sql:envelope[1]};
 }
+// Review-only until the trusted deployment controller explicitly approves this migration.
+export function scopedLedgerPermissionsMigration(root='.'){
+ const path='supabase/proposed/031_ledger_scoped_read_permissions.sql';
+ const sha256='42a02e1290a1cd469d3cb9935f487c3a78a930d63fcc1dfc810394d473ac2acf';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:body};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
