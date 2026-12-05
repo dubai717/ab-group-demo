@@ -13,6 +13,8 @@ export const L: {
     units: (v: any) => bigint;
     money: (v: bigint) => string;
     rights: string[];
+    tabRights: Record<string,string[]>;
+    canReport: (kind:string,has:(right:string)=>boolean)=>boolean;
     balanced: (v: any) => boolean;
     distribute: (v: any, i: any) => any;
     nextWorkingDay: (...v: any[]) => string;

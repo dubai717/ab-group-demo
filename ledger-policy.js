@@ -8,6 +8,22 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     'use strict';
     const rights = ['view', 'invoice_create', 'invoice_correct', 'invoice_import', 'collect', 'collection_override', 'hand_over', 'receive', 'deposit', 'deposit_verify', 'fund_manage', 'petty_spend', 'voucher_create', 'voucher_approve', 'voucher_batch', 'voucher_cancel', 'cheques', 'settle', 'journal_create', 'journal_approve', 'account_manage', 'item_manage', 'item_create', 'item_edit', 'statement_upload', 'reconcile', 'close', 'group_close', 'report', 'export', 'configure', 'cards', 'card_settle', 'intercompany', 'audit'].map(x => 'ledger_' + x);
+    // Each entry uses existing permissions. The section itself requires ledger_view.
+    const tabRights = {
+        dashboard:['audit'], invoices:['view'], receivables:['view'], collect:['view'], custody:['view'], deposits:['view'],
+        vouchers:['voucher_create','voucher_approve','voucher_cancel','cheques','settle'],
+        funds:['fund_manage','petty_spend'], cards:['cards','card_settle'], work:['collect','cheques'],
+        intercompany:['intercompany'], reconciliation:['reconcile','statement_upload'],
+        journals:['journal_create','journal_approve'], reports:['report'], documents:['view'],
+        'cost-centres':['configure'], setup:['configure','account_manage','item_manage','item_create','item_edit'],
+        taxes:['configure'], priorities:['configure'], import:['invoice_import'], closing:['close','group_close']
+    };
+    const reportRights = {
+        kpi:['audit'], custody:['view'], 'handover-trace':['view'], vouchers:tabRights.vouchers,
+        cards:tabRights.cards, deposits:['deposit','deposit_verify','audit'], cheques:['cheques'],
+        funds:tabRights.funds, intercompany:tabRights.intercompany, 'cost-centres':['configure']
+    };
+    const canReport = (kind,has) => has('report') && (!Object.hasOwn(reportRights,kind) || reportRights[kind].some(has));
     function units(x) {
         if (!/^-?\d{1,15}(\.\d{1,3})?$/.test(String(x)))
             throw Error('invalidAmount');
@@ -82,5 +98,5 @@
         result = lower; if (result > upper)
         result = upper; return result; }
     const csvCell = x => '"' + String(x ?? '').replace(/^[\s]*[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
-    return { rights, units, money, balanced, distribute, nextWorkingDay, cardPhase, taxPortion, csvCell };
+    return { rights, tabRights, canReport, units, money, balanced, distribute, nextWorkingDay, cardPhase, taxPortion, csvCell };
 });

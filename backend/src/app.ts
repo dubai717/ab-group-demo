@@ -68,7 +68,7 @@ import {registerPersonnel} from './personnel.js';
 import {registerVehicles} from './vehicles.js';
 import {registerRequestDrafts} from './request-drafts.js';
 import {registerCustomers} from './customers.js';
-import {registerFinance,bankNotice} from "./finance.js";
+import {registerFinance,bankNotice,financeRight} from "./finance.js";
 export interface Options {
   pool: Pool;
   key: string;
@@ -428,7 +428,7 @@ export async function build(options: Options) {
       const settings = (await c.query("select key,value from ab.settings"))
         .rows;
       return {
-        actor: m.actor,
+        actor: {...m.actor,canEnterLedger:m.state.companies.some((co:any)=>financeRight(m,'ledger_view',co.id)),canViewPersonnel:m.state.companies.some((co:any)=>hrRight(m,'view',co.id))},
         viewAs:s.viewAs||null,
         resetTestDatabaseAvailable: options.resetEnabled===true&&m.actor.roleId==='owner'&&m.actor.username==='trial_4db27b82b8bf',
         testUsersAvailable: options.testUsersEnabled===true&&m.actor.roleId==='owner',
@@ -777,6 +777,7 @@ export async function build(options: Options) {
   app.post(
     "/api/users/:id/grants",
     call(async (c, m, s, req) => {
+      requireOk(m.actor.roleId==='owner',403,'ownerOnly');
       const target = uuid(req.params.id);
       m.policy.grant(s.user_id, target, bounded(req.body));
       const next = m.getNextGrants() || [];
@@ -812,6 +813,7 @@ export async function build(options: Options) {
   app.post(
     "/api/users/:id/revoke",
     call(async (c, m, s, req) => {
+      requireOk(m.actor.roleId==='owner',403,'ownerOnly');
       const target = uuid(req.params.id);
       m.policy.revoke(s.user_id, target, uuid((req.body as any).grantId));
       const remaining = (m.getNextGrants() || []).map((g: any) => g.entry.id);

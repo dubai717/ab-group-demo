@@ -450,9 +450,11 @@ function setCurrentUser(user) {
 }
 
 function getSidebarItems(user) {
+  const central=globalThis.ABCentral?.enabled, owner=user?.roleId==='owner';
+  const directory=owner||isUserAllowed(user,'view_users')||(central&&ABCentral.grants?.some(g=>g.userId===user?.id&&g.entry?.action==='view_users'));
   const allItems = [
     { id: 'dashboard', label: localeText('dashboard'), permission: 'view_dashboard' },
-    { id: 'users', label: getLocale()==='ar'?'المستخدمون والصلاحيات':'Users & permissions', permission: 'view_users' },
+    { id: 'users', label: central&&!owner?(getLocale()==='ar'?'الموظفون':'Employees'):(getLocale()==='ar'?'المستخدمون والصلاحيات':'Users & permissions'), permission: 'view_users' },
     { id: 'roles', label: localeText('roles'), permission: 'view_dashboard' },
     { id: 'departments', label: localeText('departments'), permission: 'view_company' },
     { id: 'companies', label: localeText('companies'), permission: 'view_company' },
@@ -460,7 +462,8 @@ function getSidebarItems(user) {
     { id: 'tasks', label: localeText('tasks'), permission: 'view_tasks' },
     { id: 'reports', label: localeText('reports'), permission: 'view_reports' },
     { id: 'notifications', label: localeText('notifications'), permission: 'manage_notifications' }
-  ].filter(item => item.id !== 'bankAccounts' || BankAccounts.canEnter());
+  ].filter(item => (item.id!=='bankAccounts'||BankAccounts.canEnter())&&
+    (!central||((item.id!=='roles'||owner)&&(item.id!=='users'||directory))));
 
   if (!user) return [];
 
@@ -582,7 +585,7 @@ function render() {
 
   const sidebarItems = getSidebarItems(currentUser).filter(i=>!['roles','departments'].includes(i.id));
   if(CustomerUI.canEnter())sidebarItems.push({id:'customers',label:getLocale()==='ar'?'العملاء':'Customers'});
-  if(PersonnelUI.canEnter())sidebarItems.push({id:'personnel',label:getLocale()==='ar'?'شؤون الموظفين':'Personnel'});
+  if(PersonnelUI.canEnter()&&(currentUser.roleId==='owner'||ABCentral.actor?.canViewPersonnel))sidebarItems.push({id:'personnel',label:currentUser.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees')});
   if(LedgerUI.canEnter())sidebarItems.push({id:'financialManagement',label:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury'});
   if(VehicleUI.canEnter())sidebarItems.push({id:'vehicles',label:getLocale()==='ar'?'المركبات':'Vehicles'});
   sidebarItems.push(...BusinessCenters.sidebar());
@@ -639,9 +642,9 @@ function render() {
 }
 
 function pageTitle(page) {
-  const titles = {personnel:getLocale()==='ar'?'شؤون الموظفين':'Personnel',financialManagement:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury',customers:getLocale()==='ar'?'العملاء':'Customers',vehicles:getLocale()==='ar'?'المركبات':'Vehicles',
+  const titles = {personnel:getCurrentUser()?.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees'),financialManagement:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury',customers:getLocale()==='ar'?'العملاء':'Customers',vehicles:getLocale()==='ar'?'المركبات':'Vehicles',
     dashboard: localeText('dashboard'),
-    users: localeText('userManagement'),
+    users: globalThis.ABCentral?.enabled&&getCurrentUser()?.roleId!=='owner'?(getLocale()==='ar'?'الموظفون':'Employees'):localeText('userManagement'),
     roles: localeText('roles'),
     departments: localeText('departments'),
     companies: localeText('companyManagement'),
@@ -746,7 +749,7 @@ function renderUsers(user) {
 }
 
 function renderRoles() {
-  if(globalThis.ABCentral?.enabled&&getCurrentUser()?.roleId==='owner')return PermissionUI.render();
+  if(globalThis.ABCentral?.enabled)return getCurrentUser()?.roleId==='owner'?PermissionUI.render():'';
   return `
     <section class="content-panel">
       <div class="section-head"><h2>${localeText('roles')}</h2></div>
