@@ -5,6 +5,17 @@ const need=(ok,code)=>{if(!ok)throw Error(code);};
 const cataloguePath='supabase/proposed/030_accounting_item_catalogue.sql';
 const catalogueName=cataloguePath.split('/').at(-1);
 const catalogueHash='715f92c5a1a2977a4722ab6bcaf728bdadd2f91715139ccbec0d407a1f47efac';
+const permissionsPath='supabase/proposed/031_ledger_scoped_read_permissions.sql';
+const permissionsName=permissionsPath.split('/').at(-1);
+const permissionsHash='42a02e1290a1cd469d3cb9935f487c3a78a930d63fcc1dfc810394d473ac2acf';
+export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName].includes(m.name));
+export function scopedLedgerPermissionsMigration(root='.'){
+ const body=readFileSync(root+'/'+permissionsPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
+ const envelope=/^-- [^\n]+\nBEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'SCOPED_LEDGER_PERMISSIONS_TRANSACTION_ENVELOPE');
+ return {name:permissionsName,path:permissionsPath,sha256:permissionsHash,tables:[],sql:envelope[1]};
+}
 const nextApproved=[
  ['028_investor_monthly_settlements.sql','2f997597dfd13540c68f714f191c349e611d7043648871caa4eeefc58938f94c'],
  ['029_operating_billing.sql','480957d07c28c728a6112d1aab969c5885ab634de0c7ef4da99b0a57825324e4'],
@@ -31,19 +42,26 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
  need(base.length===13&&base.every(m=>rows.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_BASE_LEDGER');
  const applied=rows.filter(r=>!base.some(m=>m.name===r.name));
  const special=applied.find(r=>r.name===catalogueName);
- const ordered=plan.filter(m=>m.name!==catalogueName),catalogue=plan.find(m=>m.name===catalogueName);
- const ordinary=applied.filter(r=>r.name!==catalogueName);
+ const ordered=plan.filter(m=>![catalogueName,permissionsName].includes(m.name)),catalogue=plan.find(m=>m.name===catalogueName);
+ const permissions=plan.find(m=>m.name===permissionsName),permissionsApplied=applied.find(r=>r.name===permissionsName);
+ const ordinary=applied.filter(r=>![catalogueName,permissionsName].includes(r.name));
  need(new Set(rows.map(r=>r.name)).size===rows.length,'BUSINESS_DUPLICATE_LEDGER_ROW');
  need(ordinary.length<=ordered.length&&ordered.slice(0,ordinary.length).every(m=>ordinary.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_LEDGER_PREFIX');
  if(special||catalogue)need(ordinary.length>=14,'CATALOGUE_REQUIRES_027');
  if(special)need(catalogue&&special.sha256===catalogue.sha256,'CATALOGUE_LEDGER_HASH');
- return [...(catalogue&&!special?[catalogue]:[]),...ordered.slice(ordinary.length)];
+ if(permissions)need(catalogue,'SCOPED_LEDGER_PERMISSIONS_REQUIRES_030');
+ if(permissionsApplied)need(special&&permissions&&permissions.sha256===permissionsApplied.sha256,'SCOPED_LEDGER_PERMISSIONS_LEDGER_HASH');
+ return [...(catalogue&&!special?[catalogue]:[]),...(permissions&&!permissionsApplied?[permissions]:[]),...ordered.slice(ordinary.length)];
 }
 export function verifyBusinessCandidate(){
  const plan=businessCatalog();businessCatalog('candidate');
  const extra=readdirSync('candidate/supabase/additive').filter(x=>x.endsWith('.sql')||x.endsWith('.json')).sort();
  need(JSON.stringify(extra)===JSON.stringify(plan.map(m=>m.name).sort()),'UNREVIEWED_BUSINESS_ADDITION');if(existsSync('candidate/'+cataloguePath)){
   const trusted=catalogueMigration();catalogueMigration('candidate');plan.push(trusted);
+ }
+ if(existsSync('candidate/'+permissionsPath)){
+  need(plan.some(m=>m.name===catalogueName),'SCOPED_LEDGER_PERMISSIONS_REQUIRES_030');
+  const trusted=scopedLedgerPermissionsMigration();scopedLedgerPermissionsMigration('candidate');plan.push(trusted);
  }
  return plan;
 }

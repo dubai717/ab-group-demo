@@ -5,14 +5,15 @@ import {controllerContext} from './v2/context.mjs';
 import {backupDatabaseTarget} from './backup-staging.js';
 import {databaseOptions,assertVerifiedDatabaseTls} from '../src/database.js';
 import {sha} from '../src/core.js';
-import {businessCatalog,catalogueMigration,validateBusinessLedger} from './business-centers-catalog.mjs';
+import {businessCatalog,catalogueMigration,scopedLedgerPermissionsMigration,validateBusinessLedger} from './business-centers-catalog.mjs';
 import {approvedCatalog} from './safe-staging-additives.js';
-import {actualRuntimeReads,runtimeOwner,assertCatalogueGuard} from './business-centers-release.js';
+import {actualRuntimeReads,runtimeOwner,assertCatalogueGuard,assertScopedLedgerPermissions} from './business-centers-release.js';
 const need=(v:unknown,c:string)=>{if(!v)throw Error(c);};
-export async function schemaReadiness(admin:Pool,runtime:Pool,catalogueSelected=false){
+export async function schemaReadiness(admin:Pool,runtime:Pool,catalogueSelected=false,scopedPermissionsSelected=false){
  const c=await admin.connect();try{await c.query('BEGIN READ ONLY');
-  const plan=[...businessCatalog(),...(catalogueSelected?[catalogueMigration()]:[])],ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
+  const plan=[...businessCatalog(),...(catalogueSelected?[catalogueMigration()]:[]),...(scopedPermissionsSelected?[scopedLedgerPermissionsMigration()]:[])],ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
   if(ledger.some(row=>row.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);
+  if(ledger.some(row=>row.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);
   const canSet=(await c.query("select pg_has_role(session_user,'ab_runtime','SET') ok")).rows[0].ok===true;
   const owner=await runtimeOwner(c);await actualRuntimeReads(runtime,owner,pending.length?[]:plan.flatMap(m=>m.tables));
   need(!(await c.query("select 1 from pg_constraint where connamespace='ab'::regnamespace and not convalidated limit 1")).rowCount,'READINESS_INVALID_RELATION');
@@ -25,7 +26,7 @@ export async function runSchemaReadiness(){let admin:Pool|undefined,runtime:Pool
  const u=new URL(process.env.DATABASE_URL||''),a=new URL(cfg.uri);need(decodeURIComponent(u.username)==='ab_runtime.'+new URL(cfg.endpoint).hostname.split('.')[0]&&u.hostname===a.hostname&&u.port===a.port&&u.pathname===a.pathname&&[...u.searchParams.keys()].every(k=>k==='sslmode'),'READINESS_RUNTIME_TARGET');
  admin=new Pool({...databaseOptions(cfg.uri),max:1,options:'-c default_transaction_read_only=on -c timezone=UTC -c search_path=pg_catalog'});runtime=new Pool({...databaseOptions(u.href),max:1,options:'-c default_transaction_read_only=on'});
  for(const p of[admin,runtime]){p.on('error',()=>{});const c=await p.connect();try{assertVerifiedDatabaseTls(c);}finally{c.release();}}
- const r=await schemaReadiness(admin,runtime,process.env.AB_CATALOGUE_SELECTED==='true');need(process.env.GITHUB_OUTPUT,'READINESS_OUTPUT');appendFileSync(process.env.GITHUB_OUTPUT!,'pending='+r.pending+'\n');
+ const r=await schemaReadiness(admin,runtime,process.env.AB_CATALOGUE_SELECTED==='true',process.env.AB_SCOPED_PERMISSIONS_SELECTED==='true');need(process.env.GITHUB_OUTPUT,'READINESS_OUTPUT');appendFileSync(process.env.GITHUB_OUTPUT!,'pending='+r.pending+'\n');
  console.log('CHECK: OPERATOR_CAN_SET_RUNTIME='+r.canSet+'; ACTUAL_RUNTIME_AUTH_AND_SCOPED_READS_PASS');
  console.log('RESULT: '+(r.pending?'APPROVED_MIGRATIONS_REQUIRE_FRESH_RESTORED_BACKUP':'ORDINARY_STAGING_SCHEMA_READ_ONLY_READY')+'; PENDING='+r.pending+'; NO_SOURCE_WRITES');
  }catch(e){console.log('RESULT: READINESS_STOP; CODE='+(e instanceof Error&&/^[A-Z_]+$/.test(e.message)?e.message:'DETAILS_WITHHELD'));process.exitCode=1;}finally{await admin?.end().catch(()=>{});await runtime?.end().catch(()=>{});}}

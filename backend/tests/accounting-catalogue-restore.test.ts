@@ -8,13 +8,13 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {businessCatalog,catalogueMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {businessCatalog,catalogueMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
 import {localTestContainer,localTestPort} from './setup.js';
 
-async function rehearsal(testLater:boolean){
+async function rehearsal(testLater:boolean,testPermissions=false){
     const f=await businessCentersFixture();
     const name='ab_restore_'+randomUUID().replaceAll('-','');
     const env={...process.env};
@@ -112,6 +112,30 @@ async function rehearsal(testLater:boolean){
             assert.equal((await c.query('select id from ab.finance_invoice_links where invoice_id=$1',[invoice.id])).rowCount,1);
             throw rollback;
         }),rollback);
+        if(testPermissions){
+            const permissions031=scopedLedgerPermissionsMigration(),selected=[...plan,permissions031];
+            const before031=await context(),beforePermissions=await permissions(target);
+            assert.equal((await schemaReadiness(target,runtime,true,true)).pending,1);
+            assert.throws(()=>validateBusinessLedger(initialLedger,base,[...ordinary,permissions031]),/REQUIRES_030/);
+            assert.equal((await applyBusinessCenters(target,before031,{dryRun:true,plan:selected})).applied,1);
+            assert.deepEqual(await permissions(target),beforePermissions);
+            assert.deepEqual(await ledger(),before031.ledger);
+            await assert.rejects(applyBusinessCenters(target,before031,{plan:selected}),/BUSINESS_REHEARSAL_REQUIRED/);
+            assert.equal((await applyBusinessCenters(target,before031,{rehearsed:true,plan:selected})).applied,1);
+            const after031=await ledger();
+            assert.deepEqual(after031.find(r=>r.name===permissions031.name),{name:permissions031.name,sha256:permissions031.sha256});
+            assert.throws(()=>validateBusinessLedger(after031.map(r=>r.name===permissions031.name?{...r,sha256:'0'.repeat(64)}:r),base,selected),/SCOPED_LEDGER_PERMISSIONS_LEDGER_HASH/);
+            assert.deepEqual((await permissions(target)).filter(id=>!beforePermissions.includes(id)),['ledger_collection_report_view','ledger_custody_view']);
+            for(const table of ['role_permissions','permission_grants']){
+                const rows:{rowCount:number|null}=await target.query(`select 1 from ab.${table} where permission_id in ('ledger_collection_report_view','ledger_custody_view')`);
+                assert.equal(rows.rowCount,0);
+            }
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await schemaReadiness(target,runtime,true,true)).pending,0);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:selected})).applied,0);
+            assert.deepEqual(await ledger(),after031);
+            return;
+        }
         if(testLater){
             const approved=[
                 ['AB_CATALOGUE_028_SQL','028_investor_monthly_settlements.sql','2f997597dfd13540c68f714f191c349e611d7043648871caa4eeefc58938f94c',
@@ -169,3 +193,5 @@ test('030 after 027 on a restored copy preserves balances, enforces company scop
 test('028 then 029 after 030 on a separate restored copy preserve balances and exact ledger fingerprints',{
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
+
+test('031 on an isolated backup restore registers two permissions, preserves grants and replays as a no-op',()=>rehearsal(false,true));

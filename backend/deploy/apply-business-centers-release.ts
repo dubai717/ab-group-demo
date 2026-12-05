@@ -5,13 +5,13 @@ import {backupConnection} from './backup-staging.js';
 import {databaseOptions,assertVerifiedDatabaseTls} from '../src/database.js';
 import {sha} from '../src/core.js';
 import {verifiedBackup} from './staging-migration-rehearsal.js';
-import {verifyBusinessCandidate} from './business-centers-catalog.mjs';
+import {requiresSchemaOwner,verifyBusinessCandidate} from './business-centers-catalog.mjs';
 import {applyBusinessCenters} from './business-centers-release.js';
 let local:Pool|undefined,remote:Pool|undefined,runtime:Pool|undefined;let stage='GUARD';
 try{
  if(!controllerContext(process.env)||process.env.AB_STAGING_AUTOMATION!=='controlled-test-only'||sha(new URL(process.env.SUPABASE_URL||'').origin)!=='9ea1a5dcb06a135b7c29d99699651b34d11f795d525b7861865c0c842fff954f')throw Error('BUSINESS_PINNED_CONTROLLER_REQUIRED');
  const plan=verifyBusinessCandidate();
- if(plan.some(m=>m.name==='030_accounting_item_catalogue.sql')&&process.env.AB_CATALOGUE_OWNER_APPROVAL!=='success')throw Error('CATALOGUE_OWNER_APPROVAL_REQUIRED');
+ if(requiresSchemaOwner(plan)&&process.env.AB_CATALOGUE_OWNER_APPROVAL!=='success')throw Error('CATALOGUE_OWNER_APPROVAL_REQUIRED');
  const cfg=backupConnection(process.env),{context,proof}=await verifiedBackup();
  const u=new URL(process.env.DATABASE_URL||''),project=new URL(cfg.endpoint).hostname.split('.')[0];if(!['postgres:','postgresql:'].includes(u.protocol)||decodeURIComponent(u.username)!=='ab_runtime.'+project||!u.hostname.endsWith('.pooler.supabase.com')||(u.port||'5432')!=='5432'||u.pathname!=='/postgres'||[...u.searchParams.keys()].some(k=>k!=='sslmode')||u.searchParams.has('sslmode')&&u.searchParams.get('sslmode')!=='verify-full')throw Error('BUSINESS_RUNTIME_TARGET');
  runtime=new Pool({...databaseOptions(u.href),max:1,options:'-c default_transaction_read_only=on'});runtime.on('error',()=>{});const rc=await runtime.connect();try{assertVerifiedDatabaseTls(rc);const role=(await rc.query('select current_user n,rolsuper,rolbypassrls from pg_roles where rolname=current_user')).rows[0];if(role?.n!=='ab_runtime'||role.rolsuper||role.rolbypassrls||(await rc.query('select count(*)::int n from ab.companies')).rows[0].n!==0)throw Error('BUSINESS_RUNTIME_AUTH_OR_ISOLATION');}finally{rc.release();}console.log('CHECK: REAL_RUNTIME_AUTH_TLS_AND_UNSCOPED_DENIAL_PASS');

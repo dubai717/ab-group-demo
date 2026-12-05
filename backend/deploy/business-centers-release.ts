@@ -50,6 +50,11 @@ export async function assertCatalogueGuard(c:PoolClient){
    and t.tgfoid='ab.guard_catalogue_item_scope()'::regprocedure`)).rows[0];
  need(guard?.enabled==='O'&&guard.secured&&guard.rls&&guard.runtime_delete&&guard.private_guard,'CATALOGUE_DATABASE_GUARD_REQUIRED');
 }
+export async function assertScopedLedgerPermissions(c:PoolClient){
+ const {rows:[row]}=await c.query(`select count(*)::int n from ab.permissions
+  where id in ('ledger_collection_report_view','ledger_custody_view')`);
+ need(row?.n===2,'SCOPED_LEDGER_PERMISSIONS_MISSING');
+}
 export async function actualRuntimeReads(pool:Pool,owner:any,tables:string[]){
  const r=await pool.connect();try{await r.query('BEGIN READ ONLY');const role=(await r.query('select current_user n,rolsuper,rolbypassrls from pg_roles where rolname=current_user')).rows[0];need(role?.n==='ab_runtime'&&!role.rolsuper&&!role.rolbypassrls,'BUSINESS_REAL_RUNTIME_REQUIRED');await scopedReads(r,owner,tables);await r.query('ROLLBACK');}finally{await r.query('ROLLBACK').catch(()=>{});r.release();}
 }
@@ -58,7 +63,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const c=await pool.connect();let phase='BEGIN',committed=false;try{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
- if(!pending.length){if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
+ if(!pending.length){if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
  need(options.dryRun===true||options.rehearsed===true,'BUSINESS_REHEARSAL_REQUIRED');
  need(JSON.stringify(ledger)===JSON.stringify(backupContext.ledger),'BUSINESS_BACKUP_LEDGER_CHANGED');
  phase='LOCK_CURRENT_TABLES';const names=(await c.query("select relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ab'and c.relkind in('r','p')order by relname")).rows.map(r=>r.relname);await c.query('LOCK TABLE '+names.map(n=>'ab.'+qi(n)).join(',')+' IN SHARE ROW EXCLUSIVE MODE');
@@ -67,7 +72,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  phase='CAPTURE_PRE_MIGRATION';const before=await preserveSnapshot(c),guard=await guardSnapshot(c);await integrity(c);
  const owner=await runtimeOwner(c);if(options.runtimePool){phase='REAL_RUNTIME_BEFORE_MIGRATION';await actualRuntimeReads(options.runtimePool,owner,[]);}
  for(const m of pending){phase='APPLY_'+m.name.slice(0,3);await c.query(m.sql);await c.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);}
- phase='VERIFY_MIGRATED_STATE';await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await assertPreserved(c,await reviewedInvestorPreservation(c,before,pending.map(m=>m.name.slice(0,3))),{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
+ phase='VERIFY_MIGRATED_STATE';await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);if([...pending,...ledger].some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);await assertPreserved(c,await reviewedInvestorPreservation(c,before,pending.map(m=>m.name.slice(0,3))),{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
  if(options.runtimePool){need(!options.dryRun&&options.rehearsed===true,'BUSINESS_ISOLATED_RUNTIME_REHEARSAL_REQUIRED');const rights=(await c.query("select bool_and(has_table_privilege('ab_runtime','ab.'||t,'SELECT')) ok from unnest($1::text[])t",[plan.flatMap(m=>m.tables)])).rows[0];need(rights?.ok,'BUSINESS_RUNTIME_NEW_TABLE_ACCESS');}else{phase='ISOLATED_RUNTIME_IMPERSONATION';await runtimeReads(c,plan.flatMap(m=>m.tables));}
  phase='COMMIT_VERIFIED_SCHEMA';await c.query(options.dryRun?'ROLLBACK':'COMMIT');committed=!options.dryRun;
  // Hosted operator is NOT granted SET ROLE. New schema cannot be read by a
