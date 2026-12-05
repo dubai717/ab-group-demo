@@ -1437,3 +1437,23 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .cr-due-late {background:#f8ded8;color:#781d12;}
 .cr-due-today {background:#f7e8c8;color:#5c3a08;}
 .cr-due-future {background:#ece9e7;color:#3f3734;}
+
+.marketing-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  border-block-end: 1px solid var(--border, #ddd);
+  padding-block-end: .65rem;
+  margin-block-end: .8rem;
+}
+.marketing-tabs [aria-current="page"] {
+  border-color: currentColor;
+  font-weight: 700;
+  box-shadow: inset 0 -3px currentColor;
+}
+.marketing-table-tools { align-items: end; margin-block: .75rem .4rem; }
+.marketing-work-actions { margin-block-end: .85rem; }
+.marketing-work-actions .primary-btn { width: auto; }
+.marketing-guide-link { justify-content: end; }
+.marketing-guide-link a { color: inherit; }
+#marketing-center [data-cf-controls] [data-rg-clear-all] { display: none; }

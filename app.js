@@ -642,7 +642,7 @@ function render() {
 }
 
 function pageTitle(page) {
-  const titles = {personnel:getCurrentUser()?.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees'),financialManagement:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury',customers:getLocale()==='ar'?'العملاء':'Customers',vehicles:getLocale()==='ar'?'المركبات':'Vehicles',
+  const titles = {marketing:getLocale()==='ar'?'التسويق وتطوير الأعمال':'Marketing & business development',personnel:getCurrentUser()?.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees'),financialManagement:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury',customers:getLocale()==='ar'?'العملاء':'Customers',vehicles:getLocale()==='ar'?'المركبات':'Vehicles',
     dashboard: localeText('dashboard'),
     users: globalThis.ABCentral?.enabled&&getCurrentUser()?.roleId!=='owner'?(getLocale()==='ar'?'الموظفون':'Employees'):localeText('userManagement'),
     roles: localeText('roles'),
