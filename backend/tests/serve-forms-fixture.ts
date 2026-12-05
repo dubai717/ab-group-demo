@@ -34,7 +34,10 @@ if(process.env.AB_DASHBOARD_DELEGATION_FIXTURE==='1'){
   amount,effective_on,document_version_id,payload_cipher,created_by)values($1,$2,$3,$4,$5,'AED',200,$6,$7,$8,$4)`,
   [depositId,f.org.tenant,f.co1,f.org.user,bankId,f.date,proof,security(f.secret.key).seal({reference:'SYN-DASHBOARD-200'})]);
 }
-if(sidebarFixture&&!bankId)bankId=(await f.bank()).id;
+if(sidebarFixture){
+ if(!bankId)bankId=(await f.bank()).id;
+ await f.req('POST','/api/users/'+permissionTarget.id+'/grants',{action:'hr_view',scope:{type:'company',id:f.co1},delegable:false});
+}
 const pro=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:manager.id,nameAr:'مسؤول علاقات اختبار',nameEn:'Synthetic PRO',departmentId:department.id,jobTitle:'Public relations',hiredOn:'2026-01-01'}),pendingRequest=await f.request();
 const cipher=security(f.secret.key),contact=(await f.admin.query('select payload_cipher from ab.customers where id=$1',[f.client])).rows[0];
 await f.admin.query('update ab.customers set payload_cipher=$2 where id=$1',[f.client,cipher.seal({...cipher.open(contact.payload_cipher),phones:[{id:'forms-phone',number:'+971500000009',status:'valid'}]})]);

@@ -404,7 +404,7 @@
  function saveError(err){
   if(['permissionsChanged','revisionConflict'].includes(err.message))return t('تغيّرت صلاحيات الموظف أو بياناته منذ فتحها. بقيت مسودتك للمراجعة.','The employee record or permissions changed after opening. Your draft is retained for review.');
   if(err.status===403)return t('رفض الخادم العملية لعدم توفر الصلاحية.','The server denied permission for this operation.');
-  if(!err.status||err.status>=500)return t('تعذر الاتصال بالخادم أو التحقق من النتيجة.','Could not reach the server or verify the result.');
+  if(!err.status||err.status>=500)return t('تعذر الاتصال بالخادم أو التحقق من النتيجة.','Could not reach the server or verify the result.')+(err.status?' ('+err.message+')':'');
   return err.message;
  }
  function capture(){const current=scope();return {revision:data.user.revision,grantVersion:data.grantVersion,adds:[...draftAdds].map(action=>({action,scope:current,delegable:false})),revokeIds:[...draftRevokes]};}
