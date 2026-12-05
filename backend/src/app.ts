@@ -1232,6 +1232,7 @@ export async function build(options: Options) {
     app.get('/assets/pdfjs/:kind/:file',async(req:any,reply)=>{const {kind,file}=req.params;if(!['cmaps','standard_fonts'].includes(kind)||!/^[a-zA-Z0-9_.-]+\.(bcmap|pfb|ttf)$/.test(file))return reply.code(404).send();try{return reply.type('application/octet-stream').send(await readFile(join(root,'node_modules/pdfjs-dist',kind,file)));}catch{return reply.code(404).send();}});
     const publicFiles = [
       "index.html",
+      "marketing-guide.html",
       "app.js",
       "styles.css",
       "area-reference.js",
