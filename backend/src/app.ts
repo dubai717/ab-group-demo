@@ -68,7 +68,8 @@ import {registerPersonnel} from './personnel.js';
 import {registerVehicles} from './vehicles.js';
 import {registerRequestDrafts} from './request-drafts.js';
 import {registerCustomers} from './customers.js';
-import {registerFinance,bankNotice,financeRight} from "./finance.js";
+import {L,ledgerRights} from './ledger-domain.js';
+import {registerFinance,bankNotice} from "./finance.js";
 export interface Options {
   pool: Pool;
   key: string;
@@ -428,7 +429,7 @@ export async function build(options: Options) {
       const settings = (await c.query("select key,value from ab.settings"))
         .rows;
       return {
-        actor: {...m.actor,canEnterLedger:m.state.companies.some((co:any)=>financeRight(m,'ledger_view',co.id)),canViewPersonnel:m.state.companies.some((co:any)=>hrRight(m,'view',co.id))},
+        actor: {...m.actor,canEnterLedger:m.state.companies.some((co:any)=>L.canEnter(ledgerRights(m,co.id))),canViewPersonnel:m.state.companies.some((co:any)=>hrRight(m,'view',co.id))},
         viewAs:s.viewAs||null,
         resetTestDatabaseAvailable: options.resetEnabled===true&&m.actor.roleId==='owner'&&m.actor.username==='trial_4db27b82b8bf',
         testUsersAvailable: options.testUsersEnabled===true&&m.actor.roleId==='owner',

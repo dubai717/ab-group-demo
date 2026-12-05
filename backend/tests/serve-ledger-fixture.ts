@@ -3,9 +3,13 @@ import { ledgerFixture } from './ledger-fixture.js';
 import { vehicleFixture } from './vehicle-fixture.js';
 import { build } from '../src/app.js';
 import { writeFile } from 'node:fs/promises';
+import { scopedLedgerPermissionsMigration } from '../deploy/business-centers-catalog.mjs';
 const schema = process.env.AB_TEST_LEDGER_SCHEMA === 'yes', f = schema ? await ledgerFixture() : await vehicleFixture(false);
 let collectionCase,groupedCase,permissionCase;
 if(process.env.AB_PERMISSION_BROWSER==='1'&&schema){
+    const migration=scopedLedgerPermissionsMigration();
+    await f.admin.query(migration.sql);
+    await f.admin.query(migration.sql);
     const finance=f as Awaited<ReturnType<typeof ledgerFixture>>;
     const company=await f.req('GET','/api/companies/'+f.co1);
     await f.req('PATCH','/api/companies/'+f.co1,{revision:company.revision,tradeLicenseNumber:'200000'});

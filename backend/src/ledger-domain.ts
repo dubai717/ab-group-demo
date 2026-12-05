@@ -14,6 +14,8 @@ export const L: {
     money: (v: bigint) => string;
     rights: string[];
     tabRights: Record<string,string[]>;
+    canEnter: (has:(right:string)=>boolean)=>boolean;
+    canOpen: (tab:string,has:(right:string)=>boolean)=>boolean;
     canReport: (kind:string,has:(right:string)=>boolean)=>boolean;
     balanced: (v: any) => boolean;
     distribute: (v: any, i: any) => any;
@@ -23,6 +25,7 @@ export const L: {
     csvCell: (v: any) => string;
 } = createRequire(import.meta.url)('../../ledger-policy.js');
 export const P = createRequire(import.meta.url)('../../finance-policy.js');
+export const ledgerRights = (m:any,company:string) => (right:string) => financeRight(m,'ledger_'+right,company);
 export const need = (m: any, r: string, co: string) => requireOk(financeRight(m, 'ledger_' + r, co));
 export function company(m: any, co: string) { requireOk(m.state.companies.some((x: any) => x.id === co && x.status === 'Active'), 422, 'inactiveCompany'); }
 export async function ready(c: any) {

@@ -30,12 +30,12 @@ const origin='http://127.0.0.1:3503';
             const plan=owner.locator('#permission-plan');
             await plan.locator('[name=scope]').selectOption('company:'+fixture.companyId);
             assert.match(await plan.locator('[data-permission-scope-summary]').innerText(),/200000/);
-            for(const action of ['ledger_view','ledger_report']){
+            for(const action of ['ledger_custody_view','ledger_collection_report_view','ledger_export']){
                 await owner.locator('[data-permission-search=available]').fill(action.replaceAll('_',' '));
                 await owner.locator('[data-permission-choice=available][value="'+action+'"]').check();
                 await owner.locator('[data-permission-move=add]').click();
             }
-            assert.match(await owner.locator('[data-permission-draft-status]').innerText(),/2/);
+            assert.match(await owner.locator('[data-permission-draft-status]').innerText(),/3/);
             await plan.locator('[type=submit]').click();
             const summary=owner.locator('#permission-confirmation');
             await summary.locator('[data-permission-confirm]').waitFor();
@@ -53,18 +53,29 @@ const origin='http://127.0.0.1:3503';
             await nav.locator('[data-id=custody]').click();
             await employee.locator('[data-ld=handover-details][data-id="'+fixture.permissionCase.handoverId+'"]').waitFor();
             assert.equal(await employee.locator('[data-ld-form=handover],[data-ld=receive]').count(),0);
-            await nav.locator('[data-id=invoices]').click();
-            await employee.locator('[data-ld=invoice-details]').first().waitFor();
-            assert.equal(await employee.locator('[data-ld-form=invoice],[data-ld=invoice-correct]').count(),0);
+            assert.equal(await nav.locator('[data-id=invoices]').count(),0);
+            assert.equal((await employee.request.get(origin+'/api/ledger/invoices?companyId='+fixture.companyId)).status(),403);
+            assert.equal((await employee.request.get(origin+'/api/ledger/invoices/'+fixture.permissionCase.invoiceId+'/details?companyId='+fixture.companyId)).status(),403);
+            const custodyExport='/api/ledger/register-view?'+new URLSearchParams({
+                companyId:fixture.companyId,source:'finance_custody_transfers',columns:'requestNumber,amount',format:'excel'
+            });
+            const response=await employee.request.get(origin+custodyExport);
+            assert.equal(response.status(),200,await response.text());
+            assert.ok((await response.json()).data.includes(fixture.permissionCase.handoverId));
             await nav.locator('[data-id=reports]').click();
             await nav.locator("[data-id=reports][aria-current=true]").waitFor();
             assert.equal(await nav.locator('[data-id=closing],[data-id=cards]').count(),0);
             assert.equal(await employee.locator('[data-ld-form=report] [name=kind] option[value=collections]').count(),1);
-            assert.equal(await employee.locator('[data-ld-form=report] [name=kind] option[value=cards]').count(),0);
+            const reportType=employee.locator('[data-ld-form=report] [name=kind]');
+            assert.equal(await reportType.inputValue(),'collections');
+            assert.deepEqual(await reportType.locator('option').evaluateAll(options=>options.map(o=>o.value).filter(Boolean)),['collections']);
             assert.equal(await employee.locator('#ld-company option[value="'+fixture.otherCompanyId+'"]').count(),0);
             const report=(kind,company)=>'/api/ledger/reports?'+new URLSearchParams({companies:company,kind,from:'2026-01-01',to:'2026-12-31'});
             assert.equal((await employee.request.get(origin+report('collections',fixture.companyId))).status(),200);
-            assert.equal((await employee.request.get(origin+report('cards',fixture.companyId))).status(),403);
+            const collectionExport=report('collections',fixture.companyId)+'&format=excel';
+            assert.equal((await employee.request.get(origin+collectionExport)).status(),200);
+            for(const kind of ['cards','trial','balance','profit','cashflow'])
+                assert.equal((await employee.request.get(origin+report(kind,fixture.companyId)+'&format=excel')).status(),403);
             assert.equal((await employee.request.get(origin+report('collections',fixture.otherCompanyId))).status(),403);
             assert.equal((await employee.request.get(origin+'/api/ledger/closing-review?companyId='+fixture.companyId+'&month=2026-01-01')).status(),403);
             assert.equal((await employee.request.get(origin+'/api/users/'+fixture.permissionCase.employee.id+'/permission-summary')).status(),403);
@@ -75,20 +86,30 @@ const origin='http://127.0.0.1:3503';
             },fixture.permissionCase.handoverId);
             assert.equal(denied,403);
 
-            await owner.locator('[data-permission-search=granted]').fill('ledger report');
-            await owner.locator('[data-permission-choice=granted]:not(:disabled)').check();
-            await owner.locator('[data-permission-move=remove]').click();
-            await plan.locator('[type=submit]').click();
-            await summary.locator('[data-permission-confirm]').click();
-            await owner.locator('[data-permission-result]').getByText(locale==='ar'?'تم حفظ تغييرات الصلاحيات.':'Permission changes saved.').waitFor();
-            assert.equal((await employee.request.get(origin+report('collections',fixture.companyId))).status(),403);
-            // Clear the remaining read grant before using the same synthetic account at another viewport.
-            await owner.locator('[data-permission-search=granted]').fill('ledger view');
-            await owner.locator('[data-permission-choice=granted]:not(:disabled)').check();
-            await owner.locator('[data-permission-move=remove]').click();
-            await plan.locator('[type=submit]').click();
-            await summary.locator('[data-permission-confirm]').click();
-            await owner.locator('[data-permission-result]').getByText(locale==='ar'?'تم حفظ تغييرات الصلاحيات.':'Permission changes saved.').waitFor();
+            const revoke=async action=>{
+                await owner.locator('[data-permission-search=granted]').fill(action);
+                await owner.locator('[data-permission-choice=granted]:not(:disabled)').check();
+                await owner.locator('[data-permission-move=remove]').click();
+                await plan.locator('[type=submit]').click();
+                await summary.locator('[data-permission-confirm]').click();
+                await owner.locator('[data-permission-result]').getByText(locale==='ar'?'تم حفظ تغييرات الصلاحيات.':'Permission changes saved.').waitFor();
+            };
+            const detailUrl=origin+'/api/ledger/custody/handovers/'+fixture.permissionCase.handoverId;
+            if(locale==='ar'){
+                await revoke('ledger collection report view');
+                assert.equal((await employee.request.get(origin+collectionExport)).status(),403);
+                assert.equal((await employee.request.get(origin+custodyExport)).status(),200);
+                await revoke('ledger custody view');
+            }else{
+                await revoke('ledger custody view');
+                assert.equal((await employee.request.get(detailUrl)).status(),403);
+                assert.equal((await employee.request.get(origin+collectionExport)).status(),200);
+                await revoke('ledger collection report view');
+            }
+            assert.equal((await employee.request.get(origin+collectionExport)).status(),403);
+            assert.equal((await employee.request.get(origin+custodyExport)).status(),403);
+            assert.equal((await employee.request.get(detailUrl)).status(),403);
+            assert.equal((await employee.request.get(origin+'/api/ledger/workbench?companyId='+fixture.companyId)).status(),403);
             await employee.close();
             await owner.close();
             console.log('PASS scoped owner grant/revoke, finance view and server denials',locale,width);

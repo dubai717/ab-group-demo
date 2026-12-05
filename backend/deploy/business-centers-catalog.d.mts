@@ -3,3 +3,4 @@ export function businessCatalog(root?:string):BusinessMigration[];
 export function validateBusinessLedger(rows:any[],base:any[],plan?:BusinessMigration[]):BusinessMigration[];
 export function verifyBusinessCandidate():BusinessMigration[];
 export function catalogueMigration(root?:string):BusinessMigration;
+export function scopedLedgerPermissionsMigration(root?:string):BusinessMigration;
