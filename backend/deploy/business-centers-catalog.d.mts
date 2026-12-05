@@ -5,3 +5,5 @@ export function verifyBusinessCandidate():BusinessMigration[];
 export function catalogueMigration(root?:string):BusinessMigration;
 export function scopedLedgerPermissionsMigration(root?:string):BusinessMigration;
 export function requiresSchemaOwner(plan:BusinessMigration[]):boolean;
+
+export function collectionAccountFollowupsMigration(root?:string):BusinessMigration;

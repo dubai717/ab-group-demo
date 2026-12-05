@@ -8,7 +8,7 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {businessCatalog,catalogueMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
@@ -134,6 +134,22 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.equal((await schemaReadiness(target,runtime,true,true)).pending,0);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:selected})).applied,0);
             assert.deepEqual(await ledger(),after031);
+            const followups032=collectionAccountFollowupsMigration(),followupsPlan=[...selected,followups032];
+            assert.throws(()=>validateBusinessLedger(after030,base,[...plan,followups032]),/REQUIRES_031/);
+            assert.equal((await schemaReadiness(target,runtime,true,true,true)).pending,1);
+            const before032=await context();
+            assert.equal((await applyBusinessCenters(target,before032,{dryRun:true,plan:followupsPlan})).applied,1);
+            assert.deepEqual(await ledger(),after031);
+            await assert.rejects(applyBusinessCenters(target,before032,{plan:followupsPlan}),/BUSINESS_REHEARSAL_REQUIRED/);
+            assert.equal((await applyBusinessCenters(target,before032,{rehearsed:true,plan:followupsPlan})).applied,1);
+            const after032=await ledger();
+            assert.deepEqual(after032.find(r=>r.name===followups032.name),{name:followups032.name,sha256:followups032.sha256});
+            assert.throws(()=>validateBusinessLedger(after032.map(r=>r.name===followups032.name?{...r,sha256:'0'.repeat(64)}:r),base,followupsPlan),/COLLECTION_ACCOUNT_FOLLOWUPS_LEDGER_HASH/);
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await schemaReadiness(target,runtime,true,true,true)).pending,0);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:followupsPlan})).applied,0);
+            assert.deepEqual(await ledger(),after032);
+
             return;
         }
         if(testLater){
@@ -194,4 +210,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031 on an isolated backup restore registers two permissions, preserves grants and replays as a no-op',()=>rehearsal(false,true));
+test('031 and 032 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
