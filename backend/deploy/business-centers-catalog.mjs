@@ -24,6 +24,16 @@ export function scopedLedgerPermissionsMigration(root='.'){
  need(createHash('sha256').update(body).digest('hex')===sha256,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
  return {name:path.split('/').at(-1),path,sha256,tables:[],sql:body};
 }
+const followupsPath='supabase/proposed/032_collection_account_followups.sql';
+const followupsName=followupsPath.split('/').at(-1);
+export function collectionAccountFollowupsMigration(root='.'){
+ const sha256='f7657413b1b8f92916d6c4df767079f31468aceeb1718e056c3806f4627eaf36';
+ const body=readFileSync(root+'/'+followupsPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'COLLECTION_ACCOUNT_FOLLOWUPS_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'COLLECTION_ACCOUNT_FOLLOWUPS_TRANSACTION_ENVELOPE');
+ return {name:followupsName,path:followupsPath,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
