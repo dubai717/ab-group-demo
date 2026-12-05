@@ -1,3 +1,4 @@
+import {canAssignCollections,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -53,6 +54,48 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         await audit(c, s.tenant_id, s.user_id, 'collection_followup_configured', 'company', company, ['outcomes']);
         return { saved: true };
     }));
+    const accountQuery=z.object({companyId:uuid,customerId:uuid,currency:z.string().regex(/^[A-Z]{3}$/)});
+    async function readAccount(c:any,m:any,q:z.infer<typeof accountQuery>){
+        allowed(m,q.companyId);
+        const account=(await dueCollectionAccounts(c,m,cipher,[q.companyId],today(),q.customerId)).find(row=>row.currency===q.currency);
+        requireOk(account,404,'notFound');
+        return account;
+    }
+    app.get('/api/collections/account',route(async(c:any,m:any,_s:any,req:any)=>{
+        const q=accountQuery.strict().parse(req.query);
+        requireOk(canAssignCollections(m,q.companyId));
+        const account=await readAccount(c,m,q);
+        const staff=(await c.query("select * from ab.hr_employees where state not in ('Ended','Inactive') and user_id is not null")).rows;
+        const {scope}=await import('./personnel-domain.js');
+        const customerCompany=(await c.query('select company_id from ab.customers where id=$1',[q.customerId])).rows[0]?.company_id;
+        const employees=[];
+        for(const row of staff){
+            const actor=m.state.users.find((u:any)=>u.id===row.user_id);
+            if(actor?.status==='Active'&&customerCan({...m,actor},'followup',q.companyId)&&financeRight({...m,actor},'ledger_view',q.companyId)&&
+                customerCan({...m,actor},'view',customerCompany)&&(await scope(c,row)).includes(q.companyId)){
+                const names=cipher.open(row.payload_cipher);
+                employees.push({id:row.id,nameAr:names.nameAr,nameEn:names.nameEn});
+            }
+        }
+        return {...account,invoices:undefined,employees};
+    }));
+    app.post('/api/collections/account/assign',route(async(c:any,m:any,s:any,req:any)=>{
+        const {employeeId,...q}=accountQuery.extend({employeeId:uuid}).strict().parse(req.body);
+        requireOk(canAssignCollections(m,q.companyId));
+        return ensureAccountTask(c,m,s,cipher,await readAccount(c,m,q),employeeId);
+    }));
+    app.post('/api/collections/accounts/sync',route(async(c:any,m:any,s:any,req:any)=>{
+        const {companyId}=z.object({companyId:uuid}).strict().parse(req.body);
+        requireOk(canAssignCollections(m,companyId));
+        await syncCollectionAccounts(c,m,s,cipher,companyId);
+        return {saved:true};
+    }));
+    async function groupedAccount(c:any,m:any,t:any){
+        const detail=cipher.open(t.payload_cipher);
+        allowed(m,t.company_id);
+        return (await dueCollectionAccounts(c,m,cipher,[t.company_id],today(),t.source_id))
+            .find(row=>row.key===collectionKey(t.company_id,t.source_id,detail.currency));
+    }
     app.post('/api/collections/tasks', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({ invoiceId: uuid, employeeId: uuid, dueOn: z.iso.date().default(today()) }).strict().parse(req.body);
         const i = await bill(c, m, d.invoiceId); requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
@@ -62,7 +105,22 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
     }));
     app.get('/api/collections/tasks/:id', route(async (c: any, m: any, _s: any, req: any) => {
-        const t = await task(c, m, uuid.parse(req.params.id)); requireOk(t.source_type === 'collection_invoice', 422, 'invalidTask');
+        const t = await task(c, m, uuid.parse(req.params.id));
+        if(t.source_type==='collection_account'){
+            const account=await groupedAccount(c,m,t),detail=cipher.open(t.payload_cipher);
+            const customer=(await c.query('select id,company_id,file_number,payload_cipher from ab.customers where id=$1',[t.source_id])).rows[0];
+            requireOk(customer&&customerCan(m,'view',customer.company_id));
+            const p=cipher.open(customer.payload_cipher),outstanding=account?.outstanding||'0.000';
+            const attempts=(await c.query('select * from ab.collection_attempts where task_id=$1 order by created_at,id',[t.id])).rows;
+            return {account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
+                customer:{id:customer.id,number:String(customer.file_number),name:p.fullName,
+                    phones:(p.phones||[]).filter((x:any)=>x.status==='valid').map((x:any)=>({id:x.id,number:x.number}))},
+                task:{...detail,id:t.id,number:String(t.task_number),state:account?t.state:'Closed'},
+                invoice:{outstanding,currency:detail.currency},receipts:[],
+                configuration:{...await configuration(c,t.company_id),chainOutcomes:contactResults},
+                attempts:attempts.map((x:any)=>({...cipher.open(x.payload_cipher),id:x.id,outcome:x.outcome,taskNumber:String(t.task_number),createdAt:x.created_at,createdBy:x.created_by,nextAt:x.next_at}))};
+        }
+        requireOk(t.source_type === 'collection_invoice', 422, 'invalidTask');
         const i = await bill(c, m, t.source_id);
         const attempts = (await c.query('select a.*,t.task_number from ab.collection_attempts a join ab.tasks t on t.id=a.task_id where a.invoice_id=$1 order by a.created_at,a.id', [i.id])).rows;
         const customer=(await c.query('select payload_cipher from ab.customers where id=$1',[i.customer_id])).rows[0],contact=cipher.open(customer.payload_cipher);
@@ -71,6 +129,18 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
     app.post('/api/collections/tasks/:id/attempts', route(async (c: any, m: any, s: any, req: any) => {
         await c.query('select id from ab.tasks where id=$1 for update',[uuid.parse(req.params.id)]);
         const t = await task(c, m, uuid.parse(req.params.id));
+        if(t.source_type==='collection_account'){
+            requireOk(!['Completed','Closed'].includes(t.state),409,'taskTerminal');
+            const account=await groupedAccount(c,m,t);
+            requireOk(account,409,'invoiceSettled');
+            const d=z.object({chainVersion:z.literal(2),appointmentMissed:z.literal(false).optional(),phoneId:z.string().max(80),
+                outcome:z.string().max(50),note:z.string().trim().max(2000).default(''),nextAt:z.iso.datetime({offset:true}).optional(),
+                followupType:z.enum(['payment','call','visit']).optional()}).strict().parse(req.body);
+            const customer=(await c.query('select payload_cipher from ab.customers where id=$1',[account.customerId])).rows[0];
+            requireOk(cipher.open(customer.payload_cipher).phones?.some((p:any)=>p.id===d.phoneId&&p.status==='valid'),422,'invalidPhone');
+            return recordChain(c,m,s,cipher,t,{...account.invoices[0],customer_id:account.customerId,vehicle_id:account.invoices[0].vehicleId,
+                legalOutstanding:account.outstanding},d);
+        }
         requireOk(t.source_type === 'collection_invoice' && !['Completed','Closed'].includes(t.state), 409, 'taskTerminal');
         const i = await bill(c, m, t.source_id), d = z.object({ chainVersion:z.literal(2).optional(),followupType:z.enum(['payment','call','visit']).optional(),receiptId:uuid.optional(),appointmentMissed:z.boolean().optional(),outcome: z.string().max(50), phoneId: z.string().max(80), note: z.string().trim().max(2000).default(''), nextAt: z.iso.datetime({offset:true}).optional() }).strict().parse(req.body);
         const customer = (await c.query('select payload_cipher from ab.customers where id=$1', [i.customer_id])).rows[0];
