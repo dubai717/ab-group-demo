@@ -1046,6 +1046,9 @@ button.primary-btn,button.secondary-btn,button.ghost-btn{word-break:normal;overf
 .permission-target-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.8rem;align-items:end}
 .permission-target-grid label,.permission-list-panel>label{display:grid;gap:.4rem;min-inline-size:0}
 .permission-selected-summary{display:flex;gap:.7rem;flex-wrap:wrap;padding:1rem;margin-block:1rem;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.permission-review-companies{list-style:none;padding:0;display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
+.permission-review-companies>li{min-inline-size:0;overflow-wrap:anywhere;margin:0}
+#permission-confirmation h3{scroll-margin-block-start:10rem}
 .permission-scope-row{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-block:1rem}.permission-scope-row label{flex:1 1 260px;min-width:0}.permission-scope-row p{flex:2 1 250px}
 .permission-dual-list{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:1rem;align-items:stretch}
 .permission-list-panel{border:1px solid var(--line);border-radius:12px;padding:1rem;min-width:0}.permission-list-panel h3{margin-block-start:0}

@@ -3,7 +3,7 @@ import {customerCan} from './customers.js';
 import {financeRight} from './finance.js';
 import {receivables} from './receivables.js';
 import {L} from './ledger-domain.js';
-import {employeeIn,hrRight,makeTask,taskRight} from './personnel-domain.js';
+import {scope,hrRight,makeTask,taskRight} from './personnel-domain.js';
 import {requireOk} from './core.js';
 import {today} from './vehicle-domain.js';
 
@@ -52,9 +52,12 @@ export async function eligibleCollector(c:any,m:any,user:any,companyId:string,cu
 }
 
 export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any,employeeId:string){
-    const employee=await employeeIn(c,employeeId,account.companyId);
+    const employee=(await c.query('select * from ab.hr_employees where id=$1',[employeeId])).rows[0];
+    requireOk(employee&&!['Ended','Inactive'].includes(employee.state),422,'invalidAssignment');
     const assignee=m.state.users.find((user:any)=>user.id===employee.user_id);
-    requireOk(employee.state!=='Inactive'&&await eligibleCollector(c,m,assignee,account.companyId,(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0]?.company_id),422,'invalidAssignment');
+    requireOk(await eligibleCollector(c,m,assignee,account.companyId,(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0]?.company_id),422,'invalidAssignment');
+    const delegated=(await assignedCollectorCompanies(c,{...m,actor:assignee},[account.companyId])).includes(account.companyId);
+    requireOk(delegated||(await scope(c,employee)).includes(account.companyId),422,'invalidAssignment');
     await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':collection-account:'+account.key]);
     const prior=(await accountTasks(c,cipher,[account.companyId])).filter((row:any)=>row.details.accountKey===account.key);
     const open=prior.find((row:any)=>!['Completed','Closed'].includes(row.state));
@@ -65,7 +68,7 @@ export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any
     return makeTask(c,cipher,s,{companyId:account.companyId,employeeId,sourceType:'collection_account',
         sourceId:account.customerId,sourceKey:'collection:account:'+account.key+':'+(prior[0]?.id||'first'),dueOn:account.dueOn,
         title:'متابعة تحصيل / Collection follow-up',expectedResult:'Follow up until the due balance is settled',
-        details:{accountKey:account.key,currency:account.currency}});
+        details:{accountKey:account.key,currency:account.currency}},delegated?employee:undefined);
 }
 
 export async function syncCollectionAccounts(c:any,m:any,s:any,cipher:any,companyId:string,asOf=today()){
@@ -89,9 +92,8 @@ export async function syncCollectionAccounts(c:any,m:any,s:any,cipher:any,compan
         const actor=m.state.users.find((u:any)=>u.id===employee?.user_id);
         const customer=(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0];
         if(employee&&employee.state!=='Inactive'&&employee.state!=='Ended'&&await eligibleCollector(c,m,actor,companyId,customer?.company_id)){
-            const {scope}=await import('./personnel-domain.js');
             const record=(await c.query('select * from ab.hr_employees where id=$1',[key])).rows[0];
-            if((await scope(c,record,asOf)).includes(companyId))await ensureAccountTask(c,m,s,cipher,account,key as string);
+            if((await scope(c,record,asOf)).includes(companyId)||(await assignedCollectorCompanies(c,{...m,actor},[companyId])).includes(companyId))await ensureAccountTask(c,m,s,cipher,account,key as string);
         }
     }
 }
