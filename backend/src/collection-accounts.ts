@@ -3,7 +3,7 @@ import {customerCan} from './customers.js';
 import {financeRight} from './finance.js';
 import {receivables} from './receivables.js';
 import {L} from './ledger-domain.js';
-import {scope,hrRight,makeTask,taskRight} from './personnel-domain.js';
+import {scope,hrRight,makeTask,taskEvent,taskRight} from './personnel-domain.js';
 import {requireOk} from './core.js';
 import {today} from './vehicle-domain.js';
 
@@ -62,7 +62,11 @@ export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any
     const prior=(await accountTasks(c,cipher,[account.companyId])).filter((row:any)=>row.details.accountKey===account.key);
     const open=prior.find((row:any)=>!['Completed','Closed'].includes(row.state));
     if(open){
-        if(open.employee_id!==employeeId)await c.query('update ab.tasks set employee_id=$2,revision=revision+1 where id=$1',[open.id,employeeId]);
+        if(open.employee_id!==employeeId){
+            await c.query('update ab.tasks set employee_id=$2,revision=revision+1,payload_cipher=$3 where id=$1',
+                [open.id,employeeId,cipher.seal({...open.details,dispatchIdle:false})]);
+            await taskEvent(c,cipher,s,open.id,'collection_reassigned',{from:open.employee_id,to:employeeId});
+        }
         return {id:open.id,created:false};
     }
     return makeTask(c,cipher,s,{companyId:account.companyId,employeeId,sourceType:'collection_account',

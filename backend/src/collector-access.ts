@@ -19,7 +19,7 @@ export async function assignedCollectorCompanies(c:any,m:any,companies:string[],
     if(!allowed.length)return [];
     const delegated=plannedDelegation??((await jobPermissionStore(c)).employees[m.actor.id]?.companyIds||[]);
     return (await collectorEligibility(c,m.actor,allowed)).filter(row=>!row.reason||
-        row.reason==='collectorOutsideWorkScope'&&delegated.includes(row.companyId)).map(row=>row.companyId);
+        row.reason==='collectorOutsideWorkScope'&&(delegated.includes(row.companyId)||m.actor.companyIds?.includes(row.companyId))).map(row=>row.companyId);
 }
 
 export async function collectionTaskGrant(c:any,m:any,id:string){
