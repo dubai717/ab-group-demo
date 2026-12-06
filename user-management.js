@@ -385,19 +385,26 @@
  const jobKey=(companyId,action)=>companyId+':'+action;
  function jobEntries(){
   const granted=[],available=[],job=data.jobPermissions,base=new Set(data.rolePermissions);
-  for(const companyId of jobCompanies){
-   const templateActive=job.templateCompanyIds.includes(companyId)||jobEnroll;
-   for(const action of data.catalog.filter(a=>!technical.has(a))){
-    const key=jobKey(companyId,action),type=templateActive&&job.template?.actions.includes(action);
+  const individual=new Map(),groupGrants=new Set();
+  const managed=new Set(job.managedIds);
+  for(const grant of data.directGrants){
+   if(grant.scope.type==='company'&&!managed.has(grant.id))individual.set(jobKey(grant.scope.id,grant.action),grant);
+   if(grant.scope.type==='group')groupGrants.add(grant.action);
+  }
+  for(const action of new Set(data.catalog.filter(action=>!technical.has(action)))){
+   const on=[],off=[];
+   const inherited=base.has(action)||groupGrants.has(action);
+   for(const companyId of jobCompanies){
+    const key=jobKey(companyId,action),template=!!((job.templateCompanyIds.includes(companyId)||jobEnroll)&&job.template?.actions.includes(action));
     const override=jobExceptions.get(key),exception=override?.excluded??job.exceptions[companyId]?.includes(action);
-    const direct=data.directGrants.find(g=>g.action===action&&g.scope.type==='company'&&g.scope.id===companyId&&!job.managedIds.includes(g.id));
-    const groupGrant=data.directGrants.some(g=>g.action===action&&g.scope.type==='group');
-    const personal=direct&&!draftRevokes.has(direct.id);
-    const added=jobAdds.has(key),inherited=base.has(action)||groupGrant;
-    const row={key,action,companyId,template:!!type,exception:!!exception,inherited,grant:personal?direct:null,added,jobDirect:direct,
-     pending:added||Boolean(override)||Boolean(direct&&draftRevokes.has(direct.id))||Boolean(type&&jobEnroll&&!job.templateCompanyIds.includes(companyId))};
-    (inherited||personal||added||type&&!exception?granted:available).push(row);
+    const direct=individual.get(key),grant=direct&&!draftRevokes.has(direct.id)?direct:null,added=jobAdds.has(key);
+    const pending=added||!!override||!!(direct&&draftRevokes.has(direct.id))||
+     (template&&jobEnroll&&!exception&&!job.templateCompanyIds.includes(companyId));
+    (inherited||grant||added||template&&!exception?on:off).push({key,action,companyId,template,exception,grant,direct,added,pending});
    }
+   const row={key:action,action,on,off,inherited,pending:[...on,...off].some(company=>company.pending)};
+   if(off.length)available.push(row);
+   if(on.length)granted.push(row);
   }
   return {available,granted};
  }
@@ -407,8 +414,9 @@
  for(const action of draftAdds)if(!technical.has(action))granted.push({key:'add:'+action,action,added:true});
  const actions=new Set(granted.map(g=>g.action));return {available:data.catalog.filter(a=>!technical.has(a)&&!actions.has(a)&&(scope().type!=='department'||!/^(bank_|finance_|customer_|vehicle_|ledger_)/.test(a))).map(action=>({key:action,action})),granted};
  }
- function list(side,title,items){const visible=items.filter(v=>RegisterTools.search([label(v.action),group(v.action),v.action.replaceAll('_',' ')],listQueries[side]));const groups=new Map();for(const item of visible){const name=(item.companyId?collectorCompanyName(item.companyId)+' · ':'')+group(item.action);if(!groups.has(name))groups.set(name,[]);groups.get(name).push(item);}
- return `<section class="permission-list-panel"><h3>${title}</h3><label>${t('بحث داخل الصلاحيات','Search permissions')}<input class="input" type="search" data-permission-search="${side}" value="${e(listQueries[side])}"></label><div class="record-action-row"><button type="button" class="ghost-btn" data-permission-select="${side}" data-select="1" ${!data.canEdit?'disabled':''}>${t('تحديد الكل','Select all')}</button><button type="button" class="ghost-btn" data-permission-select="${side}" data-select="0" ${!data.canEdit?'disabled':''}>${t('إلغاء الكل','Clear all')}</button></div><p role="status">${visible.length} / ${items.length} · ${t('محدد','Selected')}: <span data-permission-selection-count="${side}">${checked[side].size}</span></p><div class="permission-list-scroll" role="group" aria-label="${title}">${[...groups].map(([name,rows])=>`<fieldset><legend>${e(name)}</legend>${rows.map(row=>`<label class="permission-list-item ${row.inherited?'permission-inherited':''}"><input type="checkbox" data-permission-choice="${side}" value="${e(row.key)}" ${checked[side].has(row.key)?'checked':''} ${row.inherited||!data.canEdit?'disabled':''}><span><strong>${e(label(row.action))}</strong>${row.companyId?`<small>${row.template&&!row.exception?t('من قالب الوظيفة','From job template'):row.grant||row.added?t('إضافة خاصة للموظف','Employee-specific grant'):row.exception?t('استثناء للموظف','Employee exception'):row.inherited?t('صلاحية موروثة','Inherited permission'):''}${row.pending?' · '+t('قيد الحفظ','Pending save'):''}</small>`:row.template?`<small>${t('من قالب الوظيفة','From job template')}</small>`:row.inherited?`<small>${t('موروثة من الدور — تُعدّل من القالب','Inherited from role — change through template')+' · '+e(getRoleName(data.user.roleId))}</small>`:row.added?`<small>${t('إضافة معلقة — لم تُحفظ','Pending addition — not saved')}</small>`:row.grant?`<small>${t('منحة مباشرة','Direct grant')}</small>`:''}</span></label>`).join('')}</fieldset>`).join('')||`<p>${t('لا توجد صلاحيات مطابقة','No matching permissions')}</p>`}</div></section>`;}
+ function list(side,title,items){const visible=items.filter(v=>RegisterTools.search([label(v.action),group(v.action),v.action.replaceAll('_',' ')],listQueries[side]));const groups=new Map();for(const item of visible){const name=group(item.action);if(!groups.has(name))groups.set(name,[]);groups.get(name).push(item);}
+ return `<section class="permission-list-panel"><h3>${title}</h3><label>${t('بحث داخل الصلاحيات','Search permissions')}<input class="input" type="search" data-permission-search="${side}" value="${e(listQueries[side])}"></label><div class="record-action-row"><button type="button" class="ghost-btn" data-permission-select="${side}" data-select="1" ${!data.canEdit?'disabled':''}>${t('تحديد الكل','Select all')}</button><button type="button" class="ghost-btn" data-permission-select="${side}" data-select="0" ${!data.canEdit?'disabled':''}>${t('إلغاء الكل','Clear all')}</button></div><p role="status">${visible.length} / ${items.length} · ${t('محدد','Selected')}: <span data-permission-selection-count="${side}">${checked[side].size}</span></p><div class="permission-list-scroll" role="group" aria-label="${title}">${[...groups].map(([name,rows])=>`<fieldset><legend>${e(name)}</legend>${rows.map(row=>`<label class="permission-list-item ${row.inherited?'permission-inherited':''}"><input type="checkbox" data-permission-choice="${side}" value="${e(row.key)}" ${checked[side].has(row.key)?'checked':''} ${row.inherited||!data.canEdit?'disabled':''}><span><strong>${e(label(row.action))}</strong>${row.on&&(row.on.length||row.pending)?`<small>${t('ممنوحة في','Granted in')} ${new Intl.NumberFormat(getLocale()).format(row.on.length)} ${t('من أصل','of')} ${new Intl.NumberFormat(getLocale()).format(jobCompanies.size)} ${t('شركات','companies')}${row.pending?' · '+t('قيد الحفظ','Pending save'):''}</small>`:row.template?`<small>${t('من قالب الوظيفة','From job template')}</small>`:row.inherited?`<small>${t('موروثة من الدور — تُعدّل من القالب','Inherited from role — change through template')+' · '+e(getRoleName(data.user.roleId))}</small>`:row.added?`<small>${t('إضافة معلقة — لم تُحفظ','Pending addition — not saved')}</small>`:row.grant?`<small>${t('منحة مباشرة','Direct grant')}</small>`:''}</span></label>${row.on?.length?`<details class="permission-company-details"><summary>${t('الشركات الممنوحة','Granted companies')}</summary>
+ ${row.on.map(co=>`<div>${e(collectorCompanyName(co.companyId))} · ${co.template&&!co.exception?t('من قالب الوظيفة','From job template'):row.inherited?t('صلاحية موروثة','Inherited permission'):t('إضافة خاصة للموظف','Employee-specific grant')}</div>`).join('')}</details>`:''}`).join('')}</fieldset>`).join('')||`<p>${t('لا توجد صلاحيات مطابقة','No matching permissions')}</p>`}</div></section>`;}
  function listBody(){const rows=entries();return `${list('available',t('الصلاحيات المتاحة','Available permissions'),rows.available)}<div class="permission-transfer-buttons"><button class="secondary-btn" type="button" data-permission-move="add" ${!data.canEdit||(!scopeValue&&!jobCompanies.size)?'disabled':''} aria-label="${t('إضافة الصلاحيات المختارة','Add selected permissions')}"><span aria-hidden="true">${getLocale()==='ar'?'←':'→'}</span> ${t('منح المختار','Grant selected')}</button><button class="secondary-btn" type="button" data-permission-move="remove" ${!data.canEdit||(!scopeValue&&!jobCompanies.size)?'disabled':''} aria-label="${t('إعادة الصلاحيات المختارة','Remove selected permissions')}"><span aria-hidden="true">${getLocale()==='ar'?'→':'←'}</span> ${t('سحب المختار','Revoke selected')}</button></div>${list('granted',t('الصلاحيات الممنوحة','Granted permissions'),rows.granted)}`;}
  function templateInfo(){if(contextMode==='employee'||!contextId)return '';if(contextMode==='role'){const role=app.state.roles.find(r=>r.id===contextId);return `<section class="record-section"><h3>${t('قالب الدور الحالي','Current role template')}: ${e(getRoleName(contextId))}</h3><p>${(role?.permissions||[]).map(a=>e(label(a))).join('، ')||'—'}</p><p>${t('القالب للعرض. اختر موظفاً أدناه لتعديل منحه المباشرة؛ لا يُعدل القالب أو بقية الموظفين.','Template is read-only. Choose an employee below to edit direct grants; the template and other users are unchanged.')}</p></section>`;}return `<p>${t('اختر موظفاً من الإدارة لعرض دوره ومنحه. لا يوجد قالب صلاحيات إداري مستقل مفعّل.','Choose a department employee to review their role and grants. No separate department permission template is active.')}</p>`;}
  function renderUI(){sync();if(ABCentral.actor?.roleId!=='owner')return '';if(selected&&!data&&!loading&&!error)queueMicrotask(load);
@@ -419,8 +427,16 @@
  }
  const collectorCompanyName=id=>{const companies=data?.companies||app.state.companies.map(c=>({id:c.id,name:c.englishName,nameAr:c.arabicName,licenseNumber:c.tradeLicenseNumber,emirate:c.emirate}));const company=companies.find(c=>c.id===id);
   if(!company)return id;
-  const duplicate=companies.some(c=>c.id!==id&&c.name===company.name&&c.licenseNumber===company.licenseNumber);
-  return [getLocale()==='ar'?(company.nameAr||company.name):company.name,company.licenseNumber||'—',...(duplicate?[company.emirate,company.id]:[])].filter(Boolean).join(' · ');
+  const name=getLocale()==='ar'?(company.nameAr||company.name):company.name;
+  const twins=companies.filter(c=>c.licenseNumber===company.licenseNumber&&
+   (getLocale()==='ar'?(c.nameAr||c.name):c.name)===name);
+  let code='';
+  if(twins.length>1){
+   let length=8;
+   while(twins.some(c=>c.id!==id&&c.id.slice(0,length)===id.slice(0,length)))length++;
+   code=id.slice(0,length);
+  }
+  return [name,company.licenseNumber||'—',company.emirate||'—',code].filter(Boolean).join(' · ');
  };
  function jobOptions(){
   const employment=data.employee;
@@ -568,22 +584,63 @@
  }
  function details(){const d=data,role=d.roles.find(r=>r.id===d.user.roleId);return `<section class="permission-selected-summary"><strong>${e((getLocale()==='ar'?d.user.nameAr:d.user.nameEn)||d.user.username)}</strong><span>${e(getRoleName(d.user.roleId))}</span><span>${e(d.departments.filter(v=>d.user.departmentIds.includes(v.id)).map(v=>v.name).join('، ')||'—')}</span><span>${e(d.companies.filter(c=>d.user.companyIds?.includes(c.id)).map(c=>c.name).join('، ')||'—')}</span></section><div class="record-action-row">${d.canEdit?`<button type="button" class="secondary-btn" data-user-dashboard>${t('صلاحيات لوحات التحكم والمؤشرات','Dashboard and indicator rights')}</button>`:''}<button type="button" class="secondary-btn" data-permission-profile>${t('ملف الموظف','Employee profile')}</button><button type="button" class="secondary-btn" data-permission-preview ${d.user.roleId==='owner'?'disabled':''}>${t('معاينة شاشة الموظف','Preview employee screen')}</button></div>${!d.canEdit?`<p>${t('لا يسمح بتعديل صلاحيات حساب المالك أو منح الذات صلاحيات.','Owner permissions and self-escalation cannot be changed here.')}</p>`:''}<form id="permission-plan">${jobOptions()}${collectorOptions()}<div class="permission-scope-row"><label>${t('الشركة / الرخصة / القسم','Company / licence / department')}<select name="scope" class="input" ${!d.canEdit?'disabled':''}><option value="">${t('اختر نطاقاً','Choose scope')}</option>${d.companies.filter(c=>d.user.companyIds?.includes(c.id)).map(c=>`<option value="company:${e(c.id)}" ${scopeValue==='company:'+c.id?'selected':''}>${e([c.name,c.licenseNumber].filter(Boolean).join(' — '))}</option>`).join('')}${d.departments.filter(v=>d.user.departmentIds.includes(v.id)).map(v=>`<option value="department:${e(v.id)}" ${scopeValue==='department:'+v.id?'selected':''}>${e(v.name)}</option>`).join('')}<option value="group" ${scopeValue==='group'?'selected':''}>${t('المجموعة — منح واسع','Group — broad grant')}</option></select></label><p data-permission-scope-summary>${e(scopeValue?scopeName(scopeValue):'')}${scope().type==='company'?' · '+e(d.companies.find(c=>c.id===scope().id)?.licenseNumber||'—'):''}<br>${t('الرخصة الحالية تتبع نطاق شركتها. صلاحيات الدور الموروثة تبقى ظاهرة ومقفلة.','The current licence uses its company scope. Inherited role permissions stay visible and locked.')}</p></div><div class="permission-dual-list" data-permission-lists>${listBody()}</div><p role="status" data-permission-draft-status>${t('إضافات معلقة','Pending additions')}: ${draftAdds.size} · ${t('سحوبات معلقة','Pending revocations')}: ${draftRevokes.size}</p><p role="status" data-permission-result>${e(savedMessage)}</p><p role="alert" data-permission-plan-error></p><div class="record-action-row">${d.canEdit?`<button type="submit" class="primary-btn" ${busy?'disabled':''}>${t('حفظ ومراجعة التغييرات','Save and review changes')}</button><button type="button" class="secondary-btn" data-permission-discard>${t('إلغاء التغييرات','Cancel changes')}</button>`:''}</div><details class="permission-advanced"><summary>${t('إعدادات متقدمة','Advanced settings')}</summary><p>${t('المنح في نطاقات أخرى والتفويضات الإدارية تبقى محفوظة. هذه المعلومات للعرض؛ تغيير القوالب يحتاج إجراءً مصرحاً به.','Other-scope and administrative grants are retained. This information is read-only; template changes require an authorized procedure.')}</p>${CenterForms.table('permission-direct:'+selected,d.directGrants.map(g=>({permission:label(g.action),scope:scopeName(grantScope(g))})),[['permission',t('المنحة المباشرة','Direct grant')],['scope',t('النطاق','Scope')]])}<p>${t('استثناءات صلاحيات الشركات الحالية','Current company overrides')}: ${e(JSON.stringify(d.companyOverrides))}</p>${CenterForms.table('permission-bank:'+selected,d.bankAccess.map(b=>({company:b.name,rights:b.permissions.map(a=>label('bank_'+a)).join('، ')})),[['company',t('الشركة','Company')],['rights',t('الصلاحيات البنكية','Bank rights')]])}<p>${t('إدارة التفويضات وإعادة تعيين الدخول متاحة من إعدادات ملف الموظف المتقدمة وفق الصلاحيات الحالية.','Delegation and sign-in reset are available through employee profile advanced settings under existing permissions.')}</p></details></form><div id="permission-confirmation" aria-live="polite"></div>`;}
  function refreshLists(host){savedMessage='';host.querySelector('[data-permission-result]').textContent='';host.querySelector('[data-permission-lists]').innerHTML=listBody();host.querySelector('[data-permission-draft-status]').textContent=t('إضافات معلقة','Pending additions')+': '+(draftAdds.size+jobAdds.size)+' · '+t('سحوبات معلقة','Pending revocations')+': '+draftRevokes.size+' · '+t('استثناءات معلقة','Pending exceptions')+': '+jobExceptions.size;bindLists(host);}
+ function openCompanyPermissionPicker(host,trigger,rows){
+  const add=trigger.dataset.permissionMove==='add',side=add?'available':'granted';
+  const selected=rows[side].filter(row=>checked[side].has(row.key)&&!row.inherited);
+  const eligible=new Map();
+  for(const permission of selected){
+   for(const row of (add?permission.off:permission.on)){
+    if(!eligible.has(row.companyId))eligible.set(row.companyId,[]);
+    eligible.get(row.companyId).push(row);
+   }
+  }
+  const box=document.createElement('dialog');
+  box.className='record-form-dialog';box.dataset.centerOwned='1';box.setAttribute('aria-labelledby','permission-company-picker-title');
+  box.innerHTML=`<form data-permission-company-picker><h3 id="permission-company-picker-title">${add?t('اختر شركات المنح','Choose companies to grant'):t('اختر شركات السحب','Choose companies to revoke')}</h3>
+   ${eligible.size?`<fieldset><legend>${t('تطبيق الصلاحيات على','Apply permissions to')}</legend>
+    ${[...eligible].map(([id,entries])=>`<label class="permission-list-item"><input type="checkbox" name="company" value="${e(id)}"><span>
+     <strong>${e(collectorCompanyName(id))}</strong><small>${entries.map(row=>e(label(row.action))).join('، ')}</small></span></label>`).join('')}
+    </fieldset>`:`<p>${t('اختر صلاحية أولًا','Select a permission first')}</p>`}
+   <div class="record-action-row"><button type="button" class="secondary-btn" data-picker-cancel>${t('إلغاء','Cancel')}</button>
+   <button type="submit" class="primary-btn" disabled>${t('تطبيق على المسودة','Apply to draft')}</button></div></form>`;
+  document.body.append(box);FloatingRecords.open(box);
+  box.addEventListener('close',()=>{box.remove();if(trigger.isConnected)trigger.focus();},{once:true});
+  const form=box.querySelector('form'),submit=form.querySelector('[type=submit]');
+  form.querySelector('[data-picker-cancel]').onclick=()=>box.close();
+  form.onchange=()=>{submit.disabled=!form.querySelector('[name=company]:checked');};
+  form.onsubmit=event=>{
+   event.preventDefault();
+   if(submit.disabled||busy||committed||!host.isConnected)return;
+   const setException=(row,excluded)=>{
+    const initial=!!data.jobPermissions.exceptions[row.companyId]?.includes(row.action);
+    if(initial===excluded)jobExceptions.delete(row.key);
+    else jobExceptions.set(row.key,{companyId:row.companyId,action:row.action,excluded});
+   };
+   for(const companyId of new FormData(form).getAll('company')){
+    for(const row of eligible.get(companyId)||[]){
+     if(add){
+      if(row.direct)draftRevokes.delete(row.direct.id);
+      if(row.template)setException(row,false);
+      else if(!row.direct)jobAdds.set(row.key,{action:row.action,scope:{type:'company',id:companyId},delegable:false});
+     }else{
+      jobAdds.delete(row.key);
+      if(row.grant)draftRevokes.add(row.grant.id);
+      if(row.template)setException(row,true);
+     }
+    }
+   }
+   box.close();
+   checked={available:new Set(),granted:new Set()};planResult=null;
+   host.querySelector('#permission-confirmation').replaceChildren();refreshLists(host);
+   host.querySelector('[data-permission-move="'+trigger.dataset.permissionMove+'"]')?.focus();
+  };
+ }
  function bindLists(host){for(const b of host.querySelectorAll('[data-permission-select]'))b.onclick=()=>{if(!data.canEdit||busy||committed)return;const side=b.dataset.permissionSelect,yes=b.dataset.select==='1';for(const box of b.closest('.permission-list-panel').querySelectorAll('[data-permission-choice]:not(:disabled)')){if(yes)checked[side].add(box.value);else checked[side].delete(box.value);}refreshLists(host);};for(const input of host.querySelectorAll('[data-permission-search]'))input.oninput=ev=>{const side=ev.target.dataset.permissionSearch,value=ev.target.value,caret=ev.target.selectionStart;listQueries[side]=value;refreshLists(host);const next=host.querySelector('[data-permission-search='+side+']');next.focus();next.setSelectionRange(caret,caret);};
  for(const input of host.querySelectorAll('[data-permission-choice]'))input.onchange=ev=>{if(busy||committed)return;const side=ev.target.dataset.permissionChoice;ev.target.checked?checked[side].add(ev.target.value):checked[side].delete(ev.target.value);host.querySelector('[data-permission-selection-count='+side+']').textContent=checked[side].size;};
  for(const b of host.querySelectorAll('[data-permission-move]'))b.onclick=()=>{if(!data.canEdit||(!scopeValue&&!jobCompanies.size)||busy||committed)return;const rows=entries();
  if(jobCompanies.size){
-  const add=b.dataset.permissionMove==='add',side=add?'available':'granted';
-  for(const row of rows[side].filter(item=>checked[side].has(item.key)&&!item.inherited)){
-   const {companyId,action,key}=row;
-   if(add){
-    if(row.template)jobExceptions.set(key,{companyId,action,excluded:false});
-    else if(row.jobDirect)draftRevokes.delete(row.jobDirect.id);
-    else jobAdds.set(key,{action,scope:{type:'company',id:companyId},delegable:false});
-   }else{
-    jobAdds.delete(key);if(row.grant)draftRevokes.add(row.grant.id);
-    if(row.template)jobExceptions.set(key,{companyId,action,excluded:true});
-   }
-  }
+  openCompanyPermissionPicker(host,b,rows);
+  return;
  }else if(b.dataset.permissionMove==='add'){for(const row of rows.available)if(checked.available.has(row.key)){const revoked=data.directGrants.find(g=>g.action===row.action&&grantScope(g)===scopeValue&&draftRevokes.has(g.id));if(revoked)draftRevokes.delete(revoked.id);else draftAdds.add(row.action);}}else for(const row of rows.granted)if(!row.inherited&&checked.granted.has(row.key)){if(row.added)draftAdds.delete(row.action);else draftRevokes.add(row.grant.id);}checked={available:new Set(),granted:new Set()};planResult=null;host.querySelector('#permission-confirmation').replaceChildren();refreshLists(host);};
  }
  function saveError(err){

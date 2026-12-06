@@ -22,6 +22,8 @@ test('job templates preserve direct grants, allow cross-company collection and i
             await f.req('PATCH','/api/companies/'+id,{revision:company.revision,englishName:'Synthetic Twin',
                 arabicName:'شركة تجريبية',tradeLicenseNumber:'200000',emirate});
         }
+        const co3=(await f.req('POST','/api/companies',{englishName:'Third company',arabicName:'الشركة الثالثة',
+            tradeLicenseNumber:'300000',emirate:'Ajman',status:'Active'})).id;
         await f.req('POST','/api/users/'+mohsin.user.id+'/grants',{action:'customer_view',scope:{type:'company',id:f.co1},delegable:false});
         const template={id:'collector',jobTitle:'Collector',actions:['ledger_assigned_followup']};
         const planTemplate=(value:any)=>f.req('POST','/api/job-permission-templates/plan',value);
@@ -83,39 +85,66 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 await dialog.locator('[data-job-close]').click();
                 assert.deepEqual((await f.req('GET','/api/job-permission-templates')).templates.find((row:any)=>row.id==='collector').actions,['ledger_assigned_followup']);
                 await page.locator('#permission-user').selectOption(mohsin.user.id);
-                for(const id of [f.co1,f.co2])await page.locator('[data-job-company][value="'+id+'"]').check();
+                for(const id of [f.co1,f.co2,co3])await page.locator('[data-job-company][value="'+id+'"]').check();
                 await page.locator('[data-job-enroll]').check();
-                const target='[value="'+f.co1+':ledger_collect"]';
+                const target='[value="ledger_collect"]',available=page.locator('[data-permission-choice=available]'+target),
+                    granted=page.locator('[data-permission-choice=granted]'+target);
                 await page.locator('[data-permission-search=available]').fill('ledger collect');
-                await page.locator('[data-permission-choice=available]'+target).check();
-                await page.locator('[data-permission-move=add]').click();
                 await page.locator('[data-permission-search=granted]').fill('ledger collect');
-                assert.equal(await page.locator('[data-permission-choice=granted]'+target).count(),1);
-                assert.equal(await page.locator('[data-permission-choice=available]'+target).count(),0);
-                await page.locator('#permission-plan [type=submit]').click();
+                assert.equal(await available.count(),1);
+                await available.check();
+                await page.locator('[data-permission-move=add]').click();
+                const picker=page.locator('[data-permission-company-picker]');
+                await picker.locator('[name=company][value="'+f.co1+'"]').check();
+                await picker.locator('[name=company][value="'+f.co2+'"]').check();
+                assert.equal(await picker.locator('[name=company]').count(),3);
+                assert.match(await picker.locator('[name=company][value="'+f.co1+'"]').locator('..').innerText(),new RegExp('200000.*'+f.co1.slice(0,8)));
+                assert.match(await picker.locator('[name=company][value="'+f.co2+'"]').locator('..').innerText(),new RegExp('200000.*'+f.co2.slice(0,8)));
+                await picker.screenshot({path:directory+'/companies-'+locale+'-'+width+'.png'});
+                await picker.locator('[type=submit]').click();
+                assert.equal(await available.count(),1);
+                assert.equal(await granted.count(),1);
+                const partial=granted.locator('..');
+                assert.match(await partial.innerText(),locale==='ar'?/[٢2].*[٣3]/:/Granted in 2 of 3 companies/);
+                const names=partial.locator('xpath=following-sibling::details[1]');
+                await names.locator('summary').click();
+                assert.match(await names.innerText(),new RegExp(f.co1.slice(0,8)));
+                assert.match(await names.innerText(),new RegExp(f.co2.slice(0,8)));
+                await partial.locator('..').screenshot({path:directory+'/partial-'+locale+'-'+width+'.png'});
                 const review=page.locator('#permission-confirmation');
-                await review.locator('[data-job-review]').waitFor();
-                assert.equal(await review.locator('[data-job-review] li').count(),2);
                 const company=(id:string)=>review.locator('[data-permission-review-company="'+id+'"]');
-                assert.match(await company(f.co1).locator('[data-review-followup]').innerText(),locale==='ar'?/مسموح/:/Allowed/);
-                assert.match(await company(f.co1).locator('[data-review-receipt]').innerText(),locale==='ar'?/مسموح/:/Allowed/);
-                assert.match(await company(f.co2).locator('[data-review-receipt]').innerText(),locale==='ar'?/غير مسموح/:/Not allowed/);
-                assert.equal(await company(f.co1).locator('[data-permission-review-change]').count(),2);
-                assert.equal(await company(f.co2).locator('[data-permission-review-change]').count(),1);
+                const allowed=locale==='ar'?/· مسموح$/:/· Allowed$/;
+                const denied=locale==='ar'?/غير مسموح/:/Not allowed/;
+                const reviewDraft=async()=>{
+                    await page.locator('#permission-plan [type=submit]').click();
+                    await review.locator('[data-job-review]').waitFor();
+                };
+                await reviewDraft();
+                assert.equal(await review.locator('[data-job-review] li').count(),3);
+                for(const id of [f.co1,f.co2,co3])assert.match(await company(id).locator('[data-review-followup]').innerText(),allowed);
+                for(const id of [f.co1,f.co2])assert.match(await company(id).locator('[data-review-receipt]').innerText(),allowed);
+                assert.match(await company(co3).locator('[data-review-receipt]').innerText(),denied);
                 await review.screenshot({path:directory+'/review-'+locale+'-'+width+'.png'});
                 await review.locator('[data-permission-cancel]').click();
-                assert.equal(await page.locator('[data-job-company]:checked').count(),2);
+                assert.equal(await page.locator('[data-job-company]:checked').count(),3);
                 assert.equal(await page.locator('[data-job-enroll]').isChecked(),true);
-                assert.equal(await page.locator('[data-permission-choice=granted]'+target).count(),1);
+                await granted.check();
+                await page.locator('[data-permission-move=remove]').click();
+                assert.equal(await picker.locator('[name=company]').count(),2);
+                await picker.locator('[name=company][value="'+f.co1+'"]').check();
+                await picker.locator('[type=submit]').click();
+                await reviewDraft();
+                assert.match(await company(f.co1).locator('[data-review-receipt]').innerText(),denied);
+                assert.match(await company(f.co2).locator('[data-review-receipt]').innerText(),allowed);
                 await page.close();
                 }
             }finally{await browser.close();await app.close();}
         }
         assert.equal((await summary(mohsin.user.id)).employee.companyId,f.co1);
         const receipt={action:'ledger_collect',scope:{type:'company',id:f.co1},delegable:false};
-        const authorizations=await grant(mohsin.user.id,[f.co1,f.co2],{adds:[receipt]});
-        assert.equal(authorizations.plan.job.added.length,2);
-        assert.deepEqual(authorizations.plan.added,[{action:receipt.action,scope:receipt.scope}]);
+        const authorizations=await grant(mohsin.user.id,[f.co1,f.co2,co3],{adds:[receipt,{...receipt,scope:{...receipt.scope,id:co3}}]});
+        assert.equal(authorizations.plan.job.added.length,3);
+        assert.equal(authorizations.plan.added.length,2);
         await authorizations.apply();
         const unchanged=await grant(mohsin.user.id,[f.co1,f.co2],{enroll:false});
         assert.deepEqual(unchanged.plan.review.changes,[]);
@@ -125,7 +154,7 @@ test('job templates preserve direct grants, allow cross-company collection and i
         assert.equal(report.employee.companyId,f.co1);
         assert.equal((await f.admin.query('select id from ab.hr_assignments where employee_id=$1',[mohsin.person.id])).rowCount,0);
         assert.equal(report.directGrants.filter((g:any)=>g.action==='customer_view').length,1);
-        assert.equal(report.directGrants.filter((g:any)=>g.action==='ledger_collect').length,1);
+        assert.equal(report.directGrants.filter((g:any)=>g.action==='ledger_collect').length,2);
 
         const bill=async(companyId:string,fullName:string,phone:string)=>{
             const customerId=(await f.req('POST','/api/customers',{profile:{companyId,fullName,type:'owner',status:'Active',
@@ -157,6 +186,7 @@ test('job templates preserve direct grants, allow cross-company collection and i
         assert.equal(revoke.plan.job.revoked.length,1);
         assert.deepEqual(revoke.plan.review.companies.map((row:any)=>[row.followup,row.receipt]),[[false,false]]);
         await revoke.apply();
+        assert.deepEqual((await summary(mohsin.user.id)).directGrants.filter((g:any)=>g.action==='ledger_collect').map((g:any)=>g.scope.id),[co3]);
         assert.equal((await summary(other.user.id)).jobPermissions.managedIds.length,1);
         await f.login(mohsin.user.username,mohsin.user.password);
         await f.req('GET','/api/collections/tasks/'+a.task,undefined,403);
@@ -165,7 +195,7 @@ test('job templates preserve direct grants, allow cross-company collection and i
         await (await grant(mohsin.user.id,[f.co1],{exceptions:[{...exception,excluded:false}],enroll:false})).apply();
         const revise={...template,actions:[...template.actions,'customer_view']},impact=await planTemplate(revise);
         assert.equal(impact.employees.length,2);
-        assert.deepEqual(impact.employees.find((row:any)=>row.userId===mohsin.user.id).add.map((row:any)=>row.companyId),[f.co2]);
+        assert.deepEqual(impact.employees.find((row:any)=>row.userId===mohsin.user.id).add.map((row:any)=>row.companyId).sort(),[f.co2,co3].sort());
         await applyTemplate(revise,impact.planHash);
         assert((await summary(mohsin.user.id)).directGrants.some((g:any)=>g.action==='customer_view'&&g.scope.id===f.co1&&
             !(report.jobPermissions.managedIds as string[]).includes(g.id)));
