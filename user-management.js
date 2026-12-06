@@ -390,7 +390,7 @@
   const catalog=data.accountScopeCatalog.filter(action=>!technical.has(action));
   for(const action of new Set(catalog)){
    const scoped=data.directGrants.filter(g=>g.action===action&&g.scope.type==='company'&&!managed.has(g.id));
-   const accountGrant=scoped.some(g=>accountIds.has(g.id)&&companies.includes(g.scope.id));
+   const accountGrant=job.accountActions?.includes(action)||scoped.some(g=>accountIds.has(g.id)&&companies.includes(g.scope.id));
    const legacy=scoped.filter(g=>!accountIds.has(g.id));
    const inherited=data.rolePermissions.includes(action)||data.directGrants.some(g=>g.action===action&&g.scope.type==='group');
    const templateCompanies=companies.filter(id=>jobEnroll||job.templateCompanyIds.includes(id));
@@ -399,10 +399,9 @@
    const draft=accountOperations.get(action);
    const direct=draft==='grant'||(accountGrant&&!['revoke','remove'].includes(draft));
    const fromTemplate=draft==='restore'||(active&&!['exclude','remove'].includes(draft));
-   const canExtend=accountGrant&&companies.some(id=>!scoped.some(g=>g.scope.id===id));
-   const row={key:action,action,account:true,template,fromTemplate,direct,legacy,inherited,canExtend,
+   const row={key:action,action,account:true,template,fromTemplate,direct,legacy,inherited,
     pending:!!draft||jobEnroll&&fromTemplate,operation:draft};
-   if(!inherited&&(!direct&&!fromTemplate||canExtend&&!draft))available.push(row);
+   if(!inherited&&!direct&&!fromTemplate)available.push(row);
    if(inherited||direct||fromTemplate||legacy.length)
     granted.push({...row,inherited:inherited||(!direct&&!fromTemplate&&legacy.length>0)});
   }
@@ -420,7 +419,7 @@
  row.template&&!row.fromTemplate?t('استثناء من القالب','Template exception'):'',
  row.legacy.length?t('منح سابق محدد بشركة','Existing company-specific grant'):'',
  row.pending?t('قيد الحفظ','Pending save'):'',
- side==='available'&&(row.legacy.length||row.canExtend)?t('راجع التوسيع إلى نطاق الحساب','Review extension to account scope'):''].filter(Boolean).join(' · ')}</small>`:row.template?`<small>${t('من قالب الوظيفة','From job template')}</small>`:row.inherited?`<small>${t('موروثة من الدور — تُعدّل من القالب','Inherited from role — change through template')+' · '+e(getRoleName(data.user.roleId))}</small>`:row.added?`<small>${t('إضافة معلقة — لم تُحفظ','Pending addition — not saved')}</small>`:row.grant?`<small>${t('منحة مباشرة','Direct grant')}</small>`:''}</span></label>`).join('')}</fieldset>`).join('')||`<p>${t('لا توجد صلاحيات مطابقة','No matching permissions')}</p>`}</div></section>`;}
+ side==='available'&&row.legacy.length?t('راجع التوسيع إلى نطاق الحساب','Review extension to account scope'):''].filter(Boolean).join(' · ')}</small>`:row.template?`<small>${t('من قالب الوظيفة','From job template')}</small>`:row.inherited?`<small>${t('موروثة من الدور — تُعدّل من القالب','Inherited from role — change through template')+' · '+e(getRoleName(data.user.roleId))}</small>`:row.added?`<small>${t('إضافة معلقة — لم تُحفظ','Pending addition — not saved')}</small>`:row.grant?`<small>${t('منحة مباشرة','Direct grant')}</small>`:''}</span></label>`).join('')}</fieldset>`).join('')||`<p>${t('لا توجد صلاحيات مطابقة','No matching permissions')}</p>`}</div></section>`;}
  function listBody(){const rows=entries();return `${list('available',t('الصلاحيات المتاحة','Available permissions'),rows.available)}<div class="permission-transfer-buttons"><button class="secondary-btn" type="button" data-permission-move="add" ${!data.canEdit||!scopeValue?'disabled':''} aria-label="${t('إضافة الصلاحيات المختارة','Add selected permissions')}"><span aria-hidden="true">${getLocale()==='ar'?'←':'→'}</span> ${t('منح المختار','Grant selected')}</button><button class="secondary-btn" type="button" data-permission-move="remove" ${!data.canEdit||!scopeValue?'disabled':''} aria-label="${t('إعادة الصلاحيات المختارة','Remove selected permissions')}"><span aria-hidden="true">${getLocale()==='ar'?'→':'←'}</span> ${t('سحب المختار','Revoke selected')}</button></div>${list('granted',t('الصلاحيات الممنوحة','Granted permissions'),rows.granted)}`;}
  function templateInfo(){if(contextMode==='employee'||!contextId)return '';if(contextMode==='role'){const role=app.state.roles.find(r=>r.id===contextId);return `<section class="record-section"><h3>${t('قالب الدور الحالي','Current role template')}: ${e(getRoleName(contextId))}</h3><p>${(role?.permissions||[]).map(a=>e(label(a))).join('، ')||'—'}</p><p>${t('القالب للعرض. اختر موظفاً أدناه لتعديل منحه المباشرة؛ لا يُعدل القالب أو بقية الموظفين.','Template is read-only. Choose an employee below to edit direct grants; the template and other users are unchanged.')}</p></section>`;}return `<p>${t('اختر موظفاً من الإدارة لعرض دوره ومنحه. لا يوجد قالب صلاحيات إداري مستقل مفعّل.','Choose a department employee to review their role and grants. No separate department permission template is active.')}</p>`;}
  function renderUI(){sync();if(ABCentral.actor?.roleId!=='owner')return '';if(selected&&!data&&!loading&&!error)queueMicrotask(load);

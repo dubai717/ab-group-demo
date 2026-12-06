@@ -58,10 +58,22 @@ export function registerPermissionAdmin(app:any,call:any,cipher:any){
  if(workCompanies)requireOk(adds.every(g=>g.scope.type==='company'&&workCompanies.includes(g.scope.id))&&revokeIds.every((id:string)=>direct.some((g:any)=>g.id===id&&g.scope.type==='company'&&workCompanies.includes(g.scope.id))),422,'invalidCompany');
  for(const id of revokeIds){requireOk(direct.some((g:any)=>g.id===id),403,'invalidGrant');m.policy.revoke(s.user_id,u.id,id);}for(const g of adds){const current=m.policy.grants(s.user_id,u.id);if(!current.some((v:any)=>v.action===g.action&&v.scope.type===g.scope.type&&v.scope.id===g.scope.id))m.policy.grant(s.user_id,u.id,g);}const next=m.getNextGrants()||m.initialGrants;const retained=new Set(next.map((v:any)=>v.entry.id)),revoked=m.grants.filter((v:any)=>!retained.has(v.id)),added=next.filter((v:any)=>!z.uuid().safeParse(v.entry.id).success);const job=jobScope?await employeeJobPlan(c,m,u.id,store,jobScope,revoked,added):null;
  if(d.accountScope&&d.accountScope.enroll&&job){
+  job.entry.accountTemplate=true;
   const existing=new Set(prior?.templateCompanyIds||[]);
   job.entry.accountTemplateCompanyIds=[...new Set([...(prior?.accountTemplateCompanyIds||[]),...job.companies.filter(id=>!existing.has(id))])];
  }
- if(d.accountScope&&job)job.entry.accountGrantIds=(prior?.accountGrantIds||[]).filter(id=>!revokeIds.includes(id));
+ if(d.accountScope&&job){
+  const actions=new Set(prior?.accountActions||[]),exceptions=new Set(prior?.accountExceptions||[]);
+  for(const {action,operation} of d.accountScope.operations){
+   if(operation==='grant')actions.add(action);
+   if(operation==='revoke')actions.delete(action);
+   if(operation==='exclude'&&job.entry.accountTemplate)exceptions.add(action);
+   if(operation==='restore')exceptions.delete(action);
+  }
+  job.entry.accountActions=[...actions].sort();
+  job.entry.accountExceptions=[...exceptions].sort();
+  job.entry.accountGrantIds=(prior?.accountGrantIds||[]).filter(id=>!revokeIds.includes(id));
+ }
  return {next,revoked,added,companies,job,store,jobScope,revokeIds,hash:cipher.digest(JSON.stringify({user:u.id,request:d,companies,job,revoked:revoked.map((v:any)=>v.id).sort(),added:added.map((v:any)=>({user:v.userId,action:v.entry.action,scope:v.entry.scope}))}))};};
  async function review(c:any,m:any,u:any,d:z.infer<typeof changes>,p:Awaited<ReturnType<typeof plan>>){
   const employee=p.job?.job||await employeeJob(c,u.id);
@@ -88,6 +100,15 @@ export function registerPermissionAdmin(app:any,call:any,cipher:any){
    ...(p.jobScope?.exceptions||[]).filter(row=>Boolean(p.store.employees[u.id]?.exceptions[row.companyId]?.includes(row.action))!==row.excluded)
     .map(row=>({action:row.action,scope:{type:'company',id:row.companyId},kind:row.excluded?'exclude':'restore',source:'templateException',userId:u.id}))
   ];
+  if(d.accountScope&&p.job){
+   const previous=p.store.employees[u.id]?.accountActions||[];
+   for(const action of new Set([...previous,...(p.job.entry.accountActions||[])])){
+    const enabled=!!p.job.entry.accountActions?.includes(action);
+    const kind=enabled?'add':'revoke';
+    if(previous.includes(action)!==enabled&&!changes.some(row=>row.action===action&&row.kind===kind&&row.source==='individual'))
+     changes.push({action,scope:{type:'company',id:p.job.companies[0]},kind,source:'individual',userId:u.id});
+   }
+  }
   const unique=new Map(changes.map(row=>[JSON.stringify(row),row]));
   return {employee,template,accountScope:!!d.accountScope,companies:companyIds.map(id=>({
     id,reason:p.companies.find(row=>row.companyId===id)?.reason||null,
@@ -100,6 +121,8 @@ export function registerPermissionAdmin(app:any,call:any,cipher:any){
   for(const row of p.revoked){await c.query('update ab.permission_grants set revoked_at=now() where id=$1 and revoked_at is null',[row.id]);await audit(c,s.tenant_id,s.user_id,'revoked','user',row.user_id,[row.permission_id,'grant:'+row.id]);}
   for(const row of p.added){const g=row.entry,id=randomUUID();await c.query('insert into ab.permission_grants(id,tenant_id,user_id,issuer_id,permission_id,scope_type,company_id,department_id,manager_id,delegable)values($1,$2,$3,$4,$5,$6,$7,$8,$9,false)',[id,s.tenant_id,row.userId,s.user_id,g.action,g.scope.type,g.scope.type==='company'?g.scope.id:null,g.scope.type==='department'?g.scope.id:null,g.scope.type==='reports'?g.scope.id:null]);if(d.accountScope&&p.job)p.job.entry.accountGrantIds!.push(id);await audit(c,s.tenant_id,s.user_id,'granted','user',row.userId,[g.action,g.scope.type,g.scope.id]);}
   if(p.job)await saveEmployeeJobPlan(c,s,p.store,u.id,p.job);
+  if(d.accountScope)await audit(c,s.tenant_id,s.user_id,'account_permission_scope_saved','user',u.id,
+   [JSON.stringify(d.accountScope)]);
   if(p.job||p.revoked.length||p.added.length)await c.query('update ab.users set revision=revision+1,updated_at=now() where id=$1',[u.id]);await audit(c,s.tenant_id,s.user_id,'owner_permission_plan_applied','user',u.id,['added:'+p.added.length,'revoked:'+p.revoked.length,'before:'+JSON.stringify(m.initialGrants.filter((g:any)=>g.userId===u.id).map((g:any)=>({action:g.entry.action,scope:g.entry.scope}))), 'after:'+JSON.stringify(p.next.filter((g:any)=>g.userId===u.id).map((g:any)=>({action:g.entry.action,scope:g.entry.scope})))]);return {saved:true,id:u.id,added:p.added.length+(p.job?.delta.add.length||0),revoked:p.revoked.length+(p.job?.delta.revoke.length||0)};
  }));
 }

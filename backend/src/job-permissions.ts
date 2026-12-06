@@ -7,7 +7,7 @@ const key='personnel-job-permissions:v1';
 const kinds=['collector','representative','marketing'] as const;
 const templateSchema=z.object({id:z.enum(kinds),jobTitle:z.string().trim().min(1).max(160),actions:z.array(z.string().max(100)).max(100)}).strict();
 type Template=z.infer<typeof templateSchema>;
-type Enrollment={companyIds:string[];accountGrantIds?:string[];accountTemplateCompanyIds?:string[];templateCompanyIds:string[];templateId?:string;exceptions:Record<string,string[]>;managed:Record<string,string>};
+type Enrollment={companyIds:string[];accountGrantIds?:string[];accountActions?:string[];accountTemplate?:boolean;accountExceptions?:string[];accountTemplateCompanyIds?:string[];templateCompanyIds:string[];templateId?:string;exceptions:Record<string,string[]>;managed:Record<string,string>};
 type Store={templates:Template[];employees:Record<string,Enrollment>};
 type Change={userId:string;companyId:string;action:string;grantId?:string};
 const defaults:Template[]=kinds.map((id,index)=>({id,jobTitle:['Collector','Representative','Marketing'][index],actions:[]}));
@@ -37,7 +37,7 @@ export async function jobPermissionCatalog(c:any,m:any):Promise<string[]>{
 }
 export function enrollmentSummary(store:Store,userId:string,job:string){
     const entry=store.employees[userId]||blank();
-    return {companyIds:entry.companyIds,templateCompanyIds:entry.templateCompanyIds,exceptions:entry.exceptions,managedIds:Object.values(entry.managed),accountGrantIds:entry.accountGrantIds||[],template:matching(store,job)||null};
+    return {companyIds:entry.companyIds,templateCompanyIds:entry.templateCompanyIds,exceptions:entry.exceptions,managedIds:Object.values(entry.managed),accountGrantIds:entry.accountGrantIds||[],accountActions:entry.accountActions||[],template:matching(store,job)||null};
 }
 function reconcile(m:any,userId:string,entry:Enrollment,template?:Template,removing=new Set<string>(),adding=new Set<string>()){
     const current=m.grants.filter((g:any)=>g.user_id===userId&&g.scope_type==='company'&&!removing.has(g.id));
@@ -99,22 +99,51 @@ export async function saveEmployeeJobPlan(c:any,s:any,store:Store,userId:string,
     await audit(c,s.tenant_id,s.user_id,'job_permission_scope_reviewed','user',userId,
         [JSON.stringify(plan.companies),JSON.stringify(plan.entry.exceptions)]);
 }
-export async function restrictAccountJobGrants(c:any,s:any,userId:string,companyIds:string[]){
+export async function syncAccountJobGrants(c:any,s:any,userId:string,companyIds:string[],addedCompanyIds:string[]){
     const store=await jobPermissionStore(c),entry=store.employees[userId];
     if(!entry)return;
     const removedTemplateCompanies=(entry.accountTemplateCompanyIds||[]).filter(id=>!companyIds.includes(id));
     const templateIds=Object.entries(entry.managed).filter(([key])=>removedTemplateCompanies.includes(key.split(':')[0])).map(([,id])=>id);
     const candidates=[...(entry.accountGrantIds||[]),...templateIds];
-    if(!candidates.length&&!removedTemplateCompanies.length)return;
+    const extend=addedCompanyIds.length&&(entry.accountActions?.length||entry.accountTemplate);
+    if(!candidates.length&&!removedTemplateCompanies.length&&!extend)return;
     const {rows}=await c.query(`update ab.permission_grants set revoked_at=now()
       where user_id=$1 and id=any($2::uuid[]) and not(company_id=any($3::uuid[])) and revoked_at is null
       returning id,company_id,permission_id`,[userId,candidates,companyIds]);
-    if(!rows.length&&!removedTemplateCompanies.length)return;
+    if(!rows.length&&!removedTemplateCompanies.length&&!extend)return;
     const revoked=new Set(rows.map((row:any)=>row.id));
     entry.accountGrantIds=(entry.accountGrantIds||[]).filter(id=>!revoked.has(id));
     entry.accountTemplateCompanyIds=(entry.accountTemplateCompanyIds||[]).filter(id=>companyIds.includes(id));
     entry.templateCompanyIds=entry.templateCompanyIds.filter(id=>!removedTemplateCompanies.includes(id));
     for(const [key,id] of Object.entries(entry.managed))if(revoked.has(id))delete entry.managed[key];
+    for(const id of removedTemplateCompanies)delete entry.exceptions[id];
+    if(extend){
+        const current=(await c.query(`select * from ab.permission_grants
+          where user_id=$1 and scope_type='company' and revoked_at is null`,[userId])).rows;
+        entry.companyIds=[...new Set([...entry.companyIds,...addedCompanyIds])];
+        for(const companyId of addedCompanyIds){
+            for(const action of entry.accountActions||[]){
+                if(current.some((grant:any)=>grant.company_id===companyId&&grant.permission_id===action))continue;
+                const id=randomUUID();
+                await c.query(`insert into ab.permission_grants
+                  (id,tenant_id,user_id,issuer_id,permission_id,scope_type,company_id,delegable)
+                  values($1,$2,$3,$4,$5,'company',$6,false)`,[id,s.tenant_id,userId,s.user_id,action,companyId]);
+                entry.accountGrantIds.push(id);
+                current.push({id,user_id:userId,scope_type:'company',company_id:companyId,permission_id:action});
+                await audit(c,s.tenant_id,s.user_id,'account_scope_grant_added','user',userId,[companyId,action]);
+            }
+        }
+        const job=entry.accountTemplate&&await employeeJob(c,userId);
+        const template=job&&!['Ended','Inactive'].includes(job.state)?matching(store,job.jobTitle):undefined;
+        if(template&&template.id===entry.templateId){
+            const newTemplateCompanies=addedCompanyIds.filter(id=>!entry.templateCompanyIds.includes(id));
+            entry.accountTemplateCompanyIds.push(...newTemplateCompanies);
+            entry.templateCompanyIds.push(...newTemplateCompanies);
+            for(const id of newTemplateCompanies)entry.exceptions[id]=[...(entry.accountExceptions||[])];
+            const delta=reconcile({grants:current},userId,entry,template);
+            await applyJobChanges(c,s,entry,delta);
+        }
+    }
     await saveStore(c,s,store);
     for(const row of rows)await audit(c,s.tenant_id,s.user_id,'account_scope_grant_revoked','user',userId,[row.company_id,row.permission_id]);
 }
@@ -125,6 +154,8 @@ export async function clearJobPermissionEnrollment(c:any,s:any,userId:string){
     await applyJobChanges(c,s,entry,{add:[],revoke:rows.map((row:any)=>({userId,companyId:row.company_id,action:row.permission_id,grantId:row.id}))});
     entry.templateCompanyIds=[];
     entry.accountTemplateCompanyIds=[];
+    delete entry.accountTemplate;
+    delete entry.accountExceptions;
     entry.exceptions={};
     delete entry.templateId;
     await saveStore(c,s,store);
@@ -152,7 +183,7 @@ export function registerJobPermissions(app:any,call:any,cipher:any){
             const entry=structuredClone(enrollment);
             const delta=reconcile(m,userId,entry,normalize(job.jobTitle)===normalize(next.jobTitle)?next:undefined);
             const jobMatches=normalize(job.jobTitle)===normalize(next.jobTitle);
-            if(!jobMatches){entry.templateCompanyIds=[];entry.accountTemplateCompanyIds=[];entry.exceptions={};delete entry.templateId;}
+            if(!jobMatches){entry.templateCompanyIds=[];entry.accountTemplateCompanyIds=[];entry.exceptions={};delete entry.accountTemplate;delete entry.accountExceptions;delete entry.templateId;}
             if(!jobMatches||delta.add.length||delta.revoke.length)changes.push({userId,name:user.fullName||user.username,entry,delta});
         }
         return {store,next,changes,hash:cipher.digest(JSON.stringify({prior,next,changes}))};

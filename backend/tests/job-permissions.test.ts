@@ -189,9 +189,12 @@ test('account-scope receipt authorization applies once, preserves older grants, 
             tradeLicenseNumber:'99111',status:'Active'})).id;
         await f.req('POST',url+'/grants',{action:'customer_view',scope:{type:'company',id:outside},delegable:false});
         const summary=()=>f.req('GET',url+'/permission-summary');
-        const apply=async(operations:{action:string;operation:string}[])=>{
+        const template={id:'collector',jobTitle:'Collector',actions:['ledger_assigned_followup','vehicle_view']};
+        const templatePlan=await f.req('POST','/api/job-permission-templates/plan',template);
+        await f.req('POST','/api/job-permission-templates/apply',{...template,planHash:templatePlan.planHash});
+        const apply=async(operations:{action:string;operation:string}[],enroll=false)=>{
             const info=await summary();
-            const body={revision:info.user.revision,grantVersion:info.grantVersion,adds:[],revokeIds:[],accountScope:{enroll:false,operations}};
+            const body={revision:info.user.revision,grantVersion:info.grantVersion,adds:[],revokeIds:[],accountScope:{enroll,operations}};
             const plan=await f.req('POST',url+'/permission-plan',body);
             await f.req('POST',url+'/permission-apply',{...body,planHash:plan.planHash,confirm:true});
             return plan;
@@ -200,7 +203,7 @@ test('account-scope receipt authorization applies once, preserves older grants, 
         const oldReceipt=(await summary()).directGrants.find((row:any)=>row.action==='ledger_collect');
         assert.equal(oldReceipt.scope.id,f.co1);
         assert.equal((await summary()).directGrants.filter((row:any)=>row.action==='ledger_collect').length,1);
-        const plan=await apply([{action:'ledger_assigned_followup',operation:'grant'},{action:'ledger_collect',operation:'grant'}]);
+        const plan=await apply([{action:'ledger_collect',operation:'grant'},{action:'vehicle_view',operation:'exclude'}],true);
         assert.deepEqual(plan.added.filter((row:any)=>row.action==='ledger_collect').map((row:any)=>row.scope.id),[f.co2]);
         assert.deepEqual(plan.review.companies.map((row:any)=>[row.id,row.followup,row.receipt]).sort(),[[f.co1,true,true],[f.co2,true,true]].sort());
         assert.equal((await summary()).directGrants.find((row:any)=>row.action==='customer_view').scope.id,outside);
@@ -215,10 +218,37 @@ test('account-scope receipt authorization applies once, preserves older grants, 
         await receipt(a);await receipt(b);
         await receipt({...b,companyId:outside},403);
         await f.login();
-        await f.req('PATCH',url,{revision:(await summary()).user.revision,companyIds:[f.co1]});
+        const changeScope=async(companyIds:string[])=>f.req('PATCH',url,{revision:(await summary()).user.revision,companyIds});
+        const customerId=(await f.req('POST','/api/customers',{profile:{companyId:outside,fullName:'New scope customer',
+            type:'owner',status:'Active',phones:[{id:'phone',number:'+971500000153',status:'valid'}]}})).id;
+        await changeScope([f.co1,f.co2,outside]);
+        const expanded=await summary();
+        const keys=(action:string)=>expanded.directGrants.filter((row:any)=>row.action===action).map((row:any)=>row.scope.id);
+        assert.deepEqual(new Set(keys('ledger_collect')),new Set([f.co1,f.co2,outside]));
+        assert.deepEqual(new Set(keys('ledger_assigned_followup')),new Set([f.co1,f.co2,outside]));
+        assert.deepEqual(keys('vehicle_view'),[]);
+        assert.deepEqual(keys('customer_view'),[outside]);
+        const accounts:Record<string,string>={};
+        for(const [field,kind] of [['custodyAccountId','asset'],['chequeTransitAccountId','asset'],['customerCreditAccountId','liability']]){
+            const account=await f.req('POST','/api/ledger/accounts',{code:'test-'+field,nameAr:'حساب تجريبي '+field,
+                nameEn:'Synthetic '+field,kind,companyIds:[outside],currency:'AED'});
+            accounts[field]=account.charts[0].id;
+        }
+        await f.req('POST','/api/ledger/configuration',{companyId:outside,currency:'AED',
+            ...accounts,workdays:[1,2,3,4,5],holidays:[],depositDays:1});
+        const third=await account(outside,customerId);
+        await f.login(user.username,user.password);
+        await receipt(third);
+        await f.login();
+        await changeScope([f.co1]);
         assert.equal((await summary()).directGrants.find((row:any)=>row.action==='ledger_collect').id,oldReceipt.id);
         assert.equal((await summary()).directGrants.find((row:any)=>row.action==='customer_view').scope.id,outside);
         await f.login(user.username,user.password);
         await receipt(b,403);
+        await receipt(third,403);
+        await f.login();
+        await changeScope([f.co1,outside]);
+        await f.login(user.username,user.password);
+        await receipt({...third,invoices:third.invoices.map(row=>({...row,amount:'50'}))});
     }finally{await f.close();}
 });

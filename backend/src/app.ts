@@ -9,7 +9,7 @@ import {hrRight} from './personnel-domain.js';
 import {registerMyWork} from './my-work.js';
 import {investorProfileLock,investorRegistryDocumentRead} from './investor-registry.js';
 import {registerPermissionAdmin} from './permission-admin.js';
-import {jobPermissionStore,restrictAccountJobGrants} from './job-permissions.js';
+import {jobPermissionStore,syncAccountJobGrants} from './job-permissions.js';
 import {registerSecurityRoles} from './security-roles.js';
 import {investorEvidenceRead,investorEvidenceUpload,recordInvestorEvidence,registerInvestorEvidence} from './investor-evidence.js';
 import {registerRecordLinks} from './record-links.js';
@@ -727,7 +727,14 @@ export async function build(options: Options) {
       companyIds,
       departmentIds,
     ]);
-    if(id)await restrictAccountJobGrants(c,s,realId,companyIds);
+    if(id){
+      const previousCompanies=new Set(previous.companyIds);
+      const addedCompanies=m.state.companies
+        .filter((company:any)=>company.status==='Active'&&companyIds.includes(company.id)&&!previousCompanies.has(company.id))
+        .map((company:any)=>company.id);
+      if(addedCompanies.length||(previous.companyIds||[]).some((companyId:string)=>!companyIds.includes(companyId)))
+        await syncAccountJobGrants(c,s,realId,companyIds,addedCompanies);
+    }
     if(employeeSource){req.enrollmentStage='employee-link';await assertEmployeeLoginHierarchy(c,cipher,employeeSource.id,realId);await c.query('update ab.hr_employees set user_id=$2,revision=revision+1 where id=$1',[employeeSource.id,realId]);await syncEmployeeIdentity(c,cipher,realId,cipher.open(employeeSource.payload_cipher));await auditHR(c,cipher,s,employeeSource,'employee_login_linked',null,{userId:realId,confirmed:true,grantsChanged:false});}
     if (status !== "Active") {
       await c.query(
