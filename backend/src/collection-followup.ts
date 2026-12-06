@@ -1,3 +1,4 @@
+import {dispatchCollection} from './collection-dispatch.js';
 import {assignedCollectorCompanies,collectionTaskGrant} from './collector-access.js';
 import {canAssignCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
@@ -79,6 +80,10 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         }
         return {...account,invoices:undefined,employees};
     }));
+    app.post('/api/collections/dispatch',route(async(c:any,m:any,s:any,req:any)=>{
+        z.object({}).strict().parse(req.body);
+        return dispatchCollection(c,m,s,cipher);
+    }));
     app.post('/api/collections/account/assign',route(async(c:any,m:any,s:any,req:any)=>{
         const {employeeId,...q}=accountQuery.extend({employeeId:uuid}).strict().parse(req.body);
         requireOk(canAssignCollections(m,q.companyId));
@@ -115,7 +120,7 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
             return {canOpenCustomer:customerCan(m,'view',customer.company_id),
                 canRecordReceipt:assigned&&financeRight(m,'ledger_collect',t.company_id)&&!!account&&!['Closed','Completed'].includes(t.state),
                 receiptInvoices:assigned&&financeRight(m,'ledger_collect',t.company_id)?account?.invoices.map((row:{id:string;invoiceNumber:string;outstanding:string})=>({id:row.id,number:row.invoiceNumber,outstanding:row.outstanding})):[],
-                companyId:t.company_id,account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
+                canReassign:canAssignCollections(m,t.company_id)&&!!account,companyId:t.company_id,account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
                 customer:{id:customer.id,number:String(customer.file_number),name:p.fullName,
                     phones:(p.phones||[]).filter((x:any)=>x.status==='valid').map((x:any)=>({id:x.id,number:x.number}))},
                 task:{...detail,id:t.id,number:String(t.task_number),state:account?t.state:'Closed'},
@@ -141,8 +146,10 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
                 followupType:z.enum(['payment','call','visit']).optional()}).strict().parse(req.body);
             const customer=(await c.query('select payload_cipher from ab.customers where id=$1',[account.customerId])).rows[0];
             requireOk(cipher.open(customer.payload_cipher).phones?.some((p:any)=>p.id===d.phoneId&&p.status==='valid'),422,'invalidPhone');
-            return recordChain(c,m,s,cipher,t,{...account.invoices[0],customer_id:account.customerId,vehicle_id:account.invoices[0].vehicleId,
+            const result=await recordChain(c,m,s,cipher,t,{...account.invoices[0],customer_id:account.customerId,vehicle_id:account.invoices[0].vehicleId,
                 legalOutstanding:account.outstanding},d);
+            const next=assigned?await dispatchCollection(c,m,s,cipher):null;
+            return {...result,nextTaskId:next?.taskId||null};
         }
         requireOk(t.source_type === 'collection_invoice' && !['Completed','Closed'].includes(t.state), 409, 'taskTerminal');
         const i = await bill(c,m,t.source_id,assigned?t.company_id:undefined), d = z.object({ chainVersion:z.literal(2).optional(),followupType:z.enum(['payment','call','visit']).optional(),receiptId:uuid.optional(),appointmentMissed:z.boolean().optional(),outcome: z.string().max(50), phoneId: z.string().max(80), note: z.string().trim().max(2000).default(''), nextAt: z.iso.datetime({offset:true}).optional() }).strict().parse(req.body);

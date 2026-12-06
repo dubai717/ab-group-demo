@@ -1,0 +1,76 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {businessCentersFixture} from './business-centers-fixture.js';
+import {security} from '../src/core.js';
+import {today} from '../src/vehicle-domain.js';
+
+test('collection dispatch serializes claims, prioritizes the same collector appointment and scopes performance',async()=>{
+    const f=await businessCentersFixture();
+    try{
+        for(const file of ['032_collection_account_followups','033_assigned_collection_followup_permission'])
+            await f.admin.query(await readFile('supabase/proposed/'+file+'.sql','utf8'));
+        const staff=async(label:string)=>{
+            const user=await f.employee();
+            const employee=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:user.id,
+                nameAr:label,nameEn:label,jobTitle:'Collector',hiredOn:'2026-01-01'});
+            for(const action of ['ledger_assigned_followup','ledger_collect'])
+                await f.req('POST','/api/users/'+user.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+            const login=await f.app.inject({method:'POST',url:'/api/login',payload:{username:user.username,password:user.password},
+                headers:{origin:'http://127.0.0.1:3100','x-ab-request':'1'}});
+            assert.equal(login.statusCode,200);
+            const headers={origin:'http://127.0.0.1:3100','x-ab-request':'1',cookie:String(login.headers['set-cookie']).split(';')[0]};
+            const boot=await f.app.inject({method:'GET',url:'/api/bootstrap',headers});
+            return {employee,request:async(method:any,url:string,payload?:any)=>{
+                const response=await f.app.inject({method,url,payload,headers:{...headers,'x-csrf-token':boot.json().csrfToken,
+                    'idempotency-key':crypto.randomUUID()}});
+                assert.equal(response.statusCode,200,response.body);
+                return response.json();
+            }};
+        };
+        const a=await staff('Fast collector'),b=await staff('Second collector');
+        const day=today(),customers=[];
+        for(let i=0;i<5;i++){
+            const customerId=(await f.req('POST','/api/customers',{profile:{companyId:f.co1,fullName:'Dispatch synthetic '+i,type:'owner',status:'Active',
+                phones:[{id:'test-phone',number:'+97150000021'+i,status:'valid'}]}})).id;
+            customers.push(customerId);
+            await f.bill('300',f.items.loan,{customerId,issuedOn:'2026-01-01',dueOn:'2026-01-0'+(i+1)});
+        }
+        await f.bill('300',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:day,dueOn:day});
+        const dispatch=(staff:typeof a)=>staff.request('POST','/api/collections/dispatch',{});
+        const [first,second]=await Promise.all([dispatch(a),dispatch(b)]);
+        assert(first.taskId&&second.taskId&&first.taskId!==second.taskId);
+        const details=(staff:typeof a,id:string)=>staff.request('GET','/api/collections/tasks/'+id);
+        const firstDetails=await details(a,first.taskId),secondDetails=await details(b,second.taskId);
+        assert.deepEqual(new Set([firstDetails.customer.id,secondDetails.customer.id]),new Set(customers.slice(0,2)));
+        assert.equal((await dispatch(b)).taskId,second.taskId);
+        const contact=(staff:typeof a,id:string,fields:any={})=>staff.request('POST','/api/collections/tasks/'+id+'/attempts',
+            {chainVersion:2,phoneId:'test-phone',outcome:'answered',note:'Synthetic call',...fields});
+        const follow=await contact(a,first.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'payment'});
+        assert(follow.nextTaskId&&follow.nextTaskId!==first.taskId);
+        assert.equal((await details(a,follow.nextTaskId)).customer.id,customers[2]);
+        const receipt=(await details(a,follow.nextTaskId)).receiptInvoices[0];
+        await a.request('POST','/api/ledger/collections/invoices',{taskId:follow.nextTaskId,companyId:f.co1,
+            customerId:customers[2],currency:'AED',receivedOn:day,actualCashReceived:true,invoices:[{invoiceId:receipt.id,amount:'100'}]});
+        assert(!(await a.request('GET','/api/my-work?bucket=collections')).rows.some((row:any)=>row.id===first.taskId));
+        const cipher=security(f.secret.key),payload=(await f.admin.query('select payload_cipher from ab.tasks where id=$1',[first.taskId])).rows[0];
+        await f.admin.query('update ab.tasks set payload_cipher=$2 where id=$1',[first.taskId,
+            cipher.seal({...cipher.open(payload.payload_cipher),dueAt:new Date(Date.now()-60_000).toISOString()})]);
+        assert.equal((await contact(a,follow.nextTaskId)).nextTaskId,first.taskId);
+        assert.equal((await dispatch(b)).taskId,second.taskId);
+        const next=await contact(a,first.taskId);
+        assert.equal((await details(a,next.nextTaskId)).customer.id,customers[3]);
+        const work=await a.request('GET','/api/my-work?bucket=collections&from='+day+'&to='+day);
+        assert.equal(work.collectorPerformance.customers,2);
+        assert.equal(work.collectorPerformance.scheduled,1);
+        assert.equal(work.collectorPerformance.onTime,1);
+        assert.deepEqual(work.collectorPerformance.collected,[{currency:'AED',amount:'100.000'}]);
+        assert.equal((await f.admin.query("select count(*)::int n from ab.collection_attempts where task_id=$1",[first.taskId])).rows[0].n,2);
+        assert.equal((await f.admin.query("select count(*)::int n from ab.tasks where company_id=$1 and source_type='collection_account'",[f.co2])).rows[0].n,0);
+        const manager=await f.req('GET','/api/my-work?bucket=collections');
+        assert(manager.rows.some((row:any)=>row.companyId===f.co2&&row.state==='AwaitingAssignment'));
+        await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:customers[3],currency:'AED',employeeId:b.employee.id});
+        assert.equal((await details(b,next.nextTaskId)).task.id,next.nextTaskId);
+        assert.equal((await f.admin.query("select count(*)::int n from ab.collection_attempts where task_id=$1",[first.taskId])).rows[0].n,2);
+    }finally{await f.close();}
+});
