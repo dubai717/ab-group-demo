@@ -1,3 +1,4 @@
+import {assignedCollectorCompanies} from './collector-access.js';
 import {customerCan} from './customers.js';
 import {financeRight} from './finance.js';
 import {receivables} from './receivables.js';
@@ -13,9 +14,9 @@ export const collectionKey=(companyId:string,customerId:string,currency:string)=
 export const collectionAccountsReady=async(c:any):Promise<boolean>=>
     (await c.query("select to_regprocedure('ab.collection_account_followups_ready()') is not null as ready")).rows[0].ready;
 
-export async function dueCollectionAccounts(c:any,m:any,cipher:any,companies:string[],asOf=today(),customerId?:string){
+export async function dueCollectionAccounts(c:any,m:any,cipher:any,companies:string[],asOf=today(),customerId?:string,assignedAccounts:{companyId:string;customerId:string;currency:string}[]=[]){
     if(!companies.length||!await collectionAccountsReady(c))return [];
-    const source=await receivables(c,m,cipher,{companies:companies.join(','),level:'invoice',asOf,customerId});
+    const source=await receivables(c,m,cipher,{companies:companies.join(','),level:'invoice',asOf,customerId},assignedAccounts);
     const grouped=new Map<string,any>();
     for(const row of source.rows){
         if(row.cancelled||row.dueOn>asOf||L.units(row.outstanding)<=0n)continue;
@@ -43,11 +44,17 @@ export async function accountTasks(c:any,cipher:any,companies:string[]){
     return rows.map((row:any)=>({...row,details:cipher.open(row.payload_cipher)}));
 }
 
+export async function eligibleCollector(c:any,m:any,user:any,companyId:string,customerCompany:string){
+    if(user?.status!=='Active')return false;
+    const actorModel={...m,actor:user};
+    return canTrackCollections(actorModel,companyId)&&customerCan(actorModel,'view',customerCompany)||
+        (await assignedCollectorCompanies(c,actorModel,[companyId])).includes(companyId);
+}
+
 export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any,employeeId:string){
     const employee=await employeeIn(c,employeeId,account.companyId);
     const assignee=m.state.users.find((user:any)=>user.id===employee.user_id);
-    requireOk(employee.state!=='Inactive'&&assignee?.status==='Active'&&canTrackCollections({...m,actor:assignee},account.companyId)&&
-        customerCan({...m,actor:assignee},'view',(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0]?.company_id),422,'invalidAssignment');
+    requireOk(employee.state!=='Inactive'&&await eligibleCollector(c,m,assignee,account.companyId,(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0]?.company_id),422,'invalidAssignment');
     await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':collection-account:'+account.key]);
     const prior=(await accountTasks(c,cipher,[account.companyId])).filter((row:any)=>row.details.accountKey===account.key);
     const open=prior.find((row:any)=>!['Completed','Closed'].includes(row.state));
@@ -81,8 +88,7 @@ export async function syncCollectionAccounts(c:any,m:any,s:any,cipher:any,compan
         const employee=(await c.query("select user_id,state from ab.hr_employees where id=$1",[key])).rows[0];
         const actor=m.state.users.find((u:any)=>u.id===employee?.user_id);
         const customer=(await c.query('select company_id from ab.customers where id=$1',[account.customerId])).rows[0];
-        if(actor?.status==='Active'&&employee?.state!=='Inactive'&&employee?.state!=='Ended'&&
-            canTrackCollections({...m,actor},companyId)&&customerCan({...m,actor},'view',customer?.company_id)){
+        if(employee&&employee.state!=='Inactive'&&employee.state!=='Ended'&&await eligibleCollector(c,m,actor,companyId,customer?.company_id)){
             const {scope}=await import('./personnel-domain.js');
             const record=(await c.query('select * from ab.hr_employees where id=$1',[key])).rows[0];
             if((await scope(c,record,asOf)).includes(companyId))await ensureAccountTask(c,m,s,cipher,account,key as string);

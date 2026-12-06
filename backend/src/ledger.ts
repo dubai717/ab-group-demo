@@ -1,3 +1,4 @@
+import {collectionTaskGrant} from './collector-access.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
 import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
@@ -652,13 +653,14 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.post('/api/ledger/invoices/:id/correct',route(correctInvoice));
     registerFinancialPackage(app,route,cipher,correctInvoice);
     const collection = z.object({ allocations:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100).optional(),targetInvoiceId:id.optional(),companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, currency, receivedOn: day, method: z.enum(['cash', 'cheque', 'transfer']), mode: z.enum(['manual', 'automatic']), amount: positive, items: z.array(z.object({ itemId: id, amount: positive }).strict()).max(100).default([]), overridePriority: z.boolean().default(false), reason: z.string().max(2000).default(''), operationId: opt, cheque: z.object({ number: text, bankAccountId: id, beneficiary: text, issuedOn: day, dueOn: day }).strict().optional() }).strict().refine(exactFinancialParty,'financialPartyRequired');
-    async function collect(c: any, m: any, s: any, d: any, legacyPolicy=false, invoiceRows:any[]=[],deferUntilDeposit=false,groupReceipts=false) {
+    async function collect(c: any, m: any, s: any, d: any, legacyPolicy=false, invoiceRows:any[]=[],deferUntilDeposit=false,groupReceipts=false,verifiedCollectionTask=false) {
         need(m, 'collect', d.companyId);
         if(d.method==='cash'&&!deferUntilDeposit)
             requireOk(!await financialApproval(c,cipher,m,d.companyId,'deposit-allocation'),409,'verifiedDepositAllocationRequired');
         company(m,d.companyId);
         if(d.contractingCompanyId)await contractingParty(c,m,d.contractingCompanyId,d.companyId);
         else if(deferUntilDeposit)await requireDepositCustomer(c,d);
+        else if(verifiedCollectionTask)requireOk((await c.query("select 1 from ab.customers where id=$1 and status='Active'",[d.customerId])).rowCount);
         else await customer(c,m,d.customerId,d.companyId,d.vehicleId||undefined);
         await open(c,d.companyId,d.receivedOn);
         let selected = d.items;
@@ -823,13 +825,24 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return collect(c,m,s,{...d,method:'cash',items:[],reason:'Cash held for verified deposit'},false,plan.receipts,true);
     }));
     app.post('/api/ledger/collections/invoices',route(async(c:any,m:any,s:any,req:any)=>{
-        const d=z.object({companyId:id,customerId:id,currency:z.literal('AED'),receivedOn:day,actualCashReceived:z.literal(true),invoices:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100)}).strict().parse(req.body);
-        need(m,'collect',d.companyId);await customer(c,m,d.customerId,d.companyId);requireOk(d.receivedOn<=today(),422,'invalidDate');
+        const d=z.object({taskId:id.optional(),companyId:id,customerId:id,currency,receivedOn:day,actualCashReceived:z.literal(true),invoices:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100)}).strict().parse(req.body);
+        need(m,'collect',d.companyId);requireOk(d.receivedOn<=today(),422,'invalidDate');
+        if(d.taskId){
+            const {task,assigned}=await collectionTaskGrant(c,m,d.taskId);
+            const payload=cipher.open(task.payload_cipher);
+            requireOk(assigned&&task.source_type==='collection_account'&&task.company_id===d.companyId&&task.source_id===d.customerId&&
+                payload.currency===d.currency&&!['Closed','Completed'].includes(task.state));
+            const rows=await invoices(c,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,invoiceIds:d.invoices.map(row=>row.invoiceId)});
+            requireOk(rows.length===d.invoices.length&&rows.every((row:any)=>row.dueOn<=today()),422,'invalidCollectionTaskInvoices');
+        }else{
+            requireOk(d.currency==='AED',422,'invalidCurrency');
+            await customer(c,m,d.customerId,d.companyId);
+        }
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':customer-collection:'+d.customerId]);
         // Invoices are immutable: serialize allocation without requesting UPDATE privileges.
         for(const invoiceId of d.invoices.map(x=>x.invoiceId).sort())await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':invoice-allocation:'+invoiceId]);
         const amount=L.money(d.invoices.reduce((n,x)=>n+L.units(x.amount),0n));
-        return collect(c,m,s,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,method:'cash',mode:'manual',amount,items:[],reason:'Explicit invoice collection; actual cash confirmed'},false,d.invoices);
+        return collect(c,m,s,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,method:'cash',mode:'manual',amount,items:[],reason:'Explicit invoice collection; actual cash confirmed'},false,d.invoices,false,false,!!d.taskId);
     }));
     const collectionRegister = z.enum(['collect','deposits']);
     const registerCompanies = (m:any) => m.state.companies.filter((co:any)=>financeRight(m,'ledger_view',co.id));
