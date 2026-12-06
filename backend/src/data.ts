@@ -34,7 +34,16 @@ export async function model(c: PoolClient, actorId: string, cipher: Cipher) {
     "select c.*,l.id license_id,l.number,l.authority,l.issued_on::text,l.expires_on::text from ab.companies c left join ab.company_licenses l on l.company_id=c.id and l.is_primary",
     "select u.*,coalesce((select jsonb_agg(company_id) from ab.user_companies m where m.user_id=u.id and m.active),'[]') company_ids,coalesce((select jsonb_agg(department_id) from ab.user_departments m where m.user_id=u.id and m.active),'[]') department_ids from ab.users u",
     "select * from ab.departments",
-    "select * from ab.permission_grants where revoked_at is null",
+     `select g.* from ab.permission_grants g where g.revoked_at is null and not exists(
+      select 1 from ab.settings s
+      cross join lateral (select s.value->'employees'->(g.user_id::text) as enrollment) job
+      where s.tenant_id=g.tenant_id and s.key='personnel-job-permissions:v1'
+       and (job.enrollment->'accountGrantIds' ? g.id::text
+        or (job.enrollment->'accountTemplateCompanyIds' ? g.company_id::text
+         and job.enrollment->'managed'->>(g.company_id::text||':'||g.permission_id)=g.id::text))
+       and not exists(select 1 from ab.user_companies m where m.tenant_id=g.tenant_id
+        and m.user_id=g.user_id and m.company_id=g.company_id and m.active)
+    )`,
     "select * from ab.bank_references",
     "select * from ab.bank_accounts",
   ].join(';\n')) as unknown as { rows: any[] }[];
