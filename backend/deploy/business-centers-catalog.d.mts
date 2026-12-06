@@ -7,3 +7,5 @@ export function scopedLedgerPermissionsMigration(root?:string):BusinessMigration
 export function requiresSchemaOwner(plan:BusinessMigration[]):boolean;
 
 export function collectionAccountFollowupsMigration(root?:string):BusinessMigration;
+
+export function assignedCollectorPermissionMigration(root?:string):BusinessMigration;

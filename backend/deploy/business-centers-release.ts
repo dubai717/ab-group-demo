@@ -62,6 +62,10 @@ async function collectionSourceDefinition(c:PoolClient,sql:string){
  need(expected&&row?.prosrc===expected,'COLLECTION_SOURCE_FUNCTION_DRIFT');
  return row;
 }
+export async function assertAssignedCollectorPermission(c:PoolClient){
+ const {rowCount}=await c.query("select 1 from ab.permissions where id='ledger_assigned_followup'");
+ need(rowCount===1,'ASSIGNED_COLLECTOR_PERMISSION_MISSING');
+}
 export async function assertCollectionFollowups(c:PoolClient){
  const {rows:[row]}=await c.query(`select ab.collection_account_followups_ready() as ready,
   exists(select 1 from pg_trigger where tgrelid='ab.collection_attempts'::regclass
@@ -78,7 +82,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const c=await pool.connect();let phase='BEGIN',committed=false;try{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
- if(!pending.length){if(ledger.some(r=>r.name==='032_collection_account_followups.sql'))await assertCollectionFollowups(c);if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
+ if(!pending.length){if(ledger.some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);if(ledger.some(r=>r.name==='032_collection_account_followups.sql'))await assertCollectionFollowups(c);if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
  need(options.dryRun===true||options.rehearsed===true,'BUSINESS_REHEARSAL_REQUIRED');
  need(JSON.stringify(ledger)===JSON.stringify(backupContext.ledger),'BUSINESS_BACKUP_LEDGER_CHANGED');
  phase='LOCK_CURRENT_TABLES';const names=(await c.query("select relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ab'and c.relkind in('r','p')order by relname")).rows.map(r=>r.relname);await c.query('LOCK TABLE '+names.map(n=>'ab.'+qi(n)).join(',')+' IN SHARE ROW EXCLUSIVE MODE');
@@ -89,7 +93,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  if(followupsChanged)await collectionSourceDefinition(c,businessCatalog().find(m=>m.name==='014_followup_and_eos.sql')!.sql);
  const owner=await runtimeOwner(c);if(options.runtimePool){phase='REAL_RUNTIME_BEFORE_MIGRATION';await actualRuntimeReads(options.runtimePool,owner,[]);}
  for(const m of pending){phase='APPLY_'+m.name.slice(0,3);await c.query(m.sql);await c.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);}
- phase='VERIFY_MIGRATED_STATE';await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);if([...pending,...ledger].some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if([...pending,...ledger].some(r=>r.name==='032_collection_account_followups.sql')){
+ phase='VERIFY_MIGRATED_STATE';if([...pending,...ledger].some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);if([...pending,...ledger].some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if([...pending,...ledger].some(r=>r.name==='032_collection_account_followups.sql')){
   const expected=await assertCollectionFollowups(c);
   if(followupsChanged){
    const original=before.functions.find(f=>f.id===expected.id);

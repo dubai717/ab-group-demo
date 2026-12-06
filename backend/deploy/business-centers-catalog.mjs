@@ -8,7 +8,7 @@ const catalogueHash='715f92c5a1a2977a4722ab6bcaf728bdadd2f91715139ccbec0d407a1f4
 const permissionsPath='supabase/proposed/031_ledger_scoped_read_permissions.sql';
 const permissionsName=permissionsPath.split('/').at(-1);
 const permissionsHash='42a02e1290a1cd469d3cb9935f487c3a78a930d63fcc1dfc810394d473ac2acf';
-export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName].includes(m.name));
+export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
  const body=readFileSync(root+'/'+permissionsPath,'utf8');
  need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
@@ -37,6 +37,16 @@ export function collectionAccountFollowupsMigration(root='.'){
  need(envelope,'COLLECTION_ACCOUNT_FOLLOWUPS_TRANSACTION_ENVELOPE');
  return {name:followupsName,path:followupsPath,sha256,tables:[],sql:envelope[1]};
 }
+const collectorPermissionPath='supabase/proposed/033_assigned_collection_followup_permission.sql';
+const collectorPermissionName=collectorPermissionPath.split('/').at(-1);
+export function assignedCollectorPermissionMigration(root='.'){
+ const sha256='13597e5c00c1068eae251f3739584f4729d7d1447fb5b37547d012c0d3c77e6e';
+ const body=readFileSync(root+'/'+collectorPermissionPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'ASSIGNED_COLLECTOR_PERMISSION_SQL_HASH');
+ const envelope=/^-- [^\n]+\nBEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'ASSIGNED_COLLECTOR_PERMISSION_TRANSACTION_ENVELOPE');
+ return {name:collectorPermissionName,path:collectorPermissionPath,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
@@ -52,9 +62,9 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
  need(base.length===13&&base.every(m=>rows.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_BASE_LEDGER');
  const applied=rows.filter(r=>!base.some(m=>m.name===r.name));
  const special=applied.find(r=>r.name===catalogueName);
- const ordered=plan.filter(m=>![catalogueName,permissionsName,followupsName].includes(m.name)),catalogue=plan.find(m=>m.name===catalogueName);
+ const ordered=plan.filter(m=>![catalogueName,permissionsName,followupsName,collectorPermissionName].includes(m.name)),catalogue=plan.find(m=>m.name===catalogueName);
  const permissions=plan.find(m=>m.name===permissionsName),permissionsApplied=applied.find(r=>r.name===permissionsName);
- const ordinary=applied.filter(r=>![catalogueName,permissionsName,followupsName].includes(r.name));
+ const ordinary=applied.filter(r=>![catalogueName,permissionsName,followupsName,collectorPermissionName].includes(r.name));
  need(new Set(rows.map(r=>r.name)).size===rows.length,'BUSINESS_DUPLICATE_LEDGER_ROW');
  need(ordinary.length<=ordered.length&&ordered.slice(0,ordinary.length).every(m=>ordinary.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_LEDGER_PREFIX');
  if(special||catalogue)need(ordinary.length>=14,'CATALOGUE_REQUIRES_027');
@@ -65,7 +75,10 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
  if(followups)need(permissions,'COLLECTION_ACCOUNT_FOLLOWUPS_REQUIRES_031');
  if(followups)need(permissionsApplied,'COLLECTION_ACCOUNT_FOLLOWUPS_REQUIRES_APPLIED_031');
  if(followupsApplied)need(permissionsApplied&&followups&&followups.sha256===followupsApplied.sha256,'COLLECTION_ACCOUNT_FOLLOWUPS_LEDGER_HASH');
- return [...(catalogue&&!special?[catalogue]:[]),...(permissions&&!permissionsApplied?[permissions]:[]),...(followups&&!followupsApplied?[followups]:[]),...ordered.slice(ordinary.length)];
+ const collector=plan.find(m=>m.name===collectorPermissionName),collectorApplied=applied.find(r=>r.name===collectorPermissionName);
+ if(collector)need(followups&&followupsApplied,'ASSIGNED_COLLECTOR_PERMISSION_REQUIRES_APPLIED_032');
+ if(collectorApplied)need(collector&&collector.sha256===collectorApplied.sha256,'ASSIGNED_COLLECTOR_PERMISSION_LEDGER_HASH');
+ return [...(catalogue&&!special?[catalogue]:[]),...(permissions&&!permissionsApplied?[permissions]:[]),...(followups&&!followupsApplied?[followups]:[]),...(collector&&!collectorApplied?[collector]:[]),...ordered.slice(ordinary.length)];
 }
 export function verifyBusinessCandidate(){
  const plan=businessCatalog();businessCatalog('candidate');
@@ -80,6 +93,10 @@ export function verifyBusinessCandidate(){
  if(existsSync('candidate/'+followupsPath)){
   need(plan.some(m=>m.name===permissionsName),'COLLECTION_ACCOUNT_FOLLOWUPS_REQUIRES_031');
   const trusted=collectionAccountFollowupsMigration();collectionAccountFollowupsMigration('candidate');plan.push(trusted);
+ }
+ if(existsSync('candidate/'+collectorPermissionPath)){
+  need(plan.some(m=>m.name===followupsName),'ASSIGNED_COLLECTOR_PERMISSION_REQUIRES_032');
+  const trusted=assignedCollectorPermissionMigration();assignedCollectorPermissionMigration('candidate');plan.push(trusted);
  }
  return plan;
 }
