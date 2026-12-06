@@ -523,23 +523,40 @@
   function displayActions(focusAction){
    const collector=form.elements.template.value==='collector',selected=currentDraft().actions,query=search.value.trim();
    const chosen=t('الصلاحيات المختارة','Selected permissions'),collections=t('صلاحيات التحصيل','Collection permissions');
-   const groups=new Map();
-   const matches=action=>RegisterTools.search([label(action),action.replaceAll('_',' '),group(action),
-    collectionRight(action)?collections:'',selected.has(action)?chosen:''],query);
-   const visible=model.actions.filter(matches);
-   for(const action of visible){
-    if(selected.has(action)||collector&&collectionRight(action))continue;
-    const name=group(action);
-    if(!groups.has(name))groups.set(name,[]);
-    groups.get(name).push(action);
-   }
-   const items=actions=>actions.map(action=>`<label class="permission-list-item"><input type="checkbox" name="action" value="${e(action)}" ${selected.has(action)?'checked':''}><span>${e(label(action))}</span></label>`).join('');
-   actionList.innerHTML=`<section><h4>${chosen} (${selected.size})</h4>
-    ${items(visible.filter(action=>selected.has(action)))||`<p>${query?t('لا توجد صلاحيات مختارة مطابقة','No matching selected permissions'):t('لا توجد صلاحيات مختارة','No selected permissions')}</p>`}</section>
-    ${collector?`<section><h4>${collections}</h4>${items(visible.filter(action=>!selected.has(action)&&collectionRight(action)))||
-     `<p>${t('لا توجد صلاحيات تحصيل إضافية مطابقة','No matching additional collection permissions')}</p>`}</section>`:''}
-    ${[...groups].map(([name,actions])=>`<details data-job-action-group="${e(name)}" ${query||expanded.has(name)?'open':''}><summary>${e(name)}</summary>${items(actions)}</details>`).join('')}
-    ${query&&!visible.length?`<p role="status">${t('لا توجد نتائج','No results')}</p>`:''}`;
+   const terms=query.split(/\s+/).filter(Boolean);
+   const visible=model.actions.filter(action=>{
+    const fields=[label(action),action.replaceAll('_',' '),group(action),
+     collectionRight(action)?collections:'',selected.has(action)?chosen:''];
+    return terms.every(term=>RegisterTools.search(fields,term));
+   });
+   const grouped=actions=>{
+    const groups=new Map();
+    for(const action of actions){
+     const name=group(action);
+     if(!groups.has(name))groups.set(name,[]);
+     groups.get(name).push(action);
+    }
+    return groups;
+   };
+   const items=(actions,name)=>actions.map(action=>{
+    const full=label(action);
+    const categoryPrefix=action.startsWith('ledger_')?t('الخزينة والمحاسبة','Treasury and ledger'):name;
+    const prefix=categoryPrefix+':';
+    const title=full.startsWith(prefix)?full.slice(prefix.length).trim():full;
+    return `<label class="permission-list-item"><input type="checkbox" name="action" value="${e(action)}" ${selected.has(action)?'checked':''}><span>${e(title)}</span></label>`;
+   }).join('');
+   const sections=actions=>[...grouped(actions)].map(([name,rows])=>
+    `<section><h5><b>${e(name)}</b></h5>${items(rows,name)}</section>`).join('');
+   const selectedRows=visible.filter(action=>selected.has(action));
+   const unselected=visible.filter(action=>!selected.has(action));
+   actionList.innerHTML=query
+    ?sections(visible)||`<p role="status">${t('لا توجد نتائج','No results')}</p>`
+    :`<section><h4>${chosen} (${selected.size})</h4>
+    ${sections(selectedRows)||`<p>${t('لا توجد صلاحيات مختارة','No selected permissions')}</p>`}</section>
+    ${collector?`<section><h4>${collections}</h4>${sections(unselected.filter(collectionRight))||
+     `<p>${t('لا توجد صلاحيات تحصيل إضافية','No additional collection permissions')}</p>`}</section>`:''}
+    ${[...grouped(unselected.filter(action=>!collector||!collectionRight(action)))].map(([name,actions])=>
+     `<details data-job-action-group="${e(name)}" ${expanded.has(name)?'open':''}><summary><b>${e(name)}</b></summary>${items(actions,name)}</details>`).join('')}`;
    if(focusAction)[...actionList.querySelectorAll('[name=action]')].find(input=>input.value===focusAction)?.focus();
   }
   function display(){

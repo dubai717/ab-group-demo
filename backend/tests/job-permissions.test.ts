@@ -89,6 +89,12 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 const headings=await editor.locator('[data-job-actions] h4').allTextContents();
                 assert.match(headings[0],locale==='ar'?/الصلاحيات المختارة/:/Selected permissions/);
                 assert.match(headings[1],locale==='ar'?/صلاحيات التحصيل/:/Collection permissions/);
+                await search.fill(locale==='ar'?'الخزينة المحاسبة إيداع':'treasury accounting deposit');
+                const treasury=editor.locator('[data-job-actions] h5').filter({hasText:locale==='ar'?'الخزينة والمحاسبة':'Treasury and accounting'});
+                assert.equal(await treasury.count(),1);
+                const deposit=editor.locator('[name=action][value=ledger_deposit]');
+                assert.equal(await deposit.count(),1);
+                assert.equal(await deposit.locator('..').innerText(),locale==='ar'?'تسجيل إيداع':'Record deposit');
                 const customer=editor.locator('[name=action][value=customer_view]');
                 await search.fill('customer view');
                 await customer.click();
