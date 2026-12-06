@@ -1,7 +1,6 @@
 import {accountTasks,collectionAccountsReady,dueCollectionAccounts,ensureAccountTask} from './collection-accounts.js';
 import {assignedCollectorCompanies} from './collector-access.js';
 import {today} from './vehicle-domain.js';
-import {L} from './ledger-domain.js';
 
 export async function dispatchCollection(c:any,m:any,s:any,cipher:any){
     if(m.actor.roleId==='owner'||!await collectionAccountsReady(c))return {taskId:null};
@@ -41,30 +40,4 @@ export async function dispatchCollection(c:any,m:any,s:any,cipher:any){
     if(!candidate)return {taskId:null};
     const employee=(await c.query('select id from ab.hr_employees where user_id=$1',[m.actor.id])).rows[0];
     return {taskId:(await ensureAccountTask(c,m,s,cipher,candidate,employee.id)).id};
-}
-
-export async function collectorPerformance(c:any,m:any,cipher:any,filter:{companyId?:string;from?:string;to?:string}){
-    if(!await collectionAccountsReady(c))return null;
-    const companies=await assignedCollectorCompanies(c,m,m.actor.companyIds||[]);
-    if(!companies.length)return null;
-    const scope=companies.filter(id=>!filter.companyId||filter.companyId===id),date=today();
-    const from=filter.from||date.slice(0,8)+'01',to=filter.to||date;
-    const {rows}=await c.query(`select customer_id,created_at,payload_cipher from ab.collection_attempts
-      where created_by=$1 and company_id=any($2::uuid[])
-        and created_at>=($3::date::timestamp at time zone 'Asia/Dubai')
-        and created_at<(($4::date+1)::timestamp at time zone 'Asia/Dubai')`,[m.actor.id,scope,from,to]);
-    const calls=rows.filter((row:any)=>cipher.open(row.payload_cipher).actionKind!=='payment');
-    const scheduled=calls.filter((row:any)=>cipher.open(row.payload_cipher).scheduledAt);
-    const onTime=scheduled.filter((row:any)=>new Date(row.created_at).getTime()<=Date.parse(cipher.open(row.payload_cipher).scheduledAt)+15*60_000).length;
-    const confirmed=(await c.query(`select r.currency,sum(r.amount)::text amount
-      from ab.finance_receipts r join lateral(
-        select f.created_at from ab.finance_kpi_facts f where f.company_id=r.company_id and f.employee_id=$1
-         and f.kind='collection_confirmed' and f.source_key in ('receipt:'||r.id::text,'receipt-cleared:'||r.id::text)
-        order by f.created_at limit 1
-      ) f on true where r.company_id=any($2::uuid[]) and r.payment_state='Cleared' and r.kind<>'credit'
-      and f.created_at>=($3::date::timestamp at time zone 'Asia/Dubai')
-      and f.created_at<(($4::date+1)::timestamp at time zone 'Asia/Dubai')
-      group by r.currency order by r.currency`,[m.actor.id,scope,from,to])).rows;
-    return {from,to,customers:new Set(calls.map((row:any)=>row.customer_id)).size,scheduled:scheduled.length,onTime,
-        collected:confirmed.map((row:any)=>({currency:row.currency,amount:L.money(L.units(row.amount))}))};
 }

@@ -28,7 +28,7 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
                 return response.json();
             }};
         };
-        const a=await staff('Fast collector'),b=await staff('Second collector');
+        const a=await staff('Fast collector'),b=await staff('Second collector'),idle=await staff('Idle collector');
         const day=today(),customers=[];
         for(let i=0;i<5;i++){
             const customerId=(await f.req('POST','/api/customers',{profile:{companyId:f.co1,fullName:'Dispatch synthetic '+i,type:'owner',status:'Active',
@@ -53,24 +53,56 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         await a.request('POST','/api/ledger/collections/invoices',{taskId:follow.nextTaskId,companyId:f.co1,
             customerId:customers[2],currency:'AED',receivedOn:day,actualCashReceived:true,invoices:[{invoiceId:receipt.id,amount:'100'}]});
         assert(!(await a.request('GET','/api/my-work?bucket=collections')).rows.some((row:any)=>row.id===first.taskId));
-        const cipher=security(f.secret.key),payload=(await f.admin.query('select payload_cipher from ab.tasks where id=$1',[first.taskId])).rows[0];
-        await f.admin.query('update ab.tasks set payload_cipher=$2 where id=$1',[first.taskId,
-            cipher.seal({...cipher.open(payload.payload_cipher),dueAt:new Date(Date.now()-60_000).toISOString()})]);
+        const cipher=security(f.secret.key);
+        // Age fixtures in this isolated database without waiting for the clock.
+        const ageAppointment=async(taskId:string,attemptId:string,elapsed:number)=>{
+            const dueAt=new Date(Date.now()-elapsed).toISOString();
+            const payload=(await f.admin.query('select payload_cipher from ab.tasks where id=$1',[taskId])).rows[0];
+            await f.admin.query('update ab.tasks set payload_cipher=$2 where id=$1',
+                [taskId,cipher.seal({...cipher.open(payload.payload_cipher),dueAt})]);
+            await f.admin.query('alter table ab.collection_attempts disable trigger immutable_history');
+            try{await f.admin.query('update ab.collection_attempts set next_at=$2 where id=$1',[attemptId,dueAt]);}
+            finally{await f.admin.query('alter table ab.collection_attempts enable trigger immutable_history');}
+        };
+        await ageAppointment(first.taskId,follow.id,60_000);
         assert.equal((await contact(a,follow.nextTaskId)).nextTaskId,first.taskId);
         assert.equal((await dispatch(b)).taskId,second.taskId);
         const next=await contact(a,first.taskId);
         assert.equal((await details(a,next.nextTaskId)).customer.id,customers[3]);
-        const work=await a.request('GET','/api/my-work?bucket=collections&from='+day+'&to='+day);
+        const missed=await contact(b,second.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'call'});
+        await ageAppointment(second.taskId,missed.id,20*60_000);
+        const yesterday=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(Date.now()-86400_000);
+        const period='&from='+yesterday+'&to='+day;
+        const work=await a.request('GET','/api/my-work?bucket=collections'+period);
         assert.equal(work.collectorPerformance.customers,2);
         assert.equal(work.collectorPerformance.scheduled,1);
         assert.equal(work.collectorPerformance.onTime,1);
+        assert.equal(work.collectorPerformance.missed,0);
+        assert.equal(work.collectionTeamPerformance,null);
+        const ownMissed=await b.request('GET','/api/my-work?bucket=collections'+period);
+        assert.equal(ownMissed.collectorPerformance.scheduled,1);
+        assert.equal(ownMissed.collectorPerformance.onTime,0);
+        assert.equal(ownMissed.collectorPerformance.missed,1);
         assert.deepEqual(work.collectorPerformance.collected,[{currency:'AED',amount:'100.000'}]);
         assert.equal((await f.admin.query("select count(*)::int n from ab.collection_attempts where task_id=$1",[first.taskId])).rows[0].n,2);
         assert.equal((await f.admin.query("select count(*)::int n from ab.tasks where company_id=$1 and source_type='collection_account'",[f.co2])).rows[0].n,0);
-        const manager=await f.req('GET','/api/my-work?bucket=collections');
+        const manager=await f.req('GET','/api/my-work?bucket=collections'+period);
+        const byEmployee=new Map<string,any>(manager.collectionTeamPerformance.rows.map((row:any)=>[row.employeeId,row]));
+        assert.equal(byEmployee.get(a.employee.id).customers,2);
+        assert.equal(byEmployee.get(a.employee.id).onTime,1);
+        assert.deepEqual(byEmployee.get(a.employee.id).collected,[{currency:'AED',amount:'100.000'}]);
+        assert.equal(byEmployee.get(b.employee.id).missed,1);
+        assert.equal(byEmployee.get(b.employee.id).customers,1);
+        assert.equal(byEmployee.get(idle.employee.id).customers,0);
+        const otherCompany=await f.req('GET','/api/my-work?bucket=collections&companyId='+f.co2+period);
+        assert.deepEqual(otherCompany.collectionTeamPerformance.rows,[]);
         assert(manager.rows.some((row:any)=>row.companyId===f.co2&&row.state==='AwaitingAssignment'));
         await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:customers[3],currency:'AED',employeeId:b.employee.id});
         assert.equal((await details(b,next.nextTaskId)).task.id,next.nextTaskId);
+        await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:secondDetails.customer.id,currency:'AED',employeeId:a.employee.id});
+        const afterTransfer=await f.req('GET','/api/my-work?bucket=collections'+period);
+        assert.equal(afterTransfer.collectionTeamPerformance.rows.find((row:any)=>row.employeeId===b.employee.id).missed,1);
+        assert.equal(afterTransfer.collectionTeamPerformance.rows.find((row:any)=>row.employeeId===a.employee.id).missed,0);
         assert.equal((await f.admin.query("select count(*)::int n from ab.collection_attempts where task_id=$1",[first.taskId])).rows[0].n,2);
     }finally{await f.close();}
 });
