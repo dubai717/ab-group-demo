@@ -41,6 +41,7 @@ test('job templates preserve direct grants, allow cross-company collection and i
             const plan=await f.req('POST',url(userId)+'/permission-plan',body);
             return {plan,apply:()=>f.req('POST',url(userId)+'/permission-apply',{...body,confirm:true,planHash:plan.planHash})};
         };
+        await f.req('PATCH',url(mohsin.user.id),{revision:(await summary(mohsin.user.id)).user.revision,companyIds:[f.co1,f.co2]});
         if(process.env.AB_JOB_PERMISSION_SCREENSHOTS){
             const {build}=await import('../src/app.js'),{chromium}=await import('playwright');
             const origin='http://127.0.0.1:3528',directory=process.env.AB_JOB_PERMISSION_SCREENSHOTS;
@@ -85,7 +86,6 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 await dialog.locator('[data-job-close]').click();
                 assert.deepEqual((await f.req('GET','/api/job-permission-templates')).templates.find((row:any)=>row.id==='collector').actions,['ledger_assigned_followup']);
                 await page.locator('#permission-user').selectOption(mohsin.user.id);
-                for(const id of [f.co1,f.co2,co3])await page.locator('[data-job-company][value="'+id+'"]').check();
                 await page.locator('[data-job-enroll]').check();
                 const target='[value="ledger_collect"]',available=page.locator('[data-permission-choice=available]'+target),
                     granted=page.locator('[data-permission-choice=granted]'+target);
@@ -94,48 +94,22 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 assert.equal(await available.count(),1);
                 await available.check();
                 await page.locator('[data-permission-move=add]').click();
-                const picker=page.locator('[data-permission-company-picker]');
-                await picker.locator('[name=company][value="'+f.co1+'"]').check();
-                await picker.locator('[name=company][value="'+f.co2+'"]').check();
-                assert.equal(await picker.locator('[name=company]').count(),3);
-                assert.match(await picker.locator('[name=company][value="'+f.co1+'"]').locator('..').innerText(),new RegExp('200000.*'+f.co1.slice(0,8)));
-                assert.match(await picker.locator('[name=company][value="'+f.co2+'"]').locator('..').innerText(),new RegExp('200000.*'+f.co2.slice(0,8)));
-                await picker.screenshot({path:directory+'/companies-'+locale+'-'+width+'.png'});
-                await picker.locator('[type=submit]').click();
-                assert.equal(await available.count(),1);
+                assert.equal(await available.count(),0);
                 assert.equal(await granted.count(),1);
-                const partial=granted.locator('..');
-                assert.match(await partial.innerText(),locale==='ar'?/[٢2].*[٣3]/:/Granted in 2 of 3 companies/);
-                const names=partial.locator('xpath=following-sibling::details[1]');
-                await names.locator('summary').click();
-                assert.match(await names.innerText(),new RegExp(f.co1.slice(0,8)));
-                assert.match(await names.innerText(),new RegExp(f.co2.slice(0,8)));
-                await partial.locator('..').screenshot({path:directory+'/partial-'+locale+'-'+width+'.png'});
+                assert.equal(await page.locator('[data-permission-company-picker]').count(),0);
                 const review=page.locator('#permission-confirmation');
-                const company=(id:string)=>review.locator('[data-permission-review-company="'+id+'"]');
-                const allowed=locale==='ar'?/· مسموح$/:/· Allowed$/;
-                const denied=locale==='ar'?/غير مسموح/:/Not allowed/;
-                const reviewDraft=async()=>{
-                    await page.locator('#permission-plan [type=submit]').click();
-                    await review.locator('[data-job-review]').waitFor();
-                };
-                await reviewDraft();
-                assert.equal(await review.locator('[data-job-review] li').count(),3);
-                for(const id of [f.co1,f.co2,co3])assert.match(await company(id).locator('[data-review-followup]').innerText(),allowed);
-                for(const id of [f.co1,f.co2])assert.match(await company(id).locator('[data-review-receipt]').innerText(),allowed);
-                assert.match(await company(co3).locator('[data-review-receipt]').innerText(),denied);
-                await review.screenshot({path:directory+'/review-'+locale+'-'+width+'.png'});
+                await page.locator('#permission-plan [type=submit]').click();
+                await review.locator('[data-account-permission-review]').waitFor();
+                assert.equal(await review.locator('[data-permission-review-change]').count(),2);
+                assert.match(await review.innerText(),new RegExp(f.co1.slice(0,8)));
+                assert.match(await review.innerText(),new RegExp(f.co2.slice(0,8)));
+                await review.screenshot({path:directory+'/account-review-'+locale+'-'+width+'.png'});
                 await review.locator('[data-permission-cancel]').click();
-                assert.equal(await page.locator('[data-job-company]:checked').count(),3);
-                assert.equal(await page.locator('[data-job-enroll]').isChecked(),true);
+                assert.equal(await granted.count(),1);
                 await granted.check();
                 await page.locator('[data-permission-move=remove]').click();
-                assert.equal(await picker.locator('[name=company]').count(),2);
-                await picker.locator('[name=company][value="'+f.co1+'"]').check();
-                await picker.locator('[type=submit]').click();
-                await reviewDraft();
-                assert.match(await company(f.co1).locator('[data-review-receipt]').innerText(),denied);
-                assert.match(await company(f.co2).locator('[data-review-receipt]').innerText(),allowed);
+                assert.equal(await available.count(),1);
+                assert.equal(await granted.count(),0);
                 await page.close();
                 }
             }finally{await browser.close();await app.close();}
@@ -199,5 +173,52 @@ test('job templates preserve direct grants, allow cross-company collection and i
         await applyTemplate(revise,impact.planHash);
         assert((await summary(mohsin.user.id)).directGrants.some((g:any)=>g.action==='customer_view'&&g.scope.id===f.co1&&
             !(report.jobPermissions.managedIds as string[]).includes(g.id)));
+    }finally{await f.close();}
+});
+
+test('account-scope receipt authorization applies once, preserves older grants, and enforces company membership at receipt time',async()=>{
+    const f=await businessCentersFixture();
+    try{
+        for(const file of ['032_collection_account_followups','033_assigned_collection_followup_permission'])
+            await f.admin.query(await readFile('supabase/proposed/'+file+'.sql','utf8'));
+        const user=await f.employee(),url='/api/users/'+user.id,date=today();
+        await f.req('PATCH',url,{revision:1,companyIds:[f.co1,f.co2]});
+        const person=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:user.id,
+            nameAr:'محسن تجريبي',nameEn:'Mohsin Synthetic',jobTitle:'Collector',hiredOn:'2026-01-01'});
+        const outside=(await f.req('POST','/api/companies',{englishName:'Outside account',arabicName:'خارج النطاق',
+            tradeLicenseNumber:'99111',status:'Active'})).id;
+        await f.req('POST',url+'/grants',{action:'customer_view',scope:{type:'company',id:outside},delegable:false});
+        const summary=()=>f.req('GET',url+'/permission-summary');
+        const apply=async(operations:{action:string;operation:string}[])=>{
+            const info=await summary();
+            const body={revision:info.user.revision,grantVersion:info.grantVersion,adds:[],revokeIds:[],accountScope:{enroll:false,operations}};
+            const plan=await f.req('POST',url+'/permission-plan',body);
+            await f.req('POST',url+'/permission-apply',{...body,planHash:plan.planHash,confirm:true});
+            return plan;
+        };
+        await f.req('POST',url+'/grants',{action:'ledger_collect',scope:{type:'company',id:f.co1},delegable:false});
+        const oldReceipt=(await summary()).directGrants.find((row:any)=>row.action==='ledger_collect');
+        assert.equal(oldReceipt.scope.id,f.co1);
+        assert.equal((await summary()).directGrants.filter((row:any)=>row.action==='ledger_collect').length,1);
+        const plan=await apply([{action:'ledger_assigned_followup',operation:'grant'},{action:'ledger_collect',operation:'grant'}]);
+        assert.deepEqual(plan.added.filter((row:any)=>row.action==='ledger_collect').map((row:any)=>row.scope.id),[f.co2]);
+        assert.deepEqual(plan.review.companies.map((row:any)=>[row.id,row.followup,row.receipt]).sort(),[[f.co1,true,true],[f.co2,true,true]].sort());
+        assert.equal((await summary()).directGrants.find((row:any)=>row.action==='customer_view').scope.id,outside);
+        const account=async(companyId:string,customerId:string)=>{
+            const invoice=await f.bill('300',f.items.loan,{companyId,customerId,issuedOn:date,dueOn:date});
+            const task=await f.req('POST','/api/collections/account/assign',{companyId,customerId,currency:'AED',employeeId:person.id});
+            return {companyId,customerId,taskId:task.id,currency:'AED',receivedOn:date,actualCashReceived:true,invoices:[{invoiceId:invoice.id,amount:'100'}]};
+        };
+        const a=await account(f.co1,f.client!),b=await account(f.co2,f.client2!);
+        await f.login(user.username,user.password);
+        const receipt=(body:any,status=200)=>f.req('POST','/api/ledger/collections/invoices',body,status);
+        await receipt(a);await receipt(b);
+        await receipt({...b,companyId:outside},403);
+        await f.login();
+        await f.req('PATCH',url,{revision:(await summary()).user.revision,companyIds:[f.co1]});
+        assert.equal((await summary()).directGrants.find((row:any)=>row.action==='ledger_collect').id,oldReceipt.id);
+        assert.equal((await summary()).directGrants.find((row:any)=>row.action==='customer_view').scope.id,outside);
+        await f.login(user.username,user.password);
+        await receipt(b,403);
     }finally{await f.close();}
 });
