@@ -14,10 +14,10 @@ export async function collectorEligibility(c:any,user:any,companyIds:string[]){
         !employee?'collectorEmployeeInactive':!companies.includes(companyId)?'collectorOutsideWorkScope':null}));
 }
 
-export async function assignedCollectorCompanies(c:any,m:any,companies:string[]){
+export async function assignedCollectorCompanies(c:any,m:any,companies:string[],plannedDelegation?:string[]){
     const allowed=companies.filter(co=>financeRight(m,assignedFollowup,co)&&m.state.companies.some((company:any)=>company.id===co&&company.status==='Active'));
     if(!allowed.length)return [];
-    const delegated=(await jobPermissionStore(c)).employees[m.actor.id]?.companyIds||[];
+    const delegated=plannedDelegation??((await jobPermissionStore(c)).employees[m.actor.id]?.companyIds||[]);
     return (await collectorEligibility(c,m.actor,allowed)).filter(row=>!row.reason||
         row.reason==='collectorOutsideWorkScope'&&delegated.includes(row.companyId)).map(row=>row.companyId);
 }

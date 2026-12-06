@@ -432,16 +432,47 @@
    ${data.jobPermissions.template?`<label class="permission-list-item"><input type="checkbox" data-job-enroll ${jobEnroll?'checked':''}>
     <span>${t('تطبيق قالب الوظيفة على الشركات المختارة','Apply job template to selected companies')} · ${e(data.jobPermissions.template.jobTitle)}</span></label>`:''}</fieldset>`:''}</section>`;
  }
- function jobSummary(result){
-  if(!result.job)return '';
-  return `<p>${t('شركة الانتساب','Employing company')} · ${e(collectorCompanyName(data.employee.companyId))}</p><ul data-job-review>${result.job.companyIds.map(id=>{
-   const adds=[...result.added.filter(g=>g.scope.id===id),...result.job.added.filter(g=>g.companyId===id)];
-   const revokes=[...result.revoked,...result.job.revoked].filter(g=>g.companyId===id);
-   const exceptions=result.job.exceptions.filter(g=>g.companyId===id);
-   return `<li><strong>${e(collectorCompanyName(id))}</strong><p>${t('إضافات','Additions')} · ${adds.map(g=>e(label(g.action))).join('، ')||'—'}</p>
-    <p>${t('سحوبات','Revocations')} · ${revokes.map(g=>e(label(g.action))).join('، ')||'—'}</p>
-    ${exceptions.map(g=>`<p>${g.excluded?t('استثناء','Exception'):t('إلغاء الاستثناء','Remove exception')} · ${e(label(g.action))}</p>`).join('')}</li>`;
-  }).join('')}</ul>`;
+ function permissionReview({review}){
+  const {employee,template,companies,changes}=review;
+  const employeeName=(getLocale()==='ar'?data.user.nameAr:data.user.nameEn)||data.user.username;
+  const templates={collector:t('محصّل','Collector'),representative:t('مندوب','Representative'),marketing:t('تسويق','Marketing')};
+  const kinds={add:t('إضافة','Add'),revoke:t('سحب','Revoke'),exclude:t('استثناء من القالب','Exclude from template'),restore:t('إلغاء الاستثناء','Remove exception')};
+  const sources={individual:t('إضافة خاصة للموظف','Employee-specific grant'),template:t('قالب الوظيفة','Job template'),
+   downstream:t('منح تابع','Downstream grant'),templateException:t('استثناء خاص بالموظف','Employee-specific exception')};
+  const reasons={collectorAccountInactive:t('حساب المستخدم غير نشط','User account is inactive'),
+   collectorEmployeeInactive:t('لا يوجد ملف موظف فعّال مرتبط','No active linked employee record'),
+   collectorCompanyInactive:t('الشركة غير نشطة','Company is inactive'),
+   collectorOutsideWorkScope:t('الشركة خارج نطاق عمل الموظف','Company is outside the employee’s work scope')};
+  function changeRows(entries){
+   const rows=new Map();
+   for(const entry of entries){
+    const {action,scope,userId,kind,source}=entry,key=JSON.stringify([action,scope.type,scope.id,userId]);
+    if(!rows.has(key))rows.set(key,{action,scope,userId,details:new Map()});
+    rows.get(key).details.set(kind+':'+source,kinds[kind]+' · '+sources[source]);
+   }
+   return [...rows.values()].map(row=>`<p data-permission-review-change><strong>${e(label(row.action))}</strong>
+    ${row.scope.type==='company'?'':' · '+e(({group:t('نطاق المجموعة','Group scope'),department:t('نطاق القسم','Department scope'),
+     reports:t('نطاق التابعين','Reporting scope')})[row.scope.type]||row.scope.type)+(row.scope.type==='department'?' · '+e(scopeName('department:'+row.scope.id)):'')}
+    ${row.userId===data.user.id?'':' · '+e(app.state.users.find(u=>u.id===row.userId)?.fullName||row.userId)}
+    <br>${[...row.details.values()].map(e).join(' / ')}</p>`).join('');
+  }
+  const outcome=(value)=>value?t('مسموح','Allowed'):t('غير مسموح','Not allowed');
+  const external=changes.filter(row=>row.scope.type!=='company'||!companies.some(company=>company.id===row.scope.id));
+  return `<div class="permission-selected-summary">
+   <span>${t('الموظف','Employee')} · <strong>${e(employeeName)}</strong></span>
+   <span>${t('شركة الانتساب','Employing company')} · ${employee?e(collectorCompanyName(employee.companyId)):'—'}</span>
+   <span>${t('القالب المختار','Selected template')} · ${template?e([...new Set([templates[template.id],template.jobTitle])].filter(Boolean).join(' · ')):t('بدون قالب','No template')}</span>
+  </div>
+  ${companies.length?`<h4>${t('تطبيق الصلاحيات على','Apply permissions to')}</h4>
+   <ul data-job-review class="permission-review-companies">${companies.map(company=>`<li class="record-section" data-permission-review-company="${e(company.id)}">
+    <h4>${e(collectorCompanyName(company.id))}</h4>
+    <p data-review-followup><strong>${t('متابعة التحصيل','Collection follow-up')}</strong> · ${outcome(company.followup)}</p>
+    <p data-review-receipt><strong>${t('تسجيل قبض','Record receipt')}</strong> · ${outcome(company.receipt)}</p>
+    ${company.reason?`<p role="alert">${e(reasons[company.reason]||company.reason)}</p>`:''}
+    ${changeRows(changes.filter(row=>row.scope.type==='company'&&row.scope.id===company.id))||`<p>${t('لا تغييرات','No changes')}</p>`}
+   </li>`).join('')}</ul>`:''}
+  ${external.length?`<section class="record-section"><h4>${t('تغييرات النطاقات الأخرى','Changes in other scopes')}</h4>${changeRows(external)}</section>`:''}
+  ${!companies.length&&!external.length?`<p>${t('لا تغييرات','No changes')}</p>`:''}`;
  }
  async function openJobTemplates(){
   const model=await ABCentral.api('job-permission-templates');
@@ -491,13 +522,6 @@
    <fieldset class="permission-list-panel"><legend>${t('الشركات','Companies')}</legend><div class="permission-list-scroll">${data.companies.map(c=>
    `<label class="permission-list-item"><input type="checkbox" name="collectorCompany" value="${e(c.id)}"><span>${e(collectorCompanyName(c.id))}</span></label>`).join('')}</div>
    <label class="permission-list-item"><input type="checkbox" name="collectorReceipt"><span>${t('تسجيل قبض','Record receipt')}</span></label></fieldset></details>`;
- }
- function collectorReview(result){
-  const reasons={collectorAccountInactive:t('حساب المستخدم غير نشط','User account is inactive'),collectorEmployeeInactive:t('لا يوجد ملف موظف فعّال مرتبط','No active linked employee record'),
-   collectorCompanyInactive:t('الشركة غير نشطة','Company is inactive'),collectorOutsideWorkScope:t('الشركة خارج نطاق عمل الموظف','Company is outside the employee’s work scope')};
-  return result.collector?.length?`<ul data-collector-review>${result.collector.map(row=>`<li><strong>${e(collectorCompanyName(row.companyId))}</strong>
-   <p>${e(row.reason?reasons[row.reason]:t('مؤهل للتعيين','Eligible for assignment'))}</p>
-   <p>${result.added.filter(g=>g.scope.type==='company'&&g.scope.id===row.companyId).map(g=>e(label(g.action))).join('، ')||t('لا توجد صلاحيات جديدة','No new permissions')}</p></li>`).join('')}</ul>`:'';
  }
  function details(){const d=data,role=d.roles.find(r=>r.id===d.user.roleId);return `<section class="permission-selected-summary"><strong>${e((getLocale()==='ar'?d.user.nameAr:d.user.nameEn)||d.user.username)}</strong><span>${e(getRoleName(d.user.roleId))}</span><span>${e(d.departments.filter(v=>d.user.departmentIds.includes(v.id)).map(v=>v.name).join('، ')||'—')}</span><span>${e(d.companies.filter(c=>d.user.companyIds?.includes(c.id)).map(c=>c.name).join('، ')||'—')}</span></section><div class="record-action-row">${d.canEdit?`<button type="button" class="secondary-btn" data-user-dashboard>${t('صلاحيات لوحات التحكم والمؤشرات','Dashboard and indicator rights')}</button>`:''}<button type="button" class="secondary-btn" data-permission-profile>${t('ملف الموظف','Employee profile')}</button><button type="button" class="secondary-btn" data-permission-preview ${d.user.roleId==='owner'?'disabled':''}>${t('معاينة شاشة الموظف','Preview employee screen')}</button></div>${!d.canEdit?`<p>${t('لا يسمح بتعديل صلاحيات حساب المالك أو منح الذات صلاحيات.','Owner permissions and self-escalation cannot be changed here.')}</p>`:''}<form id="permission-plan">${jobOptions()}${collectorOptions()}<div class="permission-scope-row"><label>${t('الشركة / الرخصة / القسم','Company / licence / department')}<select name="scope" class="input" ${!d.canEdit?'disabled':''}><option value="">${t('اختر نطاقاً','Choose scope')}</option>${d.companies.filter(c=>d.user.companyIds?.includes(c.id)).map(c=>`<option value="company:${e(c.id)}" ${scopeValue==='company:'+c.id?'selected':''}>${e([c.name,c.licenseNumber].filter(Boolean).join(' — '))}</option>`).join('')}${d.departments.filter(v=>d.user.departmentIds.includes(v.id)).map(v=>`<option value="department:${e(v.id)}" ${scopeValue==='department:'+v.id?'selected':''}>${e(v.name)}</option>`).join('')}<option value="group" ${scopeValue==='group'?'selected':''}>${t('المجموعة — منح واسع','Group — broad grant')}</option></select></label><p data-permission-scope-summary>${e(scopeValue?scopeName(scopeValue):'')}${scope().type==='company'?' · '+e(d.companies.find(c=>c.id===scope().id)?.licenseNumber||'—'):''}<br>${t('الرخصة الحالية تتبع نطاق شركتها. صلاحيات الدور الموروثة تبقى ظاهرة ومقفلة.','The current licence uses its company scope. Inherited role permissions stay visible and locked.')}</p></div><div class="permission-dual-list" data-permission-lists>${listBody()}</div><p role="status" data-permission-draft-status>${t('إضافات معلقة','Pending additions')}: ${draftAdds.size} · ${t('سحوبات معلقة','Pending revocations')}: ${draftRevokes.size}</p><p role="status" data-permission-result>${e(savedMessage)}</p><p role="alert" data-permission-plan-error></p><div class="record-action-row">${d.canEdit?`<button type="submit" class="primary-btn" ${busy?'disabled':''}>${t('حفظ ومراجعة التغييرات','Save and review changes')}</button><button type="button" class="secondary-btn" data-permission-discard>${t('إلغاء التغييرات','Cancel changes')}</button>`:''}</div><details class="permission-advanced"><summary>${t('إعدادات متقدمة','Advanced settings')}</summary><p>${t('المنح في نطاقات أخرى والتفويضات الإدارية تبقى محفوظة. هذه المعلومات للعرض؛ تغيير القوالب يحتاج إجراءً مصرحاً به.','Other-scope and administrative grants are retained. This information is read-only; template changes require an authorized procedure.')}</p>${CenterForms.table('permission-direct:'+selected,d.directGrants.map(g=>({permission:label(g.action),scope:scopeName(grantScope(g))})),[['permission',t('المنحة المباشرة','Direct grant')],['scope',t('النطاق','Scope')]])}<p>${t('استثناءات صلاحيات الشركات الحالية','Current company overrides')}: ${e(JSON.stringify(d.companyOverrides))}</p>${CenterForms.table('permission-bank:'+selected,d.bankAccess.map(b=>({company:b.name,rights:b.permissions.map(a=>label('bank_'+a)).join('، ')})),[['company',t('الشركة','Company')],['rights',t('الصلاحيات البنكية','Bank rights')]])}<p>${t('إدارة التفويضات وإعادة تعيين الدخول متاحة من إعدادات ملف الموظف المتقدمة وفق الصلاحيات الحالية.','Delegation and sign-in reset are available through employee profile advanced settings under existing permissions.')}</p></details></form><div id="permission-confirmation" aria-live="polite"></div>`;}
  function refreshLists(host){savedMessage='';host.querySelector('[data-permission-result]').textContent='';host.querySelector('[data-permission-lists]').innerHTML=listBody();host.querySelector('[data-permission-draft-status]').textContent=t('إضافات معلقة','Pending additions')+': '+(draftAdds.size+jobAdds.size)+' · '+t('سحوبات معلقة','Pending revocations')+': '+draftRevokes.size+' · '+t('استثناءات معلقة','Pending exceptions')+': '+jobExceptions.size;bindLists(host);}
@@ -550,8 +574,12 @@
   jobEnroll=event.target.checked;refreshLists(host);
  });
  if(!data.canEdit){form.onsubmit=ev=>ev.preventDefault();return;}
- form.onsubmit=async ev=>{ev.preventDefault();if(busy||committed)return;if(!jobCompanies.size&&(!scopeValue||!(draftAdds.size||draftRevokes.size))&&!form.querySelector('[name=collectorCompany]:checked')){host.querySelector('[data-permission-plan-error]').textContent=t('اختر نطاقاً وانقل الصلاحيات المطلوبة قبل الحفظ.','Choose a scope and move permissions before saving.');return;}busy=true;form.inert=true;error=savedMessage='';host.querySelector('[data-permission-result]').textContent='';host.querySelector('[data-permission-plan-error]').textContent='';try{draft=capture(form);planResult=await ABCentral.api('users/'+selected+'/permission-plan','POST',draft,crypto.randomUUID());saveKey=crypto.randomUUID();const node=host.querySelector('#permission-confirmation');node.innerHTML=`<section class="record-section"><h3 tabindex="-1">${t('ملخص التغييرات — تأكيد المالك','Change summary — owner confirmation')}</h3><p>${e((getLocale()==='ar'?data.user.nameAr:data.user.nameEn)||data.user.username)}${draft.collector||draft.jobScope?'':' · '+e(scopeName(scopeValue))}</p>${collectorReview(planResult)}${jobSummary(planResult)}<p>${t('إضافات','Additions')}: ${planResult.added.map(v=>e(label(v.action))).join('، ')||'0'}</p><p>${t('منح ستُسحب، بما فيها المنح التابعة','Revocations including downstream grants')}: ${planResult.revoked.map(v=>e(label(v.action))).join('، ')||'0'}</p><div class="record-action-row"><button type="button" class="primary-btn" data-permission-confirm ${planResult.collector?.some(c=>c.reason)?'disabled':''}>${t('تأكيد وحفظ الصلاحيات','Confirm and save permissions')}</button><button type="button" class="secondary-btn" data-permission-cancel>${t('إلغاء','Cancel')}</button></div><p role="alert" data-permission-error></p></section>`;
- form.hidden=true;node.querySelector('h3').focus();
+ form.onsubmit=async ev=>{ev.preventDefault();if(busy||committed)return;if(!jobCompanies.size&&(!scopeValue||!(draftAdds.size||draftRevokes.size))&&!form.querySelector('[name=collectorCompany]:checked')){host.querySelector('[data-permission-plan-error]').textContent=t('اختر نطاقاً وانقل الصلاحيات المطلوبة قبل الحفظ.','Choose a scope and move permissions before saving.');return;}busy=true;form.inert=true;error=savedMessage='';host.querySelector('[data-permission-result]').textContent='';host.querySelector('[data-permission-plan-error]').textContent='';try{draft=capture(form);planResult=await ABCentral.api('users/'+selected+'/permission-plan','POST',draft,crypto.randomUUID());saveKey=crypto.randomUUID();const node=host.querySelector('#permission-confirmation');node.innerHTML=`<section class="record-section"><h3 tabindex="-1">${t('ملخص مراجعة الصلاحيات','Permission review summary')}</h3>
+  ${permissionReview(planResult)}
+  <p role="alert" data-permission-error></p>
+  <div class="record-action-row"><button type="button" class="secondary-btn" data-permission-cancel>${t('رجوع للتعديل','Back to editing')}</button>
+   <button type="button" class="primary-btn" data-permission-confirm ${planResult.review.companies.some(c=>c.reason)?'disabled':''}>${t('تأكيد وحفظ الصلاحيات','Confirm and save permissions')}</button></div></section>`;
+ form.hidden=true;const heading=node.querySelector('h3');heading.focus({preventScroll:true});heading.scrollIntoView({block:'start'});
  node.querySelector('[data-permission-cancel]').onclick=()=>{if(busy||committed)return;node.replaceChildren();planResult=null;form.hidden=false;form.querySelector('[type=submit]').focus();};
  node.querySelector('[data-permission-confirm]').onclick=async event=>{if(busy)return;busy=true;form.inert=true;event.target.disabled=true;try{if(!committed){await ABCentral.api('users/'+selected+'/permission-apply','POST',{...draft,confirm:true,planHash:planResult.planHash},saveKey);committed=true;}const updated=await ABCentral.api('users/'+selected+'/permission-summary');await ABCentral.reload();data=updated;clearDraft();savedMessage=t('تم حفظ تغييرات الصلاحيات.','Permission changes saved.');error='';committed=false;busy=false;render();}catch(err){node.querySelector('[data-permission-error]').textContent=(committed?t('تم الحفظ؛ تعذر التحقق. أعد المحاولة دون تكرار التغيير. ','Saved; readback failed. Retry without repeating changes. '):t('تعذر الحفظ: ','Save failed: '))+saveError(err);event.target.disabled=false;}finally{busy=false;form.inert=false;}};
  }catch(err){host.querySelector('[data-permission-plan-error]').textContent=saveError(err);}finally{busy=false;form.inert=false;}};

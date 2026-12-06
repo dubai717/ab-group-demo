@@ -1,5 +1,7 @@
+import {financeRight} from './finance.js';
+import {canTrackCollections} from './collection-accounts.js';
 import {companyJobScope,employeeJob,employeeJobPlan,enrollmentSummary,jobPermissionStore,registerJobPermissions,saveEmployeeJobPlan} from './job-permissions.js';
-import {assignedFollowup,collectorEligibility,receiptPermission} from './collector-access.js';
+import {assignedCollectorCompanies,assignedFollowup,collectorEligibility,receiptPermission} from './collector-access.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
@@ -32,7 +34,39 @@ export function registerPermissionAdmin(app:any,call:any,cipher:any){
  if(workCompanies)requireOk(adds.every(g=>g.scope.type==='company'&&workCompanies.includes(g.scope.id))&&d.revokeIds.every((id:string)=>direct.some((g:any)=>g.id===id&&g.scope.type==='company'&&workCompanies.includes(g.scope.id))),422,'invalidCompany');
  for(const id of d.revokeIds){requireOk(direct.some((g:any)=>g.id===id),403,'invalidGrant');m.policy.revoke(s.user_id,u.id,id);}for(const g of adds){const current=m.policy.grants(s.user_id,u.id);if(!current.some((v:any)=>v.action===g.action&&v.scope.type===g.scope.type&&v.scope.id===g.scope.id))m.policy.grant(s.user_id,u.id,g);}const next=m.getNextGrants()||m.initialGrants;const retained=new Set(next.map((v:any)=>v.entry.id)),revoked=m.grants.filter((v:any)=>!retained.has(v.id)),added=next.filter((v:any)=>!z.uuid().safeParse(v.entry.id).success);const job=d.jobScope?await employeeJobPlan(c,m,u.id,store,d.jobScope,revoked,added):null;
  return {next,revoked,added,companies,job,store,hash:cipher.digest(JSON.stringify({user:u.id,request:d,companies,job,revoked:revoked.map((v:any)=>v.id).sort(),added:added.map((v:any)=>({user:v.userId,action:v.entry.action,scope:v.entry.scope}))}))};};
- app.post('/api/users/:id/permission-plan',call(async(c:any,m:any,s:any,r:any)=>{const u=target(m,s,r.params.id,true),d=changes.parse(r.body),p=await plan(c,m,s,u,d);return {planHash:p.hash,collector:p.companies,job:p.job?{companyIds:p.job.companies,exceptions:d.jobScope?.exceptions||[],added:p.job.delta.add,revoked:p.job.delta.revoke}:null,added:p.added.map((v:any)=>({action:v.entry.action,scope:v.entry.scope})),revoked:p.revoked.map((v:any)=>({id:v.id,userId:v.user_id,action:v.permission_id,companyId:v.company_id})),saved:false};}));
+ async function review(c:any,m:any,u:any,d:z.infer<typeof changes>,p:Awaited<ReturnType<typeof plan>>){
+  const employee=p.job?.job||await employeeJob(c,u.id);
+  const enrollment=p.job?.entry||p.store.employees[u.id];
+  const template=p.store.templates.find(row=>row.id===enrollment?.templateId)||null;
+  const removed=new Set(p.job?.delta.revoke.map(row=>row.grantId)||[]);
+  const grants=p.next.filter((row:any)=>row.userId===u.id&&!removed.has(row.entry.id)).map((row:any)=>({
+   user_id:u.id,permission_id:row.entry.action,scope_type:row.entry.scope.type,company_id:row.entry.scope.id
+  }));
+  for(const row of p.job?.delta.add||[])grants.push({user_id:u.id,permission_id:row.action,scope_type:'company',company_id:row.companyId});
+  const projected={...m,actor:u,grants};
+  const companyIds=[...new Set<string>([
+   ...(p.job?.companies||[]),...p.companies.map(row=>row.companyId),
+   ...d.adds.filter(row=>row.scope.type==='company').map(row=>row.scope.id),
+   ...p.revoked.filter((row:any)=>row.user_id===u.id&&row.scope_type==='company').map((row:any)=>row.company_id)
+  ])];
+  const assigned=await assignedCollectorCompanies(c,projected,companyIds,enrollment?.companyIds||[]);
+  const changes=[
+   ...p.added.map((row:any)=>({action:row.entry.action,scope:row.entry.scope,kind:'add',source:'individual',userId:row.userId})),
+   ...p.revoked.map((row:any)=>({action:row.permission_id,scope:{type:row.scope_type,id:row.company_id||row.department_id||row.manager_id||''},
+     kind:'revoke',source:d.revokeIds.includes(row.id)?'individual':'downstream',userId:row.user_id})),
+   ...['add','revoke'].flatMap(kind=>(p.job?.delta[kind as 'add'|'revoke']||[]).map(row=>({
+     action:row.action,scope:{type:'company',id:row.companyId},kind,source:'template',userId:row.userId}))),
+   ...(d.jobScope?.exceptions||[]).filter(row=>Boolean(p.store.employees[u.id]?.exceptions[row.companyId]?.includes(row.action))!==row.excluded)
+    .map(row=>({action:row.action,scope:{type:'company',id:row.companyId},kind:row.excluded?'exclude':'restore',source:'templateException',userId:u.id}))
+  ];
+  const unique=new Map(changes.map(row=>[JSON.stringify(row),row]));
+  return {employee,template,companies:companyIds.map(id=>({
+    id,reason:p.companies.find(row=>row.companyId===id)?.reason||null,
+    followup:assigned.includes(id)||canTrackCollections(projected,id),
+    receipt:financeRight(projected,receiptPermission,id)&&m.state.companies.some((row:any)=>row.id===id&&row.status==='Active')
+   })),changes:[...unique.values()]};
+ }
+ app.post('/api/users/:id/permission-plan',call(async(c:any,m:any,s:any,r:any)=>{const u=target(m,s,r.params.id,true),d=changes.parse(r.body),p=await plan(c,m,s,u,d);return {planHash:p.hash,review:await review(c,m,u,d,p),collector:p.companies,job:p.job?{companyIds:p.job.companies,exceptions:d.jobScope?.exceptions||[],added:p.job.delta.add,revoked:p.job.delta.revoke}:null,added:p.added.map((v:any)=>({action:v.entry.action,scope:v.entry.scope})),revoked:p.revoked.map((v:any)=>({id:v.id,userId:v.user_id,action:v.permission_id,companyId:v.company_id})),saved:false};}));
  app.post('/api/users/:id/permission-apply',call(async(c:any,m:any,s:any,r:any)=>{const parsed=changes.extend({confirm:z.literal(true),planHash:z.string().length(64)}).strict().parse(r.body),{confirm,planHash,...d}=parsed;const u=target(m,s,r.params.id,true),p=await plan(c,m,s,u,d);requireOk(p.hash===planHash,409,'permissionsChanged');requireOk(!p.companies.some(row=>row.reason),422,'collectorNotEligible');
   for(const row of p.revoked){await c.query('update ab.permission_grants set revoked_at=now() where id=$1 and revoked_at is null',[row.id]);await audit(c,s.tenant_id,s.user_id,'revoked','user',row.user_id,[row.permission_id,'grant:'+row.id]);}
   for(const row of p.added){const g=row.entry,id=randomUUID();await c.query('insert into ab.permission_grants(id,tenant_id,user_id,issuer_id,permission_id,scope_type,company_id,department_id,manager_id,delegable)values($1,$2,$3,$4,$5,$6,$7,$8,$9,false)',[id,s.tenant_id,row.userId,s.user_id,g.action,g.scope.type,g.scope.type==='company'?g.scope.id:null,g.scope.type==='department'?g.scope.id:null,g.scope.type==='reports'?g.scope.id:null]);await audit(c,s.tenant_id,s.user_id,'granted','user',row.userId,[g.action,g.scope.type,g.scope.id]);}
