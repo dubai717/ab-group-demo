@@ -1,3 +1,4 @@
+import {assignedCollectorCompanies} from './collector-access.js';
 import {accountTasks,canAssignCollections,canTrackCollections,collectionAccountsReady,dueCollectionAccounts} from './collection-accounts.js';
 import {requestDraftRows}from'./request-drafts.js';
 import {vehicleWorkMetadata}from'./vehicle-work-metadata.js';
@@ -38,15 +39,22 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
  const groupedCollectionsReady=ready&&await collectionAccountsReady(c);
  if(groupedCollectionsReady&&(!q.type||['collection_account','collection_invoice'].includes(q.type))){
   const companies=m.state.companies.filter((co:any)=>canTrackCollections(m,co.id)&&(!q.companyId||q.companyId===co.id)).map((co:any)=>co.id);
-  const accounts=await dueCollectionAccounts(c,m,cipher,companies,date);
-  const tasks=await accountTasks(c,cipher,companies);
+  const scopedCompanies=await assignedCollectorCompanies(c,m,m.state.companies
+   .map((co:any)=>co.id).filter((id:string)=>!q.companyId||q.companyId===id));
+  const tasks=await accountTasks(c,cipher,[...new Set([...companies,...scopedCompanies])]);
+  const assignedAccounts=tasks.filter((task:any)=>scopedCompanies.includes(task.company_id)&&task.user_id===m.actor.id&&
+   !['Completed','Closed'].includes(task.state)).map((task:any)=>({companyId:task.company_id,customerId:task.source_id,currency:task.details.currency}));
+  const accounts=new Map((await dueCollectionAccounts(c,m,cipher,companies,date)).map(account=>[account.key,account]));
+  for(const account of assignedAccounts.length?await dueCollectionAccounts(c,m,cipher,scopedCompanies,date,undefined,assignedAccounts):[]){
+   if(assignedAccounts.some((row:any)=>row.companyId===account.companyId&&row.customerId===account.customerId&&row.currency===account.currency))accounts.set(account.key,account);
+  }
   const active=new Map<string,any>();
   for(const task of tasks){
    if(!active.has(task.details.accountKey)&&!['Completed','Closed'].includes(task.state)&&task.employee_state!=='Inactive'&&
       task.employee_state!=='Ended'&&task.user_status==='Active')active.set(task.details.accountKey,task);
   }
   const related=new Set<string>();
-  for(const account of accounts){
+  for(const account of accounts.values()){
    const task=active.get(account.key),manager=canAssignCollections(m,account.companyId),owned=task?.user_id===m.actor.id;
    if(!owned&&(!manager||task&&q.view==='own')||q.view==='others'&&owned||
       q.employeeId&&q.employeeId!==task?.employee_id||q.departmentId&&employees.find((e:any)=>e.id===task?.employee_id)?.department_id!==q.departmentId)continue;

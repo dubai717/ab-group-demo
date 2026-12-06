@@ -34,6 +34,16 @@ export function collectionAccountFollowupsMigration(root='.'){
  need(envelope,'COLLECTION_ACCOUNT_FOLLOWUPS_TRANSACTION_ENVELOPE');
  return {name:followupsName,path:followupsPath,sha256,tables:[],sql:envelope[1]};
 }
+const collectorPermissionPath='supabase/proposed/033_assigned_collection_followup_permission.sql';
+const collectorPermissionName=collectorPermissionPath.split('/').at(-1);
+export function assignedCollectorPermissionMigration(root='.'){
+ const sha256='13597e5c00c1068eae251f3739584f4729d7d1447fb5b37547d012c0d3c77e6e';
+ const body=readFileSync(root+'/'+collectorPermissionPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'ASSIGNED_COLLECTOR_PERMISSION_SQL_HASH');
+ const envelope=/^-- [^\n]+\nBEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'ASSIGNED_COLLECTOR_PERMISSION_TRANSACTION_ENVELOPE');
+ return {name:collectorPermissionName,path:collectorPermissionPath,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');

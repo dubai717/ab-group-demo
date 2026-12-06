@@ -1,4 +1,5 @@
-import {canAssignCollections,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
+import {collectionTaskGrant} from './collector-access.js';
+import {canAssignCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -30,10 +31,10 @@ async function configuration(c: any, company: string) {
 function allowed(m: any, company: string) {
     requireOk(customerCan(m, 'followup', company) && financeRight(m, 'ledger_view', company), 403, 'denied');
 }
-async function bill(c: any, m: any, id: string) {
+async function bill(c: any, m: any, id: string, assignedCompany?:string) {
     const r = (await c.query('select * from ab.vehicle_invoices where id=$1', [id])).rows[0];
-    requireOk(r, 404, 'notFound'); allowed(m, r.company_id);
-    const result = r.vehicle_id ? (await vehicleInvoices(c, r.vehicle_id)).find((i: any) => i.id === r.id) : (await invoices(c, {companyId:r.company_id})).find((i:any)=>i.id===r.id);
+    requireOk(r, 404, 'notFound'); if(assignedCompany)requireOk(assignedCompany===r.company_id);else allowed(m,r.company_id);
+    const result = r.vehicle_id ? (await vehicleInvoices(c, r.vehicle_id)).find((i: any) => i.id === r.id) : (await invoices(c, {companyId:r.company_id,invoiceIds:[r.id]})).find((i:any)=>i.id===r.id);
     requireOk(result,404,'notFound'); return {...result,legalOutstanding:result.legalOutstanding ?? V.money(V.units(result.amount)-V.units(result.paid)-V.units(result.credited || '0')),invoiceNumber:result.invoiceNumber || String(result.invoice_number),dueOn:result.dueOn || result.due_on.toISOString().slice(0,10)};
 }
 export function registerCollectionFollowup(app: any, call: any, cipher: any) {
@@ -71,8 +72,7 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         const employees=[];
         for(const row of staff){
             const actor=m.state.users.find((u:any)=>u.id===row.user_id);
-            if(actor?.status==='Active'&&customerCan({...m,actor},'followup',q.companyId)&&financeRight({...m,actor},'ledger_view',q.companyId)&&
-                customerCan({...m,actor},'view',customerCompany)&&(await scope(c,row)).includes(q.companyId)){
+            if(await eligibleCollector(c,m,actor,q.companyId,customerCompany)&&(await scope(c,row)).includes(q.companyId)){
                 const names=cipher.open(row.payload_cipher);
                 employees.push({id:row.id,nameAr:names.nameAr,nameEn:names.nameEn});
             }
@@ -90,10 +90,10 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         await syncCollectionAccounts(c,m,s,cipher,companyId);
         return {saved:true};
     }));
-    async function groupedAccount(c:any,m:any,t:any){
+    async function groupedAccount(c:any,m:any,t:any,assigned:boolean){
         const detail=cipher.open(t.payload_cipher);
-        allowed(m,t.company_id);
-        return (await dueCollectionAccounts(c,m,cipher,[t.company_id],today(),t.source_id))
+        if(!assigned)allowed(m,t.company_id);
+        return (await dueCollectionAccounts(c,m,cipher,[t.company_id],today(),t.source_id,assigned?[{companyId:t.company_id,customerId:t.source_id,currency:detail.currency}]:[]))
             .find(row=>row.key===collectionKey(t.company_id,t.source_id,detail.currency));
     }
     app.post('/api/collections/tasks', route(async (c: any, m: any, s: any, req: any) => {
@@ -105,14 +105,17 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
     }));
     app.get('/api/collections/tasks/:id', route(async (c: any, m: any, _s: any, req: any) => {
-        const t = await task(c, m, uuid.parse(req.params.id));
+        const {task:t,assigned}=await collectionTaskGrant(c,m,uuid.parse(req.params.id));
         if(t.source_type==='collection_account'){
-            const account=await groupedAccount(c,m,t),detail=cipher.open(t.payload_cipher);
+            const account=await groupedAccount(c,m,t,assigned),detail=cipher.open(t.payload_cipher);
             const customer=(await c.query('select id,company_id,file_number,payload_cipher from ab.customers where id=$1',[t.source_id])).rows[0];
-            requireOk(customer&&customerCan(m,'view',customer.company_id));
+            requireOk(customer&&(assigned||customerCan(m,'view',customer.company_id)));
             const p=cipher.open(customer.payload_cipher),outstanding=account?.outstanding||'0.000';
             const attempts=(await c.query('select * from ab.collection_attempts where task_id=$1 order by created_at,id',[t.id])).rows;
-            return {account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
+            return {canOpenCustomer:customerCan(m,'view',customer.company_id),
+                canRecordReceipt:assigned&&financeRight(m,'ledger_collect',t.company_id)&&!!account&&!['Closed','Completed'].includes(t.state),
+                receiptInvoices:assigned&&financeRight(m,'ledger_collect',t.company_id)?account?.invoices.map((row:{id:string;invoiceNumber:string;outstanding:string})=>({id:row.id,number:row.invoiceNumber,outstanding:row.outstanding})):[],
+                companyId:t.company_id,account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
                 customer:{id:customer.id,number:String(customer.file_number),name:p.fullName,
                     phones:(p.phones||[]).filter((x:any)=>x.status==='valid').map((x:any)=>({id:x.id,number:x.number}))},
                 task:{...detail,id:t.id,number:String(t.task_number),state:account?t.state:'Closed'},
@@ -121,17 +124,17 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
                 attempts:attempts.map((x:any)=>({...cipher.open(x.payload_cipher),id:x.id,outcome:x.outcome,taskNumber:String(t.task_number),createdAt:x.created_at,createdBy:x.created_by,nextAt:x.next_at}))};
         }
         requireOk(t.source_type === 'collection_invoice', 422, 'invalidTask');
-        const i = await bill(c, m, t.source_id);
-        const attempts = (await c.query('select a.*,t.task_number from ab.collection_attempts a join ab.tasks t on t.id=a.task_id where a.invoice_id=$1 order by a.created_at,a.id', [i.id])).rows;
+        const i = await bill(c,m,t.source_id,assigned?t.company_id:undefined);
+        const attempts = (await c.query('select a.*,t.task_number from ab.collection_attempts a join ab.tasks t on t.id=a.task_id where a.invoice_id=$1 and ($2::uuid is null or a.created_by=$2 or a.task_id=$3) order by a.created_at,a.id', [i.id,assigned?m.actor.id:null,t.id])).rows;
         const customer=(await c.query('select payload_cipher from ab.customers where id=$1',[i.customer_id])).rows[0],contact=cipher.open(customer.payload_cipher);
-        const taskNumbers=new Map((await c.query('select id,task_number from ab.tasks where source_id=$1',[i.id])).rows.map((r:any)=>[r.id,String(r.task_number)]));return { customer:{id:i.customer_id,number:String((await c.query('select file_number from ab.customers where id=$1',[i.customer_id])).rows[0].file_number),name:contact.fullName,phones:(contact.phones||[]).filter((p:any)=>p.status==='valid').map((p:any)=>({id:p.id,number:p.number}))},task: { ...cipher.open(t.payload_cipher),number:String(t.task_number),id: t.id, state: t.state, revision: t.revision, employeeId: t.employee_id }, invoice: { id: i.id, number: i.invoiceNumber, customerId: i.customer_id, vehicleId: i.vehicle_id, dueOn: i.dueOn, outstanding: i.legalOutstanding, currency: i.currency }, receipts:(await c.query("select distinct r.id,r.receipt_number,r.amount::text from ab.finance_receipts r join ab.vehicle_allocations a on a.receipt_id=r.id where a.invoice_id=$1 and r.company_id=$2 and r.payment_state='Cleared' and not exists(select 1 from ab.finance_allocation_reversals x where x.allocation_id=a.id)",[i.id,t.company_id])).rows,configuration: {...await configuration(c, t.company_id),chainOutcomes:contactResults}, attempts: attempts.map((r: any) => ({ id: r.id, outcome: r.outcome, nextAt: r.next_at, createdAt: r.created_at, createdBy: r.created_by,taskId:r.task_id,taskNumber:String(r.task_number),...cipher.open(r.payload_cipher),nextTaskNumber:taskNumbers.get(cipher.open(r.payload_cipher).nextTaskId)||null })) };
+        const taskNumbers=new Map((await c.query('select id,task_number from ab.tasks where source_id=$1',[i.id])).rows.map((r:any)=>[r.id,String(r.task_number)]));return { canOpenCustomer:!assigned||customerCan(m,'view',i.company_id),customer:{id:i.customer_id,number:String((await c.query('select file_number from ab.customers where id=$1',[i.customer_id])).rows[0].file_number),name:contact.fullName,phones:(contact.phones||[]).filter((p:any)=>p.status==='valid').map((p:any)=>({id:p.id,number:p.number}))},task: { ...cipher.open(t.payload_cipher),number:String(t.task_number),id: t.id, state: t.state, revision: t.revision, employeeId: t.employee_id }, invoice: { id: i.id, number: i.invoiceNumber, customerId: i.customer_id, vehicleId: i.vehicle_id, dueOn: i.dueOn, outstanding: i.legalOutstanding, currency: i.currency }, receipts:assigned&&!financeRight(m,'ledger_collect',t.company_id)?[]:(await c.query("select distinct r.id,r.receipt_number,r.amount::text from ab.finance_receipts r join ab.vehicle_allocations a on a.receipt_id=r.id where a.invoice_id=$1 and r.company_id=$2 and r.payment_state='Cleared' and not exists(select 1 from ab.finance_allocation_reversals x where x.allocation_id=a.id)",[i.id,t.company_id])).rows,configuration: {...await configuration(c, t.company_id),chainOutcomes:contactResults}, attempts: attempts.map((r: any) => ({ id: r.id, outcome: r.outcome, nextAt: r.next_at, createdAt: r.created_at, createdBy: r.created_by,taskId:r.task_id,taskNumber:String(r.task_number),...cipher.open(r.payload_cipher),nextTaskNumber:taskNumbers.get(cipher.open(r.payload_cipher).nextTaskId)||null })) };
     }));
     app.post('/api/collections/tasks/:id/attempts', route(async (c: any, m: any, s: any, req: any) => {
         await c.query('select id from ab.tasks where id=$1 for update',[uuid.parse(req.params.id)]);
-        const t = await task(c, m, uuid.parse(req.params.id));
+        const {task:t,assigned}=await collectionTaskGrant(c,m,uuid.parse(req.params.id));
         if(t.source_type==='collection_account'){
             requireOk(!['Completed','Closed'].includes(t.state),409,'taskTerminal');
-            const account=await groupedAccount(c,m,t);
+            const account=await groupedAccount(c,m,t,assigned);
             requireOk(account,409,'invoiceSettled');
             const d=z.object({chainVersion:z.literal(2),appointmentMissed:z.literal(false).optional(),phoneId:z.string().max(80),
                 outcome:z.string().max(50),note:z.string().trim().max(2000).default(''),nextAt:z.iso.datetime({offset:true}).optional(),
@@ -142,10 +145,10 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
                 legalOutstanding:account.outstanding},d);
         }
         requireOk(t.source_type === 'collection_invoice' && !['Completed','Closed'].includes(t.state), 409, 'taskTerminal');
-        const i = await bill(c, m, t.source_id), d = z.object({ chainVersion:z.literal(2).optional(),followupType:z.enum(['payment','call','visit']).optional(),receiptId:uuid.optional(),appointmentMissed:z.boolean().optional(),outcome: z.string().max(50), phoneId: z.string().max(80), note: z.string().trim().max(2000).default(''), nextAt: z.iso.datetime({offset:true}).optional() }).strict().parse(req.body);
+        const i = await bill(c,m,t.source_id,assigned?t.company_id:undefined), d = z.object({ chainVersion:z.literal(2).optional(),followupType:z.enum(['payment','call','visit']).optional(),receiptId:uuid.optional(),appointmentMissed:z.boolean().optional(),outcome: z.string().max(50), phoneId: z.string().max(80), note: z.string().trim().max(2000).default(''), nextAt: z.iso.datetime({offset:true}).optional() }).strict().parse(req.body);
         const customer = (await c.query('select payload_cipher from ab.customers where id=$1', [i.customer_id])).rows[0];
         requireOk(cipher.open(customer.payload_cipher).phones?.some((p: any) => p.id === d.phoneId && p.status === 'valid'), 422, 'invalidPhone');
-        if(d.chainVersion===2){if(d.receiptId)requireOk((await c.query("select 1 from ab.finance_receipts r join ab.vehicle_allocations a on a.receipt_id=r.id where r.id=$1 and a.invoice_id=$2 and r.company_id=$3 and r.customer_id=$4 and r.payment_state='Cleared' and not exists(select 1 from ab.finance_allocation_reversals x where x.allocation_id=a.id) and (exists(select 1 from ab.finance_journals j where j.source_key='receipt:'||r.id::text and j.status='Posted')or exists(select 1 from ab.finance_operations o where o.id=r.deposit_operation_id and o.status='Approved'))",[d.receiptId,i.id,t.company_id,i.customer_id])).rowCount,422,'approvedReceiptRequired');requireOk(V.units(i.legalOutstanding)>0n||d.receiptId,409,'invoiceSettled');return recordChain(c,m,s,cipher,t,i,d);}requireOk(d.note.trim(),422,'callNoteRequired');const cfg = await configuration(c, t.company_id), outcome = cfg.outcomes.find((o: any) => o.id === d.outcome);
+        if(d.chainVersion===2){if(d.receiptId&&assigned)requireOk(financeRight(m,'ledger_collect',t.company_id));if(d.receiptId)requireOk((await c.query("select 1 from ab.finance_receipts r join ab.vehicle_allocations a on a.receipt_id=r.id where r.id=$1 and a.invoice_id=$2 and r.company_id=$3 and r.customer_id=$4 and r.payment_state='Cleared' and not exists(select 1 from ab.finance_allocation_reversals x where x.allocation_id=a.id) and (exists(select 1 from ab.finance_journals j where j.source_key='receipt:'||r.id::text and j.status='Posted')or exists(select 1 from ab.finance_operations o where o.id=r.deposit_operation_id and o.status='Approved'))",[d.receiptId,i.id,t.company_id,i.customer_id])).rowCount,422,'approvedReceiptRequired');requireOk(V.units(i.legalOutstanding)>0n||d.receiptId,409,'invoiceSettled');return recordChain(c,m,s,cipher,t,i,d);}requireOk(d.note.trim(),422,'callNoteRequired');const cfg = await configuration(c, t.company_id), outcome = cfg.outcomes.find((o: any) => o.id === d.outcome);
         requireOk(outcome, 422, 'invalidOutcome');
         const due = d.nextAt ? new Date(d.nextAt) : outcome.minutes ? new Date(Date.now() + outcome.minutes * 60000) : null;
         requireOk(!['promise','extension'].includes(d.outcome) || due, 422, 'followupRequired');
