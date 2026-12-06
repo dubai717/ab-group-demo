@@ -502,16 +502,16 @@
  }
  async function openJobTemplates(){
   const model=await ABCentral.api('job-permission-templates');
-  const node=document.createElement('dialog');node.className='record-form-dialog';node.dataset.centerOwned='1';
+  const node=document.createElement('dialog');node.className='record-form-dialog job-template-window';node.dataset.centerOwned='1';
   node.innerHTML=`<h2>${t('قوالب الوظائف','Job templates')}</h2><button type="button" data-job-close>${t('إغلاق','Close')}</button>
-   <form data-job-template-form><label>${t('القالب','Template')}<select name="template">${model.templates.map(template=>`<option value="${e(template.id)}">${e(({collector:t('محصّل','Collector'),representative:t('مندوب','Representative'),marketing:t('تسويق','Marketing')})[template.id])}</option>`).join('')}</select></label>
+   <form data-job-template-form><div class="job-template-editor"><label>${t('القالب','Template')}<select name="template">${model.templates.map(template=>`<option value="${e(template.id)}">${e(({collector:t('محصّل','Collector'),representative:t('مندوب','Representative'),marketing:t('تسويق','Marketing')})[template.id])}</option>`).join('')}</select></label>
    <label>${t('الوظيفة كما تظهر في ملف الموظف','Job title as recorded in the employee profile')}<input class="input" name="jobTitle" required maxlength="160"></label>
    <fieldset><legend>${t('الصلاحيات الأساسية','Base permissions')}</legend>
     <label>${t('بحث داخل الصلاحيات','Search permissions')}<input class="input" type="search" data-job-permission-search></label>
-    <div class="permission-list-scroll" data-job-actions></div></fieldset>
-   <button type="submit" class="primary-btn">${t('مراجعة أثر التغييرات','Review impact')}</button></form>
-   <section data-job-template-review></section><p role="alert"></p>`;
-  document.body.append(node);FloatingRecords.open(node);
+    <div class="permission-list-scroll" data-job-actions tabindex="0"></div></fieldset></div>
+   <div class="job-template-footer"><button type="submit" class="primary-btn">${t('مراجعة أثر التغييرات','Review impact')}</button></div></form>
+   <section data-job-template-review hidden></section><p role="alert"></p>`;
+  document.body.append(node);FloatingRecords.open(node,{preferredWidth:600,close:()=>node.close()});
   node.addEventListener('close',()=>node.remove(),{once:true});
   node.querySelector('[data-job-close]').onclick=()=>node.close();
   const form=node.querySelector('form'),review=node.querySelector('[data-job-template-review]'),message=node.querySelector('[role=alert]');
@@ -523,23 +523,40 @@
   function displayActions(focusAction){
    const collector=form.elements.template.value==='collector',selected=currentDraft().actions,query=search.value.trim();
    const chosen=t('الصلاحيات المختارة','Selected permissions'),collections=t('صلاحيات التحصيل','Collection permissions');
-   const groups=new Map();
-   const matches=action=>RegisterTools.search([label(action),action.replaceAll('_',' '),group(action),
-    collectionRight(action)?collections:'',selected.has(action)?chosen:''],query);
-   const visible=model.actions.filter(matches);
-   for(const action of visible){
-    if(selected.has(action)||collector&&collectionRight(action))continue;
-    const name=group(action);
-    if(!groups.has(name))groups.set(name,[]);
-    groups.get(name).push(action);
-   }
-   const items=actions=>actions.map(action=>`<label class="permission-list-item"><input type="checkbox" name="action" value="${e(action)}" ${selected.has(action)?'checked':''}><span>${e(label(action))}</span></label>`).join('');
-   actionList.innerHTML=`<section><h4>${chosen} (${selected.size})</h4>
-    ${items(visible.filter(action=>selected.has(action)))||`<p>${query?t('لا توجد صلاحيات مختارة مطابقة','No matching selected permissions'):t('لا توجد صلاحيات مختارة','No selected permissions')}</p>`}</section>
-    ${collector?`<section><h4>${collections}</h4>${items(visible.filter(action=>!selected.has(action)&&collectionRight(action)))||
-     `<p>${t('لا توجد صلاحيات تحصيل إضافية مطابقة','No matching additional collection permissions')}</p>`}</section>`:''}
-    ${[...groups].map(([name,actions])=>`<details data-job-action-group="${e(name)}" ${query||expanded.has(name)?'open':''}><summary>${e(name)}</summary>${items(actions)}</details>`).join('')}
-    ${query&&!visible.length?`<p role="status">${t('لا توجد نتائج','No results')}</p>`:''}`;
+   const terms=query.split(/\s+/).filter(Boolean);
+   const visible=model.actions.filter(action=>{
+    const fields=[label(action),action.replaceAll('_',' '),group(action),
+     collectionRight(action)?collections:'',selected.has(action)?chosen:''];
+    return terms.every(term=>RegisterTools.search(fields,term));
+   });
+   const grouped=actions=>{
+    const groups=new Map();
+    for(const action of actions){
+     const name=group(action);
+     if(!groups.has(name))groups.set(name,[]);
+     groups.get(name).push(action);
+    }
+    return groups;
+   };
+   const items=(actions,name)=>actions.map(action=>{
+    const full=label(action);
+    const categoryPrefix=action.startsWith('ledger_')?t('الخزينة والمحاسبة','Treasury and ledger'):name;
+    const prefix=categoryPrefix+':';
+    const title=full.startsWith(prefix)?full.slice(prefix.length).trim():full;
+    return `<label class="permission-list-item"><input type="checkbox" name="action" value="${e(action)}" ${selected.has(action)?'checked':''}><span>${e(title)}</span></label>`;
+   }).join('');
+   const sections=actions=>[...grouped(actions)].map(([name,rows])=>
+    `<section><h5><b>${e(name)}</b></h5>${items(rows,name)}</section>`).join('');
+   const selectedRows=visible.filter(action=>selected.has(action));
+   const unselected=visible.filter(action=>!selected.has(action));
+   actionList.innerHTML=query
+    ?sections(visible)||`<p role="status">${t('لا توجد نتائج','No results')}</p>`
+    :`<section><h4>${chosen} (${selected.size})</h4>
+    ${sections(selectedRows)||`<p>${t('لا توجد صلاحيات مختارة','No selected permissions')}</p>`}</section>
+    ${collector?`<section><h4>${collections}</h4>${sections(unselected.filter(collectionRight))||
+     `<p>${t('لا توجد صلاحيات تحصيل إضافية','No additional collection permissions')}</p>`}</section>`:''}
+    ${[...grouped(unselected.filter(action=>!collector||!collectionRight(action)))].map(([name,actions])=>
+     `<details data-job-action-group="${e(name)}" ${expanded.has(name)?'open':''}><summary><b>${e(name)}</b></summary>${items(actions,name)}</details>`).join('')}`;
    if(focusAction)[...actionList.querySelectorAll('[name=action]')].find(input=>input.value===focusAction)?.focus();
   }
   function display(){
@@ -568,19 +585,30 @@
    const submit=form.querySelector('[type=submit]');submit.disabled=true;
    try{
     const result=await ABCentral.api('job-permission-templates/plan','POST',request,crypto.randomUUID());
-    form.hidden=true;
-    review.innerHTML=`<h3>${t('أثر التعديل قبل الحفظ','Impact before saving')}</h3>
+    const original=model.templates.find(template=>template.id===request.id).actions;
+    const added=request.actions.filter(action=>!original.includes(action));
+    const removed=original.filter(action=>!request.actions.includes(action));
+    const permissionList=actions=>actions.length?`<ul>${actions.map(action=>`<li>${e(label(action))}</li>`).join('')}</ul>`:'<p>—</p>';
+    form.hidden=true;review.hidden=false;
+    review.innerHTML=`<div class="job-template-impact" tabindex="0"><h3 tabindex="-1">${t('أثر التعديل قبل الحفظ','Impact before saving')}</h3>
      <p>${t('الوظيفة','Job title')} · ${e(request.jobTitle)}</p>
-     <p>${request.actions.map(a=>e(label(a))).join('، ')||'—'}</p>
-     ${result.employees.length?`<ul>${result.employees.map(user=>`<li>${e(user.name)}<ul>${[...user.add.map(g=>({...g,sign:'+'})),...user.revoke.map(g=>({...g,sign:'−'}))].map(g=>`<li>${g.sign} ${e(label(g.action))} · ${e(collectorCompanyName(g.companyId))}</li>`).join('')}</ul></li>`).join('')}</ul>`:`<p>${t('لا تتغير صلاحيات الموظفين الحاليين.','Current employee permissions are unchanged.')}</p>`}
-     <button type="button" class="primary-btn" data-job-template-save>${t('تأكيد وحفظ القالب','Confirm and save template')}</button>
-     <button type="button" data-job-template-cancel>${t('رجوع','Back')}</button>`;
+     <h4>${t('الصلاحيات المضافة','Added permissions')}</h4>${permissionList(added)}
+     <h4>${t('الصلاحيات المحذوفة','Removed permissions')}</h4>${permissionList(removed)}
+     <h4>${t('الموظفون المتأثرون','Affected employees')}</h4>
+     ${result.employees.length?`<ul data-job-template-affected>${result.employees.map(user=>`<li>${e(user.name)}<ul>${[...user.add.map(g=>({...g,sign:'+'})),...user.revoke.map(g=>({...g,sign:'−'}))].map(g=>`<li>${g.sign} ${e(label(g.action))} · ${e(collectorCompanyName(g.companyId))}</li>`).join('')}</ul></li>`).join('')}</ul>`:
+      `<p data-job-template-only>${t('يحدّث الحفظ القالب فقط. تبقى صلاحيات الموظفين الحاليين كما هي.','Saving updates only the template. Current employee permissions stay the same.')}</p>`}
+     </div><div class="job-template-footer">
+      <button type="button" class="secondary-btn" data-job-template-cancel>${t('رجوع للتعديل','Back to editing')}</button>
+      <button type="button" class="primary-btn" data-job-template-save>${t('تأكيد وحفظ القالب','Confirm and save template')}</button>
+     </div>`;
+    review.querySelector('h3').focus({preventScroll:true});
     const key=crypto.randomUUID();
-    review.querySelector('[data-job-template-cancel]').onclick=()=>{review.replaceChildren();form.hidden=false;};
+    review.querySelector('[data-job-template-cancel]').onclick=()=>{review.hidden=true;review.replaceChildren();form.hidden=false;submit.focus({preventScroll:true});};
+    const back=review.querySelector('[data-job-template-cancel]');
     review.querySelector('[data-job-template-save]').onclick=async ({currentTarget:button})=>{
-     button.disabled=true;try{await ABCentral.api('job-permission-templates/apply','POST',{...request,planHash:result.planHash},key);
+     button.disabled=back.disabled=true;message.textContent='';try{await ABCentral.api('job-permission-templates/apply','POST',{...request,planHash:result.planHash},key);
       node.close();if(selected){data=null;await load();}else render();
-     }catch(err){message.textContent=saveError(err);button.disabled=false;}
+     }catch(err){message.textContent=saveError(err);button.disabled=back.disabled=false;}
     };
    }catch(err){message.textContent=saveError(err);}finally{submit.disabled=false;}
   };

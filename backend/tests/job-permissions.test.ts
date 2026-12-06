@@ -64,9 +64,37 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 const dialog=page.locator('dialog').filter({has:page.locator('[data-job-template-form]')});
                 const editor=dialog.locator('[data-job-template-form]'),search=editor.locator('[data-job-permission-search]');
                 await editor.locator('[data-job-actions] h4').first().waitFor();
+                const geometry=()=>dialog.evaluate(element=>[element.clientWidth,element.clientHeight]);
+                const initialSize=await geometry();
+                const listHeight=()=>editor.locator('[data-job-actions]').evaluate(element=>element.clientHeight);
+                const initialListHeight=await listHeight();
+                if(width>=720){
+                    assert(initialSize[0]<650);
+                    await dialog.locator('[data-window-max]').click();
+                    assert((await listHeight())>initialListHeight);
+                    await dialog.locator('[data-window-max]').click();
+                    assert.deepEqual(await geometry(),initialSize);
+                    await dialog.evaluate(element=>{element.style.width='660px';element.style.height='700px';});
+                    assert((await listHeight())>initialListHeight);
+                    await dialog.evaluate(element=>{element.style.width='600px';element.style.removeProperty('height');});
+                }
+                const scrollable=await editor.locator('[data-job-actions]').evaluate(el=>{
+                    for(const section of el.querySelectorAll('details'))section.open=true;
+                    el.scrollTop=el.scrollHeight;
+                    return el.scrollTop>0&&getComputedStyle(el).overflowY==='auto';
+                });
+                assert(scrollable);
+                const frame=await dialog.boundingBox(),footer=await editor.locator('[type=submit]').boundingBox();
+                assert(frame&&footer&&footer.y+footer.height<=frame.y+frame.height);
                 const headings=await editor.locator('[data-job-actions] h4').allTextContents();
                 assert.match(headings[0],locale==='ar'?/الصلاحيات المختارة/:/Selected permissions/);
                 assert.match(headings[1],locale==='ar'?/صلاحيات التحصيل/:/Collection permissions/);
+                await search.fill(locale==='ar'?'الخزينة المحاسبة إيداع':'treasury accounting deposit');
+                const treasury=editor.locator('[data-job-actions] h5').filter({hasText:locale==='ar'?'الخزينة والمحاسبة':'Treasury and accounting'});
+                assert.equal(await treasury.count(),1);
+                const deposit=editor.locator('[name=action][value=ledger_deposit]');
+                assert.equal(await deposit.count(),1);
+                assert.equal(await deposit.locator('..').innerText(),locale==='ar'?'تسجيل إيداع':'Record deposit');
                 const customer=editor.locator('[name=action][value=customer_view]');
                 await search.fill('customer view');
                 await customer.click();
@@ -83,8 +111,39 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 assert.equal(await editor.locator('[name=action][value=ledger_assigned_followup]').isChecked(),true);
                 await search.fill('customer view');
                 assert.equal(await customer.isChecked(),true);
-                await dialog.locator('[data-job-close]').click();
-                assert.deepEqual((await f.req('GET','/api/job-permission-templates')).templates.find((row:any)=>row.id==='collector').actions,['ledger_assigned_followup']);
+                const readTemplate=async()=>(await f.req('GET','/api/job-permission-templates')).templates.find((row:any)=>row.id==='collector').actions;
+                assert.deepEqual(await readTemplate(),['ledger_assigned_followup']);
+                await search.fill('ledger assigned followup');
+                await editor.locator('[name=action][value=ledger_assigned_followup]').click();
+                for(const maximize of width>=720?[false,true]:[false]){
+                    if(maximize)await dialog.locator('[data-window-max]').click();
+                    const before=await geometry();
+                    const submit=editor.locator('[type=submit]');
+                    await submit.click();
+                    const impact=dialog.locator('[data-job-template-review]');
+                    await impact.locator('[data-job-template-only]').waitFor();
+                    assert.deepEqual(await geometry(),before);
+                    assert.match(await impact.innerText(),locale==='ar'?/الصلاحيات المحذوفة/:/Removed permissions/);
+                    const contained=await impact.evaluate(el=>{
+                        const content=el.querySelector('.job-template-impact')!,footer=el.querySelector('.job-template-footer')!;
+                        const frame=el.closest('dialog')!.getBoundingClientRect();
+                        return getComputedStyle(content).overflowY==='auto'&&footer.getBoundingClientRect().bottom<=frame.bottom;
+                    });
+                    assert(contained);
+                    assert.deepEqual(await readTemplate(),['ledger_assigned_followup']);
+                    await impact.locator('[data-job-template-cancel]').click();
+                    assert.deepEqual(await geometry(),before);
+                    assert.equal(await editor.locator('[name=action][value=ledger_assigned_followup]').isChecked(),false);
+                    if(maximize)await dialog.locator('[data-window-max]').click();
+                }
+                if(width>=720&&locale==='en')await dialog.locator('[data-window-max]').click();
+                await editor.locator('[type=submit]').click();
+                const applied=page.waitForResponse(r=>r.url().endsWith('/job-permission-templates/apply'));
+                await dialog.locator('[data-job-template-save]').click();
+                assert.equal((await applied).status(),200);
+                await dialog.waitFor({state:'detached'});
+                assert.deepEqual(await readTemplate(),['customer_view','ledger_collect']);
+                await applyTemplate(template,(await planTemplate(template)).planHash);
                 await page.locator('#permission-user').selectOption(mohsin.user.id);
                 await page.locator('[data-job-enroll]').check();
                 const target='[value="ledger_collect"]',available=page.locator('[data-permission-choice=available]'+target),

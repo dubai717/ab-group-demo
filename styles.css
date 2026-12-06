@@ -1059,6 +1059,42 @@ button.primary-btn,button.secondary-btn,button.ghost-btn{word-break:normal;overf
 /* Explicit content box keeps 16px names readable inside the 46px employee choice. */
 #preview-picker{position:relative}#dashboard-as.preview-user-combobox{display:flex;align-items:center;justify-content:space-between;gap:.8rem;block-size:46px;min-block-size:46px;padding:8px 12px;margin:0;line-height:1.5;text-align:start;font-size:1rem}
 #dashboard-as [data-preview-selected]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#dashboard-as>span:last-child{flex:0 0 auto}
+/* The editor and impact review share the same floating frame and footer. */
+dialog.job-template-window[open] {
+  display:flex;
+  flex-direction:column;
+  height:min(39rem,88dvh);
+  overflow:hidden;
+}
+.job-template-window > :is(.record-window-bar,h2,[data-job-close],[role="alert"]) {flex:none}
+.job-template-window > [data-job-close] {align-self:flex-start}
+.job-template-window > h2 {margin-block:.25rem .5rem}
+.job-template-window > [role="alert"]:empty {display:none}
+.job-template-window > :is([data-job-template-form],[data-job-template-review]) {
+  display:flex;
+  flex:1 1 auto;
+  flex-direction:column;
+  min-block-size:0;
+}
+.job-template-window > [hidden] {display:none}
+.job-template-editor,.job-template-impact {
+  flex:1 1 auto;
+  min-block-size:0;
+  min-inline-size:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.job-template-editor {display:flex;flex-direction:column;gap:.65rem}
+.job-template-editor > label {display:grid;gap:.25rem}
+.job-template-editor > fieldset {display:flex;flex:1 1 auto;flex-direction:column;min-block-size:7rem;min-inline-size:0}
+.job-template-editor [data-job-actions] {flex:1 1 0;block-size:auto;min-block-size:0}
+.job-template-impact {overflow-wrap:anywhere}
+.job-template-footer {display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:.5rem;padding-block-start:.65rem}
+.job-template-footer button {margin:0}
+@media(max-width:720px){
+  dialog.job-template-window[open]:not(.record-maximized) {top:1dvh!important;max-height:98dvh!important}
+}
+
 .preview-user-popup{max-block-size:20rem;overflow:auto;overscroll-behavior:contain;position:relative;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:.4rem;z-index:5}.preview-user-popup[hidden]{display:none}.preview-user-popup button[role=option]{display:grid;gap:.3rem;text-align:start;inline-size:100%;padding:.8rem;margin:0;border:0;background:transparent;color:inherit;white-space:normal;overflow-wrap:anywhere;line-height:1.6;min-block-size:48px}.preview-user-popup button[aria-selected=true]{background:var(--primary-soft)}.preview-user-popup button:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}.preview-user-popup span{font-size:.9rem;color:var(--muted)}[data-preview-selected-details]{overflow-wrap:anywhere;line-height:1.7}
 @media(max-width:720px){.permission-transfer-buttons span[aria-hidden]{display:inline-block;transform:rotate(90deg)}body[dir=rtl] .permission-transfer-buttons span[aria-hidden]{transform:rotate(-90deg)}}
 /* Long preview identities stay readable without squeezing language controls. */
