@@ -9,6 +9,7 @@ import {hrRight} from './personnel-domain.js';
 import {registerMyWork} from './my-work.js';
 import {investorProfileLock,investorRegistryDocumentRead} from './investor-registry.js';
 import {registerPermissionAdmin} from './permission-admin.js';
+import {jobPermissionStore} from './job-permissions.js';
 import {registerSecurityRoles} from './security-roles.js';
 import {investorEvidenceRead,investorEvidenceUpload,recordInvestorEvidence,registerInvestorEvidence} from './investor-evidence.js';
 import {registerRecordLinks} from './record-links.js';
@@ -816,7 +817,9 @@ export async function build(options: Options) {
     call(async (c, m, s, req) => {
       requireOk(m.actor.roleId==='owner',403,'ownerOnly');
       const target = uuid(req.params.id);
-      m.policy.revoke(s.user_id, target, uuid((req.body as any).grantId));
+      const grantId=uuid((req.body as any).grantId);
+      requireOk(!Object.values((await jobPermissionStore(c)).employees[target]?.managed||{}).includes(grantId),422,'useJobPermissionException');
+      m.policy.revoke(s.user_id,target,grantId);
       const remaining = (m.getNextGrants() || []).map((g: any) => g.entry.id);
       await c.query(
         "update ab.permission_grants set revoked_at=now() where revoked_at is null and not(id=any($1::uuid[]))",

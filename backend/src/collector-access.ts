@@ -1,3 +1,4 @@
+import {jobPermissionStore} from './job-permissions.js';
 import {requireOk} from './core.js';
 import {financeRight} from './finance.js';
 import {scope,task} from './personnel-domain.js';
@@ -16,7 +17,9 @@ export async function collectorEligibility(c:any,user:any,companyIds:string[]){
 export async function assignedCollectorCompanies(c:any,m:any,companies:string[]){
     const allowed=companies.filter(co=>financeRight(m,assignedFollowup,co)&&m.state.companies.some((company:any)=>company.id===co&&company.status==='Active'));
     if(!allowed.length)return [];
-    return (await collectorEligibility(c,m.actor,allowed)).filter(row=>!row.reason).map(row=>row.companyId);
+    const delegated=(await jobPermissionStore(c)).employees[m.actor.id]?.companyIds||[];
+    return (await collectorEligibility(c,m.actor,allowed)).filter(row=>!row.reason||
+        row.reason==='collectorOutsideWorkScope'&&delegated.includes(row.companyId)).map(row=>row.companyId);
 }
 
 export async function collectionTaskGrant(c:any,m:any,id:string){

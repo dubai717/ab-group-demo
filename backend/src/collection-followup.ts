@@ -1,4 +1,4 @@
-import {collectionTaskGrant} from './collector-access.js';
+import {assignedCollectorCompanies,collectionTaskGrant} from './collector-access.js';
 import {canAssignCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
 import { randomUUID } from 'node:crypto';
@@ -72,7 +72,7 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         const employees=[];
         for(const row of staff){
             const actor=m.state.users.find((u:any)=>u.id===row.user_id);
-            if(await eligibleCollector(c,m,actor,q.companyId,customerCompany)&&(await scope(c,row)).includes(q.companyId)){
+            if(await eligibleCollector(c,m,actor,q.companyId,customerCompany)&&((await scope(c,row)).includes(q.companyId)||(await assignedCollectorCompanies(c,{...m,actor},[q.companyId])).includes(q.companyId))){
                 const names=cipher.open(row.payload_cipher);
                 employees.push({id:row.id,nameAr:names.nameAr,nameEn:names.nameEn});
             }
