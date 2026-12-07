@@ -1,3 +1,4 @@
+import {collectionDispatchQueue} from './collection-dispatch.js';
 import {collectionPerformance} from './collection-performance.js';
 import {assignedCollectorCompanies} from './collector-access.js';
 import {accountTasks,canAssignCollections,canTrackCollections,collectionAccountsReady,dueCollectionAccounts} from './collection-accounts.js';
@@ -42,6 +43,9 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   const companies=m.state.companies.filter((co:any)=>canTrackCollections(m,co.id)&&(!q.companyId||q.companyId===co.id)).map((co:any)=>co.id);
   const scopedCompanies=await assignedCollectorCompanies(c,m,m.state.companies
    .map((co:any)=>co.id).filter((id:string)=>!q.companyId||q.companyId===id));
+  const pending=q.view==='own'&&actorDepartmentMatches&&(!q.employeeId||q.employeeId===actorEmployee?.id)
+   ?(await collectionDispatchQueue(c,m,cipher,q.companyId)).pending:[];
+  const queueKeys=new Set(pending.map(account=>account.key));
   const tasks=await accountTasks(c,cipher,[...new Set([...companies,...scopedCompanies])]);
   const assignedAccounts=tasks.filter((task:any)=>scopedCompanies.includes(task.company_id)&&task.user_id===m.actor.id&&
    !['Completed','Closed'].includes(task.state)).map((task:any)=>({companyId:task.company_id,customerId:task.source_id,currency:task.details.currency}));
@@ -49,6 +53,7 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   for(const account of assignedAccounts.length?await dueCollectionAccounts(c,m,cipher,scopedCompanies,date,undefined,assignedAccounts):[]){
    if(assignedAccounts.some((row:any)=>row.companyId===account.companyId&&row.customerId===account.customerId&&row.currency===account.currency))accounts.set(account.key,account);
   }
+  for(const account of pending)accounts.set(account.key,account);
   const active=new Map<string,any>();
   for(const task of tasks){
    if(!active.has(task.details.accountKey)&&!['Completed','Closed'].includes(task.state)&&task.employee_state!=='Inactive'&&
@@ -56,15 +61,15 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   }
   const related=new Set<string>();
   for(const account of accounts.values()){
-   const task=active.get(account.key),manager=canAssignCollections(m,account.companyId),owned=task?.user_id===m.actor.id;
-   if(!owned&&(!manager||task&&q.view==='own')||q.view==='others'&&owned||
-      q.employeeId&&q.employeeId!==task?.employee_id||q.departmentId&&employees.find((e:any)=>e.id===task?.employee_id)?.department_id!==q.departmentId)continue;
+   const task=active.get(account.key),manager=canAssignCollections(m,account.companyId),owned=task?.user_id===m.actor.id,claimable=!task&&queueKeys.has(account.key);
+   if(!owned&&!claimable&&(!manager||task&&q.view==='own')||q.view==='others'&&owned||
+      q.employeeId&&q.employeeId!==(claimable?actorEmployee?.id:task?.employee_id)||q.departmentId&&!claimable&&employees.find((e:any)=>e.id===task?.employee_id)?.department_id!==q.departmentId)continue;
    const dueOn=task?.details.dueAt?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(task.details.dueAt)):account.dueOn;
    if(q.from&&dueOn<q.from||q.to&&dueOn>q.to||q.dueOn&&dueOn!==q.dueOn||q.priority==='high'||q.state&&q.state!==(task?'Open':'AwaitingAssignment'))continue;
    const {invoices,...details}=account;
    for(const invoice of invoices)related.add(invoice.id);
    const row={...details,id:task?.id||account.key,sourceType:'collection_account',title:'متابعة تحصيل / Collection follow-up',
-    state:task?'Open':'AwaitingAssignment',own:owned,employeeId:task?.employee_id||null,
+    state:task?'Open':'AwaitingAssignment',own:owned,claimable,employeeId:task?.employee_id||null,
     createdAt:task?.created_at||null,dueOn,dueAt:task?.details.dueAt,dispatchIdle:task?.details.dispatchIdle,lastOutcome:task?.details.lastOutcome,priority:'normal'};
    myAll.push(row);
    if(!future(row)&&!row.dispatchIdle)myOpen.push(row);
@@ -78,5 +83,5 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   Number(!!b.dueAt&&b.own)-Number(!!a.dueAt&&a.own)||String(a.dueAt||a.dueOn).localeCompare(String(b.dueAt||b.dueOn)));
  const counts:any={decisions:decisions.length};for(const k of ['today','overdue','collections','delegated','completed'])counts[k]=ready?groups[k].length:null;
  const performance=q.bucket==='collections'?await collectionPerformance(c,m,cipher,q,employees):null;
- const projectedWork=[...myAll,...doneApprovals,...decisions.map((r:any)=>({...r,state:'Open',dueOn:date,createdAt:r.createdAt,employeeId:actorEmployee?.id||null}))];const terminal=(r:any)=>['Completed','Closed'].includes(r.state),dateOf=(v:any)=>v?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(v)):null,stats=(rs:any[])=>{const due=rs.filter(r=>terminal(r)||r.dueOn<=date&&!future(r)),done=due.filter(terminal),remaining=due.filter(r=>!terminal(r));return{total:rs.length,today:rs.filter(r=>r.dueOn===date&&(terminal(r)||!future(r))).length,completed:done.length,remaining:remaining.length,overdue:remaining.filter(r=>r.dueOn<date).length,future:rs.filter(r=>!terminal(r)&&future(r)).length,completionRate:due.length?Math.round(done.length*100/due.length):0,atDayStart:rs.filter(r=>(dateOf(r.createdAt)||'9999')<date&&(!terminal(r)||(dateOf(r.completedAt)||'')>=date)).length,newToday:rs.filter(r=>dateOf(r.createdAt)===date).length,completedToday:rs.filter(r=>terminal(r)&&dateOf(r.completedAt)===date).length};};return{collectorPerformance:performance?.own||null,collectionTeamPerformance:performance?.team||null,summary:stats(projectedWork),employeePerformance:employees.filter((e:any)=>projectedWork.some((r:any)=>r.employeeId===e.id)).map((e:any)=>({id:e.id,name:cipher.open(e.payload_cipher).nameAr||cipher.open(e.payload_cipher).nameEn,...stats(projectedWork.filter((r:any)=>r.employeeId===e.id))})),canInspectOthers:employees.some((e:any)=>e.manager_id===m.actor.id)||m.state.companies.some((co:any)=>canManage(co.id)),view:q.view,asOf:new Date().toISOString(),today:date,counts,rows:q.bucket?groups[q.bucket]:[],tasksReady:ready,branchFieldAvailable:false,filters:{collectionCompanies:m.state.companies.filter((c:any)=>customerCan(m,'followup',c.id)&&financeRight(m,'ledger_view',c.id)).map((c:any)=>({id:c.id,name:c.arabicName||c.englishName,canAssign:groupedCollectionsReady&&canAssignCollections(m,c.id)})),companies:m.state.companies.map((c:any)=>({id:c.id,name:c.arabicName||c.englishName})),employees:employees.filter((e:any)=>e.user_id===m.actor.id||e.manager_id===m.actor.id||canManage(e.company_id)).map((e:any)=>({id:e.id,companyId:e.company_id,userId:e.user_id,name:cipher.open(e.payload_cipher).nameAr||cipher.open(e.payload_cipher).nameEn})),departments:m.state.departments||[]},performance:myAll?{completed:groups.completed.length,open:myOpen.length,overdue:myOpen.filter((r:any)=>r.dueOn<date).length,collectionTasks:myAll.filter(isCollection).length,completedCollectionTasks:myAll.filter((r:any)=>isCollection(r)&&['Completed','Closed'].includes(r.state)).length}:null};
+ const projectedWork=[...myAll,...doneApprovals,...decisions.map((r:any)=>({...r,state:'Open',dueOn:date,createdAt:r.createdAt,employeeId:actorEmployee?.id||null}))];const terminal=(r:any)=>['Completed','Closed'].includes(r.state),dateOf=(v:any)=>v?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(v)):null,stats=(rs:any[])=>{const due=rs.filter(r=>terminal(r)||r.dueOn<=date&&!future(r)),done=due.filter(terminal),remaining=due.filter(r=>!terminal(r));return{total:rs.length,today:rs.filter(r=>r.dueOn===date&&(terminal(r)||!future(r))).length,completed:done.length,remaining:remaining.length,overdue:remaining.filter(r=>r.dueOn<date).length,future:rs.filter(r=>!terminal(r)&&future(r)).length,completionRate:due.length?Math.round(done.length*100/due.length):0,atDayStart:rs.filter(r=>(dateOf(r.createdAt)||'9999')<date&&(!terminal(r)||(dateOf(r.completedAt)||'')>=date)).length,newToday:rs.filter(r=>dateOf(r.createdAt)===date).length,completedToday:rs.filter(r=>terminal(r)&&dateOf(r.completedAt)===date).length};};return{dueCollectionCount:groups.collections.filter((row:any)=>row.own||row.claimable).length,collectorPerformance:performance?.own||null,collectionTeamPerformance:performance?.team||null,summary:stats(projectedWork),employeePerformance:employees.filter((e:any)=>projectedWork.some((r:any)=>r.employeeId===e.id)).map((e:any)=>({id:e.id,name:cipher.open(e.payload_cipher).nameAr||cipher.open(e.payload_cipher).nameEn,...stats(projectedWork.filter((r:any)=>r.employeeId===e.id))})),canInspectOthers:employees.some((e:any)=>e.manager_id===m.actor.id)||m.state.companies.some((co:any)=>canManage(co.id)),view:q.view,asOf:new Date().toISOString(),today:date,counts,rows:q.bucket?groups[q.bucket]:[],tasksReady:ready,branchFieldAvailable:false,filters:{collectionCompanies:m.state.companies.filter((c:any)=>customerCan(m,'followup',c.id)&&financeRight(m,'ledger_view',c.id)).map((c:any)=>({id:c.id,name:c.arabicName||c.englishName,canAssign:groupedCollectionsReady&&canAssignCollections(m,c.id)})),companies:m.state.companies.map((c:any)=>({id:c.id,name:c.arabicName||c.englishName})),employees:employees.filter((e:any)=>e.user_id===m.actor.id||e.manager_id===m.actor.id||canManage(e.company_id)).map((e:any)=>({id:e.id,companyId:e.company_id,userId:e.user_id,name:cipher.open(e.payload_cipher).nameAr||cipher.open(e.payload_cipher).nameEn})),departments:m.state.departments||[]},performance:myAll?{completed:groups.completed.length,open:myOpen.length,overdue:myOpen.filter((r:any)=>r.dueOn<date).length,collectionTasks:myAll.filter(isCollection).length,completedCollectionTasks:myAll.filter((r:any)=>isCollection(r)&&['Completed','Closed'].includes(r.state)).length}:null};
 }));}

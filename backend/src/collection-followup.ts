@@ -81,8 +81,8 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         return {...account,invoices:undefined,employees};
     }));
     app.post('/api/collections/dispatch',route(async(c:any,m:any,s:any,req:any)=>{
-        z.object({}).strict().parse(req.body);
-        return dispatchCollection(c,m,s,cipher);
+        const {account}=z.object({account:accountQuery.strict().optional()}).strict().parse(req.body);
+        return dispatchCollection(c,m,s,cipher,account&&collectionKey(account.companyId,account.customerId,account.currency),account?.companyId);
     }));
     app.post('/api/collections/account/assign',route(async(c:any,m:any,s:any,req:any)=>{
         const {employeeId,...q}=accountQuery.extend({employeeId:uuid}).strict().parse(req.body);

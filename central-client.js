@@ -107,6 +107,7 @@
     C.ready = true;
     UserManagement.centralSelect(activeUser);
     if (draw) render();
+    void globalThis.MyWorkUI?.checkCollectionNotice();
     if(draw&&globalThis.RecordLinks)void RecordLinks.openHash();
   }
   C.reload=load;
@@ -698,6 +699,7 @@
           C.actor = null;
           C.viewAs=null;
           C.csrf = "";
+          void globalThis.MyWorkUI?.checkCollectionNotice();
           globalThis.RegisterStore?.clear();globalThis.RegisterView?.clear();globalThis.FinancialTables?.clear();
           C.documents.clear();C.documentOwnerKey=null;C.documentHistory=false;
           globalThis.AttachmentViewer?.close();
