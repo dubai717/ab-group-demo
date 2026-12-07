@@ -945,7 +945,7 @@ dialog.collection-due-notice {
   position:fixed;
   inset:auto;
   inset-block-end:1rem;
-  inset-inline-start:1rem;
+  inset-inline-end:1rem;
   z-index:40;
   margin:0;
   width:min(26rem, calc(100vw - 2rem));
