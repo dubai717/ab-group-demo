@@ -511,7 +511,7 @@
     <div class="permission-list-scroll" data-job-actions tabindex="0"></div></fieldset></div>
    <div class="job-template-footer"><button type="submit" class="primary-btn">${t('مراجعة أثر التغييرات','Review impact')}</button></div></form>
    <section data-job-template-review hidden></section><p role="alert"></p>`;
-  document.body.append(node);FloatingRecords.open(node,{preferredWidth:600,close:()=>node.close()});
+  document.body.append(node);FloatingRecords.open(node,{preferredWidth:800,close:()=>node.close()});
   node.addEventListener('close',()=>node.remove(),{once:true});
   node.querySelector('[data-job-close]').onclick=()=>node.close();
   const form=node.querySelector('form'),review=node.querySelector('[data-job-template-review]'),message=node.querySelector('[role=alert]');
@@ -540,7 +540,9 @@
    };
    const items=(actions,name)=>actions.map(action=>{
     const full=label(action);
-    const categoryPrefix=action.startsWith('ledger_')?t('الخزينة والمحاسبة','Treasury and ledger'):name;
+    let categoryPrefix=name;
+    if(action.startsWith('ledger_'))categoryPrefix=t('الخزينة والمحاسبة','Treasury and ledger');
+    if(action.startsWith('hr_'))categoryPrefix=t('شؤون الموظفين','Personnel');
     const prefix=categoryPrefix+':';
     const title=full.startsWith(prefix)?full.slice(prefix.length).trim():full;
     return `<label class="permission-list-item"><input type="checkbox" name="action" value="${e(action)}" ${selected.has(action)?'checked':''}><span>${e(title)}</span></label>`;

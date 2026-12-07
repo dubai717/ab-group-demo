@@ -1073,7 +1073,7 @@ button.primary-btn,button.secondary-btn,button.ghost-btn{word-break:normal;overf
 dialog.job-template-window[open] {
   display:flex;
   flex-direction:column;
-  height:min(39rem,88dvh);
+  height:min(50rem,88dvh);
   overflow:hidden;
 }
 .job-template-window > :is(.record-window-bar,h2,[data-job-close],[role="alert"]) {flex:none}
