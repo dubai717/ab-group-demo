@@ -13,7 +13,8 @@ export async function collectionDispatchQueue(c:any,m:any,cipher:any,companyId?:
         from ab.vehicle_invoices i join ab.customers cu on cu.id=i.customer_id
         where i.company_id=any($1::uuid[]) and i.due_on<=$2 and cu.status='Active' and i.amount>ab.financial_allocation_total(i.id)`,[companies,date])).rows;
     if(!keys.length)return empty;
-    const accounts=await dueCollectionAccounts(c,m,cipher,companies,date,undefined,keys);
+    const dueCompanies=[...new Set<string>(keys.map((row:{companyId:string})=>row.companyId))];
+    const accounts=await dueCollectionAccounts(c,m,cipher,dueCompanies,date,undefined,keys);
     const byKey=new Map(accounts.map(account=>[account.key,account]));
     const assigned=open.filter((task:any)=>byKey.has(task.details.accountKey));
     const owned=assigned.filter((task:any)=>task.user_id===m.actor.id);
