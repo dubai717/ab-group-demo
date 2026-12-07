@@ -21,7 +21,7 @@
    if(identity!==noticeSession||!dueCollectionCount)return;
    const dialog=document.createElement('dialog');
    dialog.id='collection-due-notice';
-   dialog.className='record-form-dialog';
+   dialog.className='record-form-dialog collection-due-notice';
    dialog.setAttribute('aria-labelledby','collection-due-notice-title');
    dialog.innerHTML=`<h2 id="collection-due-notice-title">${t('مهام التحصيل المستحقة','Due collection tasks')}</h2>
     <p>${t('عدد المتابعات المستحقة','Follow-ups due')} · ${new Intl.NumberFormat(getLocale()).format(dueCollectionCount)}</p>
@@ -32,7 +32,7 @@
    document.body.append(dialog);
    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
    dialog.querySelector('[data-open-collection-work]').onclick=()=>{dialog.close();openCollections();};
-   dialog.showModal();
+   dialog.show();
   }catch{if(identity===noticeSession)noticeChecked=false;}
  }
  const t=(a,b)=>getLocale()==='ar'?a:b,e=v=>CenterForms.esc(v),labels={all:['المهام والقرارات','Tasks and decisions'],decisions:['بانتظار قراري','Awaiting my decision'],today:['مهام اليوم','Today’s tasks'],overdue:['المهام المتأخرة','Overdue tasks'],collections:['متابعات العملاء','Customer follow-ups'],delegated:['المهام المفوضة إليّ','Tasks delegated to me'],completed:['المهام المكتملة','Completed tasks'],completedCollections:['مهام التحصيل المكتملة','Completed collection follow-ups']};let lastPage='';let refreshTimer;let actor='',epoch=0,data=null,error='',bucket='',filters={},loading=false;
