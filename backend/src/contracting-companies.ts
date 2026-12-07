@@ -25,7 +25,25 @@ export function registerContractingCompanies(app:any,call:any,cipher:any){
  async function event(c:any,s:any,r:any,action:string,before:any,after:any){await c.query('insert into ab.contracting_events(id,tenant_id,company_id,contracting_company_id,action,payload_cipher,created_by)values($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),s.tenant_id,r.company_id,r.id,action,cipher.seal({before,after}),s.user_id]);await audit(c,s.tenant_id,s.user_id,'contracting:'+action,'contracting_company',r.id,Object.keys(after||{}).filter(k=>JSON.stringify(after[k])!==JSON.stringify(before?.[k])));}
  const view=(m:any,r:any)=>({id:r.id,companyId:r.company_id,status:r.status,revision:r.revision,createdAt:r.created_at,updatedAt:r.updated_at,...cipher.open(r.payload_cipher),rights:Object.fromEntries(contractingActions.map(a=>[a,contractingRight(m,a,r.company_id)]))});
  app.get('/api/contracting-companies/capabilities',call(async(c:any,m:any)=>({available:!!(await c.query("select to_regclass('ab.contracting_companies') ok")).rows[0].ok,directContractsAvailable:!!(await c.query("select exists(select 1 from information_schema.columns where table_schema='ab'and table_name='marketing_contracts'and column_name='contracting_company_id')ok")).rows[0].ok,companies:m.state.companies.filter((co:any)=>contractingActions.some(a=>contractingRight(m,a,co.id))).map((co:any)=>({id:co.id,name:co.englishName||co.nameEn||co.id,rights:Object.fromEntries(contractingActions.map(a=>[a,contractingRight(m,a,co.id)]))})),actions:contractingActions})));
- app.get('/api/contracting-companies',route(async(c:any,m:any)=>{const rows=(await c.query('select * from ab.contracting_companies order by created_at desc,id limit 20001')).rows.filter((r:any)=>contractingRight(m,'view',r.company_id));requireOk(rows.length<=20000,422,'registerTooLarge');return {rows:rows.map((r:any)=>view(m,r))};}));
+ app.get('/api/contracting-companies',route(async(c:any,m:any,_s:any,req:any)=>{
+  const {activeContracts}=z.object({activeContracts:z.enum(['true','false']).default('false')}).strict().parse(req.query);
+  const scope=m.state.companies.filter((co:any)=>contractingRight(m,'view',co.id)).map((co:any)=>co.id);
+  const rows=(await c.query(`select * from ab.contracting_companies where company_id=any($1::uuid[])
+    order by created_at desc,id limit 20001`,[scope])).rows;
+  requireOk(rows.length<=20000,422,'registerTooLarge');
+  if(activeContracts==='false')return {rows:rows.map((r:any)=>view(m,r))};
+  const active=(await c.query(`select distinct cc.id party_id,x.id contract_id,x.payload_cipher
+    from ab.contracting_companies cc join ab.marketing_contracts x on x.company_id=cc.company_id
+    where cc.company_id=any($1::uuid[]) and x.state='Active'
+    and (now() at time zone 'Asia/Dubai')::date between x.starts_on and x.ends_on
+    and (to_jsonb(x)->>'contracting_company_id'=cc.id::text or exists(
+      select 1 from ab.contracting_links l where l.company_id=cc.company_id and l.contracting_company_id=cc.id
+      and (l.contract_id=x.id or l.prospect_id=x.prospect_id))) order by x.id limit 20001`,[scope])).rows;
+  requireOk(active.length<=20000,422,'registerTooLarge');
+  const contracts=new Map<string,any[]>();
+  for(const row of active){const list=contracts.get(row.party_id)||[];list.push({id:row.contract_id,title:cipher.open(row.payload_cipher).title});contracts.set(row.party_id,list);}
+  return {rows:rows.filter((r:any)=>contracts.has(r.id)).map((r:any)=>({...view(m,r),activeContracts:contracts.get(r.id)}))};
+ }));
  app.get('/api/contracting-companies/:id',route(async(c:any,m:any,_s:any,req:any)=>{const r=await get(c,m,req.params.id);return {record:view(m,r),links:(await c.query('select * from ab.contracting_links where contracting_company_id=$1 order by created_at',[r.id])).rows.map((x:any)=>({id:x.id,type:['customer','employee','vehicle','document_version','contract','prospect'].find(t=>x[t+'_id']),recordId:x.customer_id||x.employee_id||x.vehicle_id||x.document_version_id||x.contract_id||x.prospect_id,createdAt:x.created_at})),history:(await c.query('select action,created_by,created_at from ab.contracting_events where contracting_company_id=$1 order by created_at,id',[r.id])).rows};}));
  app.get('/api/contracting-companies/:id/contracts',route(async(c:any,m:any,_s:any,req:any)=>{const r=await get(c,m,req.params.id);const contracts=(await c.query("select distinct x.* from ab.marketing_contracts x left join ab.contracting_links l on(l.contract_id=x.id or l.prospect_id=x.prospect_id)and l.company_id=x.company_id where x.company_id=$2 and(to_jsonb(x)->>'contracting_company_id'=$1 or l.contracting_company_id=$1::uuid)order by x.created_at desc",[r.id,r.company_id])).rows;return {rows:contracts.map((x:any)=>({id:x.id,kind:x.kind,state:x.state,startsOn:x.starts_on.toISOString().slice(0,10),endsOn:x.ends_on.toISOString().slice(0,10),revision:x.revision,...cipher.open(x.payload_cipher)})),canManage:contractingRight(m,'contracts',r.company_id)};}));
  app.get('/api/contracting-companies/:id/link-options',route(async(c:any,m:any,_s:any,req:any)=>{const r=await get(c,m,req.params.id),options:any[]=[];

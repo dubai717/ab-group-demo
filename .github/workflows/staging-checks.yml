@@ -218,6 +218,34 @@ jobs:
           curl --fail --silent http://127.0.0.1:3800/api/health >/dev/null
           node backend/tests/financial-registers.browser.cjs
 
+      - name: Marketing workspace in Arabic and English with synthetic records
+        shell: bash
+        run: |
+          set -euo pipefail
+          for locale in ar en; do
+            for width in 1440 390; do
+              node --import tsx backend/tests/serve-marketing-workspace-fixture.ts > work/marketing-workspace-fixture.log 2>&1 &
+              fixture_pid=$!
+              trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
+              for attempt in $(seq 1 90); do
+                if grep -q SYNTHETIC_MARKETING_READY work/marketing-workspace-fixture.log; then break; fi
+                if ! kill -0 "$fixture_pid" 2>/dev/null; then cat work/marketing-workspace-fixture.log; exit 1; fi
+                sleep 1
+              done
+              grep -q SYNTHETIC_MARKETING_READY work/marketing-workspace-fixture.log
+              AB_LOCALE="$locale" AB_WIDTH="$width" AB_MARKETING_SHOTS=work/marketing-review node backend/tests/marketing-workspace.browser.cjs
+              kill "$fixture_pid"
+              wait "$fixture_pid"
+              trap - EXIT
+            done
+          done
+      - name: Attach synthetic marketing review screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: marketing-workspace-review
+          path: work/marketing-review/*.png
+          retention-days: 30
+
       - name: Business centers use independent rate-limited synthetic fixtures
         shell: bash
         run: |
