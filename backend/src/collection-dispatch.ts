@@ -3,9 +3,9 @@ import {assignedCollectorCompanies} from './collector-access.js';
 import {today} from './vehicle-domain.js';
 
 export async function collectionDispatchQueue(c:any,m:any,cipher:any,companyId?:string){
-    const empty={pending:[],owned:[],existing:null};
+    const empty={accounts:[],pending:[],owned:[],assigned:[],existing:null};
     if(m.actor.roleId==='owner'||!await collectionAccountsReady(c))return empty;
-    const companies=await assignedCollectorCompanies(c,m,(m.actor.companyIds||[]).filter((id:string)=>!companyId||id===companyId));
+    const companies=await assignedCollectorCompanies(c,m,m.state.companies.map((company:any)=>company.id).filter((id:string)=>!companyId||id===companyId));
     if(!companies.length)return empty;
     const date=today(),now=Date.now();
     const open=(await accountTasks(c,cipher,companies)).filter((task:any)=>!['Completed','Closed'].includes(task.state));
@@ -15,7 +15,8 @@ export async function collectionDispatchQueue(c:any,m:any,cipher:any,companyId?:
     if(!keys.length)return empty;
     const accounts=await dueCollectionAccounts(c,m,cipher,companies,date,undefined,keys);
     const byKey=new Map(accounts.map(account=>[account.key,account]));
-    const owned=open.filter((task:any)=>task.user_id===m.actor.id&&byKey.has(task.details.accountKey));
+    const assigned=open.filter((task:any)=>byKey.has(task.details.accountKey));
+    const owned=assigned.filter((task:any)=>task.user_id===m.actor.id);
     const appointment=owned.filter((task:any)=>task.details.dueAt&&Date.parse(task.details.dueAt)<=now)
         .sort((a:any,b:any)=>Date.parse(a.details.dueAt)-Date.parse(b.details.dueAt))[0];
     const current=appointment||owned.find((task:any)=>!task.details.dueAt&&!task.details.dispatchIdle);
@@ -34,7 +35,7 @@ export async function collectionDispatchQueue(c:any,m:any,cipher:any,companyId?:
     const reserved=new Set(open.map((task:any)=>task.details.accountKey));
     const pending=accounts.filter(account=>!reserved.has(account.key)&&!account.invoices.some((invoice:any)=>legacyIds.has(invoice.id)))
         .sort((a,b)=>a.dueOn.localeCompare(b.dueOn)||a.key.localeCompare(b.key));
-    return {pending,owned,existing:current?.id||existing?.id||null};
+    return {accounts,pending,owned,assigned,existing:current?.id||existing?.id||null};
 }
 
 export async function dispatchCollection(c:any,m:any,s:any,cipher:any,key?:string,companyId?:string){
@@ -43,7 +44,14 @@ export async function dispatchCollection(c:any,m:any,s:any,cipher:any,key?:strin
     const existing=key?queue.owned.find((task:any)=>task.details.accountKey===key)?.id:queue.existing;
     if(existing)return {taskId:existing};
     const candidate=key?queue.pending.find(account=>account.key===key):queue.pending[0];
-    if(!candidate)return {taskId:null};
+    if(!candidate){
+        const other=key?queue.assigned.find((task:any)=>task.details.accountKey===key):null;
+        if(other){
+            const employee=cipher.open(other.employee_payload_cipher);
+            return {taskId:null,assignedTo:{nameAr:employee.nameAr,nameEn:employee.nameEn}};
+        }
+        return {taskId:null};
+    }
     const employee=(await c.query('select id from ab.hr_employees where user_id=$1',[m.actor.id])).rows[0];
     return {taskId:(await ensureAccountTask(c,m,s,cipher,candidate,employee.id)).id};
 }

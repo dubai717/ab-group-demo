@@ -109,8 +109,10 @@ test('collector preset saves two company grants atomically and opens only assign
         await f.login(worker.username,worker.password);
         await f.req('GET','/api/ledger/receivables?companies='+f.co1,undefined,403);
         await f.req('GET','/api/customers/'+a.customerId,undefined,403);
-        assert.deepEqual((await f.req('GET','/api/my-work?bucket=collections')).rows.filter((r:any)=>r.sourceType==='collection_account')
-            .map((r:any)=>r.id).sort(),[taskA,taskB].sort());
+        const work=(await f.req('GET','/api/my-work?bucket=collections')).rows.filter((row:any)=>row.sourceType==='collection_account');
+        assert.deepEqual(work.filter((row:any)=>row.own).map((row:any)=>row.id).sort(),[taskA,taskB].sort());
+        const shared=work.find((row:any)=>row.id===taskOther);
+        assert(shared?.shared&&!shared.claimable&&shared.assignee.nameEn);
         const contact={chainVersion:2,phoneId:'test-phone',outcome:'answered',note:'Synthetic contact'};
         await f.req('GET','/api/collections/tasks/'+taskOther,undefined,403);
         await f.req('POST','/api/collections/tasks/'+taskOther+'/attempts',contact,403);

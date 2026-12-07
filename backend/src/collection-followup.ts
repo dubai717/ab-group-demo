@@ -1,4 +1,4 @@
-import {dispatchCollection} from './collection-dispatch.js';
+import {collectionDispatchQueue,dispatchCollection} from './collection-dispatch.js';
 import {assignedCollectorCompanies,collectionTaskGrant} from './collector-access.js';
 import {canAssignCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
@@ -148,8 +148,8 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
             requireOk(cipher.open(customer.payload_cipher).phones?.some((p:any)=>p.id===d.phoneId&&p.status==='valid'),422,'invalidPhone');
             const result=await recordChain(c,m,s,cipher,t,{...account.invoices[0],customer_id:account.customerId,vehicle_id:account.invoices[0].vehicleId,
                 legalOutstanding:account.outstanding},d);
-            const next=assigned?await dispatchCollection(c,m,s,cipher):null;
-            return {...result,nextTaskId:next?.taskId||null};
+            const queue=assigned?await collectionDispatchQueue(c,m,cipher):null;
+            return {...result,nextTaskId:queue?.existing||null};
         }
         requireOk(t.source_type === 'collection_invoice' && !['Completed','Closed'].includes(t.state), 409, 'taskTerminal');
         const i = await bill(c,m,t.source_id,assigned?t.company_id:undefined), d = z.object({ chainVersion:z.literal(2).optional(),followupType:z.enum(['payment','call','visit']).optional(),receiptId:uuid.optional(),appointmentMissed:z.boolean().optional(),outcome: z.string().max(50), phoneId: z.string().max(80), note: z.string().trim().max(2000).default(''), nextAt: z.iso.datetime({offset:true}).optional() }).strict().parse(req.body);
