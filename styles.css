@@ -941,6 +941,16 @@ th {
 .register-search-row .input { width: 100%; min-width: 0; }
 .register-search-row button { flex-shrink: 0; white-space: nowrap; }
 .record-form-dialog { width: min(1000px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); padding: 1.25rem; }
+dialog.collection-due-notice {
+  position:fixed;
+  inset:auto;
+  inset-block-end:1rem;
+  inset-inline-start:1rem;
+  z-index:40;
+  margin:0;
+  width:min(26rem, calc(100vw - 2rem));
+  box-shadow:0 8px 24px #35100b33;
+}
 .record-form-dialog::backdrop { background: rgb(36 25 24 / 35%); }
 .record-form-dialog .form-grid { min-width: 0; }
 .record-form-dialog label { min-width: 0; }
