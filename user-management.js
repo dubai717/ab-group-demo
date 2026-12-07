@@ -511,7 +511,7 @@
     <div class="permission-list-scroll" data-job-actions tabindex="0"></div></fieldset></div>
    <div class="job-template-footer"><button type="submit" class="primary-btn">${t('مراجعة أثر التغييرات','Review impact')}</button></div></form>
    <section data-job-template-review hidden></section><p role="alert"></p>`;
-  document.body.append(node);FloatingRecords.open(node,{preferredWidth:800,close:()=>node.close()});
+  document.body.append(node);FloatingRecords.open(node,{preferredWidth:800,centerInViewport:true,close:()=>node.close()});
   node.addEventListener('close',()=>node.remove(),{once:true});
   node.querySelector('[data-job-close]').onclick=()=>node.close();
   const form=node.querySelector('form'),review=node.querySelector('[data-job-template-review]'),message=node.querySelector('[role=alert]');
