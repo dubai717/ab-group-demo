@@ -122,6 +122,12 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         assert.equal(byEmployee.get(b.employee.id).missed,1);
         assert.equal(byEmployee.get(b.employee.id).customers,1);
         assert.equal(byEmployee.get(idle.employee.id).customers,0);
+        const personalGauges=await a.request('GET','/api/my-work?includePerformance=true'+period);
+        assert.deepEqual(personalGauges.dashboardPerformance.map((row:any)=>row.id),[a.employee.id]);
+        assert.equal(personalGauges.dashboardPerformance[0].collection.attempts,3);
+        const ownerGauges=await f.req('GET','/api/my-work?includePerformance=true&view=all'+period);
+        assert.equal(ownerGauges.dashboardPerformance.find((row:any)=>row.id===a.employee.id).collection.attempts,3);
+        assert(ownerGauges.dashboardPerformance.some((row:any)=>row.id===b.employee.id));
         const otherCompany=await f.req('GET','/api/my-work?bucket=collections&companyId='+f.co2+period);
         assert.deepEqual(otherCompany.collectionTeamPerformance.rows,[]);
         assert(manager.rows.some((row:any)=>row.companyId===f.co2&&row.state==='AwaitingAssignment'));

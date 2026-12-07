@@ -21,7 +21,7 @@ function byTask<Row extends {task_id:string}>(rows:Row[]){
 }
 
 function performanceRow(){
-    return {customers:new Set<string>(),scheduled:0,onTime:0,missed:0,collected:[] as {currency:string;amount:string}[]};
+    return {customers:new Set<string>(),attempts:0,scheduled:0,onTime:0,missed:0,collected:[] as {currency:string;amount:string}[]};
 }
 
 export async function collectionPerformance(c:any,m:any,cipher:any,filter:PerformanceFilter,employees:Employee[]){
@@ -32,7 +32,7 @@ export async function collectionPerformance(c:any,m:any,cipher:any,filter:Perfor
     const managed=new Set<string>(companyIds.filter((id:string)=>canAssignCollections(m,id)));
     const showOwn=filter.view!=='others'&&(!filter.employeeId||
         employees.some(employee=>employee.id===filter.employeeId&&employee.user_id===m.actor.id));
-    const own=new Set(showOwn?await assignedCollectorCompanies(c,m,companyIds.filter((id:string)=>m.actor.companyIds?.includes(id))):[]);
+    const own=new Set(showOwn?await assignedCollectorCompanies(c,m,companyIds):[]);
     const companies=[...new Set([...managed,...own])];
     if(!companies.length)return empty;
 
@@ -76,7 +76,10 @@ export async function collectionPerformance(c:any,m:any,cipher:any,filter:Perfor
     for(const attempt of attempts){
         const detail=cipher.open(attempt.payload_cipher);
         if(inPeriod(attempt.created_at)&&detail.actionKind!=='payment'&&!detail.appointmentMissed)
-            for(const row of destination(attempt.created_by,attempt.company_id))row.customers.add(attempt.customer_id);
+            for(const row of destination(attempt.created_by,attempt.company_id)){
+                row.attempts++;
+                row.customers.add(attempt.customer_id);
+            }
         if(attempt.next_at&&attempt.next_at.getTime()<=now&&inPeriod(attempt.next_at))
             appointments.push({attempt,targetId:detail.nextTaskId||attempt.task_id,due:attempt.next_at});
     }
