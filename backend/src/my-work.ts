@@ -38,22 +38,19 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
  requireOk(myAll.length<=10000,422,'registerTooLarge');decisions=decisions.filter((r:any)=>!r.operational);
  // Approval records lacking direct employee/department attribution are never assigned an invented scope.
  if(!actorDepartmentMatches||q.employeeId&&q.employeeId!==actorEmployee?.id||q.view==='others'||q.type&&q.type!=='approval')decisions=[];
+ const sharedCollections:any[]=[];
  const groupedCollectionsReady=ready&&await collectionAccountsReady(c);
  if(groupedCollectionsReady&&(!q.type||['collection_account','collection_invoice'].includes(q.type))){
   const companies=m.state.companies.filter((co:any)=>canTrackCollections(m,co.id)&&(!q.companyId||q.companyId===co.id)).map((co:any)=>co.id);
   const scopedCompanies=await assignedCollectorCompanies(c,m,m.state.companies
    .map((co:any)=>co.id).filter((id:string)=>!q.companyId||q.companyId===id));
-  const pending=q.view==='own'&&actorDepartmentMatches&&(!q.employeeId||q.employeeId===actorEmployee?.id)
-   ?(await collectionDispatchQueue(c,m,cipher,q.companyId)).pending:[];
-  const queueKeys=new Set(pending.map(account=>account.key));
+  const queue=q.view==='own'&&actorDepartmentMatches&&(!q.employeeId||q.employeeId===actorEmployee?.id)
+   ?await collectionDispatchQueue(c,m,cipher,q.companyId):null;
+  const queueKeys=new Set(queue?.pending.map(account=>account.key));
+  const collectorKeys=new Set(queue?.accounts.map(account=>account.key));
   const tasks=await accountTasks(c,cipher,[...new Set([...companies,...scopedCompanies])]);
-  const assignedAccounts=tasks.filter((task:any)=>scopedCompanies.includes(task.company_id)&&task.user_id===m.actor.id&&
-   !['Completed','Closed'].includes(task.state)).map((task:any)=>({companyId:task.company_id,customerId:task.source_id,currency:task.details.currency}));
   const accounts=new Map((await dueCollectionAccounts(c,m,cipher,companies,date)).map(account=>[account.key,account]));
-  for(const account of assignedAccounts.length?await dueCollectionAccounts(c,m,cipher,scopedCompanies,date,undefined,assignedAccounts):[]){
-   if(assignedAccounts.some((row:any)=>row.companyId===account.companyId&&row.customerId===account.customerId&&row.currency===account.currency))accounts.set(account.key,account);
-  }
-  for(const account of pending)accounts.set(account.key,account);
+  for(const account of queue?.accounts||[])accounts.set(account.key,account);
   const active=new Map<string,any>();
   for(const task of tasks){
    if(!active.has(task.details.accountKey)&&!['Completed','Closed'].includes(task.state)&&task.employee_state!=='Inactive'&&
@@ -62,15 +59,18 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   const related=new Set<string>();
   for(const account of accounts.values()){
    const task=active.get(account.key),manager=canAssignCollections(m,account.companyId),owned=task?.user_id===m.actor.id,claimable=!task&&queueKeys.has(account.key);
-   if(!owned&&!claimable&&(!manager||task&&q.view==='own')||q.view==='others'&&owned||
+   const shared=!!task&&!owned&&collectorKeys.has(account.key);
+   if(!owned&&!claimable&&!shared&&(!manager||task&&q.view==='own')||q.view==='others'&&owned||
       q.employeeId&&q.employeeId!==(claimable?actorEmployee?.id:task?.employee_id)||q.departmentId&&!claimable&&employees.find((e:any)=>e.id===task?.employee_id)?.department_id!==q.departmentId)continue;
    const dueOn=task?.details.dueAt?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(task.details.dueAt)):account.dueOn;
    if(q.from&&dueOn<q.from||q.to&&dueOn>q.to||q.dueOn&&dueOn!==q.dueOn||q.priority==='high'||q.state&&q.state!==(task?'Open':'AwaitingAssignment'))continue;
    const {invoices,...details}=account;
    for(const invoice of invoices)related.add(invoice.id);
+   const employee=task?cipher.open(task.employee_payload_cipher):null;
    const row={...details,id:task?.id||account.key,sourceType:'collection_account',title:'متابعة تحصيل / Collection follow-up',
-    state:task?'Open':'AwaitingAssignment',own:owned,claimable,employeeId:task?.employee_id||null,
-    createdAt:task?.created_at||null,dueOn,dueAt:task?.details.dueAt,dispatchIdle:task?.details.dispatchIdle,lastOutcome:task?.details.lastOutcome,priority:'normal'};
+    state:task?'Open':'AwaitingAssignment',own:owned,claimable,shared,assignee:employee&&{nameAr:employee.nameAr,nameEn:employee.nameEn},employeeId:task?.employee_id||null,
+    createdAt:task?.created_at||null,dueOn,dueAt:task?.details.dueAt,dispatchIdle:task?.details.dispatchIdle,lastOutcome:task?.details.lastOutcome,lastAction:task?(task.details.lastOutcome?'collection_contact':'collection_started'):null,priority:'normal'};
+   if(shared||!task){sharedCollections.push(row);continue;}
    myAll.push(row);
    if(!future(row)&&!row.dispatchIdle)myOpen.push(row);
   }
@@ -78,7 +78,8 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
    for(let index=list.length-1;index>=0;index--)if(list[index].sourceType==='collection_invoice'&&related.has(list[index].sourceId))list.splice(index,1);
   }
  }
- const groups:any={all:[...decisions.map((r:any)=>({...r,kind:'approval',own:true})),...myAll,...doneApprovals],completedCollections:(myAll||[]).filter((r:any)=>isCollection(r)&&['Completed','Closed'].includes(r.state)),decisions,today:myOpen.filter((r:any)=>r.dueOn===date),overdue:myOpen.filter((r:any)=>r.dueOn<date),collections:(myAll||[]).filter((r:any)=>isCollection(r)&&!['Completed','Closed'].includes(r.state)&&(!r.dispatchIdle||!r.own)&&(r.sourceType==='collection_account'?(!r.own||!future(r)):q.state||!future(r))),delegated:myOpen.filter((r:any)=>r.delegated),completed:[...(myAll||[]).filter((r:any)=>['Completed','Closed'].includes(r.state)),...doneApprovals]};
+ const groups:any={all:[...decisions.map((r:any)=>({...r,kind:'approval',own:true})),...myAll,...doneApprovals],completedCollections:(myAll||[]).filter((r:any)=>isCollection(r)&&['Completed','Closed'].includes(r.state)),decisions,today:myOpen.filter((r:any)=>r.dueOn===date),overdue:myOpen.filter((r:any)=>r.dueOn<date),collections:(myAll||[]).filter((r:any)=>isCollection(r)&&!['Completed','Closed'].includes(r.state)&&(r.sourceType==='collection_account'?(!r.own||!future(r)):(!r.dispatchIdle||!r.own)&&(q.state||!future(r)))),delegated:myOpen.filter((r:any)=>r.delegated),completed:[...(myAll||[]).filter((r:any)=>['Completed','Closed'].includes(r.state)),...doneApprovals]};
+ groups.collections.push(...sharedCollections);
  groups.collections.sort((a:any,b:any)=>
   Number(!!b.dueAt&&b.own)-Number(!!a.dueAt&&a.own)||String(a.dueAt||a.dueOn).localeCompare(String(b.dueAt||b.dueOn)));
  const counts:any={decisions:decisions.length};for(const k of ['today','overdue','collections','delegated','completed'])counts[k]=ready?groups[k].length:null;

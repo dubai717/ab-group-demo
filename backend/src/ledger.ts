@@ -1,4 +1,5 @@
 import {collectionTaskGrant} from './collector-access.js';
+import {closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
 import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
@@ -842,7 +843,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         // Invoices are immutable: serialize allocation without requesting UPDATE privileges.
         for(const invoiceId of d.invoices.map(x=>x.invoiceId).sort())await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':invoice-allocation:'+invoiceId]);
         const amount=L.money(d.invoices.reduce((n,x)=>n+L.units(x.amount),0n));
-        return collect(c,m,s,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,method:'cash',mode:'manual',amount,items:[],reason:'Explicit invoice collection; actual cash confirmed'},false,d.invoices,false,false,!!d.taskId);
+        const result=await collect(c,m,s,{companyId:d.companyId,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,method:'cash',mode:'manual',amount,items:[],reason:'Explicit invoice collection; actual cash confirmed'},false,d.invoices,false,false,!!d.taskId);
+        if(d.taskId){
+            const accounts=await dueCollectionAccounts(c,m,cipher,[d.companyId],today(),d.customerId,[d]);
+            if(!accounts.some(account=>account.currency===d.currency))await closeCollectionTask(c,d.taskId);
+        }
+        return result;
     }));
     const collectionRegister = z.enum(['collect','deposits']);
     const registerCompanies = (m:any) => m.state.companies.filter((co:any)=>financeRight(m,'ledger_view',co.id));

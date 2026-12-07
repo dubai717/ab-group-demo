@@ -38,7 +38,7 @@ export async function dueCollectionAccounts(c:any,m:any,cipher:any,companies:str
 }
 
 export async function accountTasks(c:any,cipher:any,companies:string[]){
-    const {rows}=await c.query(`select t.*,e.user_id,e.manager_id,e.state employee_state,cu.company_id customer_company_id,u.status user_status from ab.tasks t
+    const {rows}=await c.query(`select t.*,e.user_id,e.manager_id,e.state employee_state,e.payload_cipher employee_payload_cipher,cu.company_id customer_company_id,u.status user_status from ab.tasks t
         join ab.hr_employees e on e.id=t.employee_id join ab.customers cu on cu.id=t.source_id left join ab.users u on u.id=e.user_id
         where t.source_type='collection_account' and t.company_id=any($1::uuid[]) order by t.task_number desc`,[companies]);
     return rows.map((row:any)=>({...row,details:cipher.open(row.payload_cipher)}));
@@ -75,22 +75,25 @@ export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any
         details:{accountKey:account.key,currency:account.currency}},delegated?employee:undefined);
 }
 
+export async function closeCollectionTask(c:any,id:string){
+    await c.query("update ab.tasks set state='Closed',completed_at=now(),revision=revision+1 where id=$1 and state not in ('Closed','Completed')",[id]);
+}
+
 export async function syncCollectionAccounts(c:any,m:any,s:any,cipher:any,companyId:string,asOf=today()){
     if(!canAssignCollections(m,companyId)||!await collectionAccountsReady(c))return;
     const accounts=await dueCollectionAccounts(c,m,cipher,[companyId],asOf),byKey=new Map(accounts.map(a=>[a.key,a]));
     const tasks=await accountTasks(c,cipher,[companyId]);
     for(const row of tasks.filter((r:any)=>!['Completed','Closed'].includes(r.state))){
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':collection-account:'+row.details.accountKey]);
-        if(!byKey.has(row.details.accountKey)&&customerCan(m,"view",row.customer_company_id))await c.query("update ab.tasks set state='Closed',completed_at=now(),revision=revision+1 where id=$1 and state not in ('Closed','Completed')",[row.id]);
+        if(!byKey.has(row.details.accountKey)&&customerCan(m,"view",row.customer_company_id))await closeCollectionTask(c,row.id);
     }
     const legacy=(await c.query(`select source_id,employee_id from ab.tasks where company_id=$1 and source_type='collection_invoice'
         and state not in ('Completed','Closed')`,[companyId])).rows;
     const assignees=new Map(legacy.map((r:any)=>[r.source_id,r.employee_id]));
     for(const account of accounts){
         if(tasks.some((r:any)=>r.details.accountKey===account.key&&!['Completed','Closed'].includes(r.state)))continue;
-        const historical=tasks.find((r:any)=>r.details.accountKey===account.key)?.employee_id;
         const eligible=[...new Set(account.invoices.map((r:any)=>assignees.get(r.id)).filter(Boolean))];
-        const key=historical||(eligible.length===1?eligible[0]:null);
+        const key=eligible.length===1?eligible[0]:null;
         if(!key)continue;
         const employee=(await c.query("select user_id,state from ab.hr_employees where id=$1",[key])).rows[0];
         const actor=m.state.users.find((u:any)=>u.id===employee?.user_id);

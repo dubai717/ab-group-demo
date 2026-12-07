@@ -29,7 +29,7 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             }};
         };
         const a=await staff('Fast collector'),b=await staff('Second collector'),idle=await staff('Idle collector');
-        const day=today(),customers=[];
+        const day=today(),customers:string[]=[];
         for(let i=0;i<5;i++){
             const customerId=(await f.req('POST','/api/customers',{profile:{companyId:f.co1,fullName:'Dispatch synthetic '+i,type:'owner',status:'Active',
                 phones:[{id:'test-phone',number:'+97150000021'+i,status:'valid'}]}})).id;
@@ -37,8 +37,32 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             await f.bill('300',f.items.loan,{customerId,issuedOn:'2026-01-01',dueOn:'2026-01-0'+(i+1)});
         }
         await f.bill('300',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:day,dueOn:day});
-        const dispatch=(staff:typeof a)=>staff.request('POST','/api/collections/dispatch',{});
-        const [first,second]=await Promise.all([dispatch(a),dispatch(b)]);
+        const dispatch=(staff:typeof a,customerId?:string)=>staff.request('POST','/api/collections/dispatch',
+            customerId?{account:{companyId:f.co1,customerId,currency:'AED'}}:{});
+        const workList=(staff:typeof a)=>staff.request('GET','/api/my-work?bucket=collections');
+        for(const staff of [a,b]){
+            const before=await workList(staff);
+            assert(before.rows.some((row:any)=>row.customerId===customers[0]&&row.claimable));
+            assert(before.rows.some((row:any)=>row.customerId===customers[1]&&row.claimable));
+            assert(!before.rows.some((row:any)=>row.companyId===f.co2));
+            assert.equal(before.performance.collectionTasks,0);
+        }
+        const claims=await Promise.all([dispatch(a,customers[0]),dispatch(b,customers[0])]);
+        assert.equal(claims.filter(result=>result.taskId).length,1);
+        const winner=claims[0].taskId?a:b, other=winner===a?b:a;
+        const won=claims.find(result=>result.taskId), lost=claims.find(result=>!result.taskId);
+        const winnerName=winner===a?'Fast collector':'Second collector';
+        assert.equal(lost.assignedTo.nameEn,winnerName);
+        const remaining=await workList(other);
+        assert(remaining.rows.some((row:any)=>row.customerId===customers[0]&&row.shared&&row.assignee.nameEn===winnerName));
+        assert(remaining.rows.some((row:any)=>row.customerId===customers[1]&&row.claimable));
+        assert.equal(remaining.performance.collectionTasks,0);
+        assert.equal((await workList(winner)).performance.collectionTasks,1);
+        // Stabilize the identities for the existing performance assertions.
+        if(winner===b)
+            await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:customers[0],currency:'AED',employeeId:a.employee.id});
+        const first=await dispatch(a,customers[0]),second=await dispatch(b,customers[1]);
+        assert.equal(first.taskId,won.taskId);
         assert(first.taskId&&second.taskId&&first.taskId!==second.taskId);
         const details=(staff:typeof a,id:string)=>staff.request('GET','/api/collections/tasks/'+id);
         const firstDetails=await details(a,first.taskId),secondDetails=await details(b,second.taskId);
@@ -47,10 +71,12 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         const contact=(staff:typeof a,id:string,fields:any={})=>staff.request('POST','/api/collections/tasks/'+id+'/attempts',
             {chainVersion:2,phoneId:'test-phone',outcome:'answered',note:'Synthetic call',...fields});
         const follow=await contact(a,first.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'payment'});
-        assert(follow.nextTaskId&&follow.nextTaskId!==first.taskId);
-        assert.equal((await details(a,follow.nextTaskId)).customer.id,customers[2]);
-        const receipt=(await details(a,follow.nextTaskId)).receiptInvoices[0];
-        await a.request('POST','/api/ledger/collections/invoices',{taskId:follow.nextTaskId,companyId:f.co1,
+        assert.equal(follow.nextTaskId,null);
+        assert((await workList(b)).rows.some((row:any)=>row.id===first.taskId&&row.shared&&row.lastOutcome==='answered'));
+        const third=await dispatch(a,customers[2]);
+        assert.equal((await details(a,third.taskId)).customer.id,customers[2]);
+        const receipt=(await details(a,third.taskId)).receiptInvoices[0];
+        await a.request('POST','/api/ledger/collections/invoices',{taskId:third.taskId,companyId:f.co1,
             customerId:customers[2],currency:'AED',receivedOn:day,actualCashReceived:true,invoices:[{invoiceId:receipt.id,amount:'100'}]});
         assert(!(await a.request('GET','/api/my-work?bucket=collections')).rows.some((row:any)=>row.id===first.taskId));
         const cipher=security(f.secret.key);
@@ -65,10 +91,12 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             finally{await f.admin.query('alter table ab.collection_attempts enable trigger immutable_history');}
         };
         await ageAppointment(first.taskId,follow.id,60_000);
-        assert.equal((await contact(a,follow.nextTaskId)).nextTaskId,first.taskId);
+        assert((await workList(a)).rows.some((row:any)=>row.id===first.taskId&&row.own&&row.lastOutcome==='answered'));
+        assert.equal((await contact(a,third.taskId)).nextTaskId,first.taskId);
         assert.equal((await dispatch(b)).taskId,second.taskId);
-        const next=await contact(a,first.taskId);
-        assert.equal((await details(a,next.nextTaskId)).customer.id,customers[3]);
+        assert.equal((await contact(a,first.taskId)).nextTaskId,null);
+        const fourth=await dispatch(a,customers[3]);
+        assert.equal((await details(a,fourth.taskId)).customer.id,customers[3]);
         const missed=await contact(b,second.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'call'});
         await ageAppointment(second.taskId,missed.id,20*60_000);
         const yesterday=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(Date.now()-86400_000);
@@ -98,11 +126,24 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         assert.deepEqual(otherCompany.collectionTeamPerformance.rows,[]);
         assert(manager.rows.some((row:any)=>row.companyId===f.co2&&row.state==='AwaitingAssignment'));
         await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:customers[3],currency:'AED',employeeId:b.employee.id});
-        assert.equal((await details(b,next.nextTaskId)).task.id,next.nextTaskId);
+        assert.equal((await details(b,fourth.taskId)).task.id,fourth.taskId);
         await f.req('POST','/api/collections/account/assign',{companyId:f.co1,customerId:secondDetails.customer.id,currency:'AED',employeeId:a.employee.id});
         const afterTransfer=await f.req('GET','/api/my-work?bucket=collections'+period);
         assert.equal(afterTransfer.collectionTeamPerformance.rows.find((row:any)=>row.employeeId===b.employee.id).missed,1);
         assert.equal(afterTransfer.collectionTeamPerformance.rows.find((row:any)=>row.employeeId===a.employee.id).missed,0);
         assert.equal((await f.admin.query("select count(*)::int n from ab.collection_attempts where task_id=$1",[first.taskId])).rows[0].n,2);
+        await f.bill('300',f.items.loan,{customerId:customers[0],issuedOn:'2026-02-01',dueOn:'2026-02-01'});
+        const carried=(await workList(a)).rows.find((row:any)=>row.customerId===customers[0]);
+        assert.equal(carried.id,first.taskId);
+        assert.equal(carried.outstanding,'600.000');
+        const invoices=(await details(a,first.taskId)).receiptInvoices;
+        assert.equal(invoices.length,2);
+        await a.request('POST','/api/ledger/collections/invoices',{taskId:first.taskId,companyId:f.co1,
+            customerId:customers[0],currency:'AED',receivedOn:day,actualCashReceived:true,
+            invoices:invoices.map((invoice:any)=>({invoiceId:invoice.id,amount:invoice.outstanding}))});
+        for(const staff of [a,b])assert(!(await workList(staff)).rows.some((row:any)=>row.customerId===customers[0]));
+        const settled=await details(a,first.taskId);
+        assert.equal(settled.task.state,'Closed');
+        assert.equal(settled.attempts.length,2);
     }finally{await f.close();}
 });
