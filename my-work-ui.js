@@ -6,6 +6,11 @@
   bucket='collections';
   render();
  }
+ async function claimCollection(row){
+  const {companyId,customerId,currency}=row;
+  const result=await CenterForms.api('collections/dispatch','POST',{account:{companyId,customerId,currency}},crypto.randomUUID());
+  return result.taskId;
+ }
  async function checkCollectionNotice(){
   const current=globalThis.ABCentral;
   const identity=current?.enabled&&current.actor&&!current.viewAs&&current.actor.roleId!=='owner'
@@ -26,12 +31,36 @@
    dialog.innerHTML=`<h2 id="collection-due-notice-title">${t('مهام التحصيل المستحقة','Due collection tasks')}</h2>
     <p>${t('عدد المتابعات المستحقة','Follow-ups due')} · ${new Intl.NumberFormat(getLocale()).format(dueCollectionCount)}</p>
     <div class="record-action-row">
-     <button type="button" class="primary-btn" data-open-collection-work>${t('فتح متابعات التحصيل','Open collection follow-ups')}</button>
+     <button type="button" class="primary-btn" data-start-collection>${t('بدء المتابعة','Start follow-up')}</button>
+     <button type="button" class="secondary-btn" data-open-collection-work>${t('فتح متابعات التحصيل','Open collection follow-ups')}</button>
      <form method="dialog"><button type="submit" class="secondary-btn">${t('إغلاق','Close')}</button></form>
-    </div>`;
+    </div><p role="status" data-collection-notice-status hidden></p>`;
    document.body.append(dialog);
    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
    dialog.querySelector('[data-open-collection-work]').onclick=()=>{dialog.close();openCollections();};
+   const start=dialog.querySelector('[data-start-collection]');
+   const status=dialog.querySelector('[data-collection-notice-status]');
+   start.onclick=async()=>{
+    start.disabled=true;
+    status.hidden=true;
+    status.textContent='';
+    try{
+     const {rows}=await CenterForms.api('my-work?view=own&bucket=collections');
+     if(identity!==noticeSession||!dialog.open||current.viewAs)return;
+     const row=rows.find(row=>row.own||row.claimable);
+     const taskId=row?.claimable?await claimCollection(row):row?.id;
+     if(identity!==noticeSession||!dialog.open||current.viewAs)return;
+     if(taskId&&await CollectionUI.open(taskId,{dueOnly:true})){
+      dialog.close();
+      return;
+     }
+     status.textContent=t('تغيّرت المتابعات المستحقة. افتح القائمة لعرض آخر تحديث.','Due follow-ups have changed. Open the list to see the latest status.');
+    }catch{
+     status.textContent=t('تعذّر فتح المتابعة. حاول مرة أخرى.','Could not open the follow-up. Try again.');
+    }finally{
+     if(dialog.open){start.disabled=false;status.hidden=!status.textContent;}
+    }
+   };
    dialog.show();
   }catch{if(identity===noticeSession)noticeChecked=false;}
  }
@@ -85,9 +114,8 @@
    }catch(err){host.querySelector('[data-work-collection-sync-error]').textContent=err.message;}
    finally{button.disabled=false;}
   });host.querySelector('[data-work-reset]')?.addEventListener('click',()=>{filters={view:'own'};bucket='all';return refresh();});clearTimeout(refreshTimer);const node=host.querySelector('#my-work');const schedule=()=>{refreshTimer=setTimeout(async()=>{if(!node?.isConnected||!['dashboard','tasks'].includes(app.state.currentPage))return;if(document.visibilityState==='visible'&&!loading&&!document.querySelector('dialog[open]:not([hidden])'))await refresh();else schedule();},60000);};if(node)schedule();host.querySelector('[data-work-collection-report]')?.addEventListener('click',()=>CollectionUI.report(data.filters.collectionCompanies,data.filters.employees,filters.employeeId||''));host.querySelectorAll('[data-work-employee]').forEach(n=>n.onclick=()=>{filters={...filters,employeeId:n.dataset.workEmployee,view:'all'};bucket='all';return refresh();});host.querySelectorAll('[data-work-notice]').forEach(n=>n.onclick=async()=>{n.disabled=true;try{const r=data.notices.find(r=>r.id===n.dataset.workNotice);await CenterForms.api('notifications/'+r.id+'/read','POST',{},crypto.randomUUID());if(r.source==='collection')await CollectionUI.open(r.entityId);else if(r.source==='vehicle')await VehicleUI.openNotification(r.entityId);else if(r.source==='customer')await CustomerUI.open(r.entityId);else if(r.source==='personnel')await PersonnelUI.openNotification(r.entityId);else{app.state.currentPage='notifications';render();}if(['dashboard','tasks'].includes(app.state.currentPage))await refresh();}catch(err){alert(err.message);}finally{n.disabled=false;}});host.querySelector('[data-work-collection-rate]')?.addEventListener('click',()=>{bucket='completedCollections';return refresh();});host.querySelector('[data-work-refresh]')?.addEventListener('click',()=>refresh());host.querySelectorAll('[data-work-bucket]').forEach(n=>n.onclick=()=>{bucket=n.dataset.workBucket;return refresh();});host.querySelectorAll('[data-work-filter]').forEach(n=>n.onchange=()=>{filters[n.dataset.workFilter]=n.value;if(n.dataset.workFilter==='employeeId'&&n.value)filters.view='all';return refresh();});host.querySelectorAll('[data-work-open]').forEach(n=>n.onclick=async()=>{if(loading)return;n.disabled=true;try{const r=data.rows.find(r=>r.id===n.dataset.workOpen);if(r.sourceType==='service_request_draft'){const c=await CenterForms.api('customers/'+r.customerId),draft=(await CenterForms.api('customers/'+r.customerId+'/request-drafts')).rows.find(d=>d.id===r.sourceId);if(!draft)throw Error('notFound');await CustomerUI.open(c.id);await CustomerRequestsUI.choose(c,draft);}else if(r.sourceType==='customer_service_request'&&r.customerId){await CustomerUI.open(r.customerId);await CustomerRequestsUI.open(await CenterForms.api('customers/'+r.customerId),r.sourceId);}else if(r.decision?.style==='fundsReceipt')await VehicleUI.openNotification(r.sourceId);else if(r.kind==='approval'||bucket==='decisions')await BusinessCenters.openDecision(r.key);else if(r.sourceType?.startsWith('vehicle_'))await VehicleUI.openNotification(r.sourceId);else if(r.claimable){
-   const {companyId,customerId,currency}=r;
-   const result=await CenterForms.api('collections/dispatch','POST',{account:{companyId,customerId,currency}},crypto.randomUUID());
-   if(result.taskId){await CollectionUI.open(result.taskId);await refresh();}
+   const taskId=await claimCollection(r);
+   if(taskId&&await CollectionUI.open(taskId,{dueOnly:true})){await refresh();}
    else{await refresh();alert(t('هذه المتابعة لم تعد متاحة. تم تحديث القائمة.','This follow-up is no longer available. The list has been updated.'));}
   }else if(r.sourceType==='collection_account'&&r.state==='AwaitingAssignment')await CollectionUI.openAssignment(r);else if(['collection_account','collection_invoice'].includes(r.sourceType))await CollectionUI.open(r.id);else await PersonnelUI.openTask(r.id);}catch(err){alert(err.message);}finally{n.disabled=false;}});}
  async function refresh(){if(loading)return;document.querySelectorAll('#my-work button,#my-work input,#my-work select').forEach(n=>n.disabled=true);await load();if(['dashboard','tasks'].includes(app.state.currentPage))render();}
