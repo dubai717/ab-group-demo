@@ -8,8 +8,8 @@
  }
  async function checkCollectionNotice(){
   const current=globalThis.ABCentral;
-  const identity=current?.enabled&&current.actor&&current.actor.roleId!=='owner'
-   ?[current.actor.id,current.csrf,Boolean(current.viewAs)].join(':'):'';
+  const identity=current?.enabled&&current.actor&&!current.viewAs&&current.actor.roleId!=='owner'
+   ?[current.actor.id,current.csrf].join(':'):'';
   if(identity!==noticeSession){
    noticeSession=identity;noticeChecked=false;
    document.querySelector('#collection-due-notice')?.close();
