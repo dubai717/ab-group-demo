@@ -1,6 +1,6 @@
 import {collectionDispatchQueue,dispatchCollection} from './collection-dispatch.js';
-import {assignedCollectorCompanies,collectionTaskGrant} from './collector-access.js';
-import {canAssignCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
+import {assignedCollectorCompanies,collectionTaskGrant,collectionTeamTask} from './collector-access.js';
+import {canAssignCollections,canTrackCollections,eligibleCollector,collectionKey,dueCollectionAccounts,ensureAccountTask,syncCollectionAccounts} from './collection-accounts.js';
 import {recordChain,contactResults} from './collection-chain.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -38,6 +38,12 @@ async function bill(c: any, m: any, id: string, assignedCompany?:string) {
     const result = r.vehicle_id ? (await vehicleInvoices(c, r.vehicle_id)).find((i: any) => i.id === r.id) : (await invoices(c, {companyId:r.company_id,invoiceIds:[r.id]})).find((i:any)=>i.id===r.id);
     requireOk(result,404,'notFound'); return {...result,legalOutstanding:result.legalOutstanding ?? V.money(V.units(result.amount)-V.units(result.paid)-V.units(result.credited || '0')),invoiceNumber:result.invoiceNumber || String(result.invoice_number),dueOn:result.dueOn || result.due_on.toISOString().slice(0,10)};
 }
+async function collectionNotice(c:any,s:any,companyId:string,userId:string,taskId:string,kind:string,key:string){
+    await c.query(`insert into ab.finance_notifications(id,tenant_id,company_id,user_id,action,event_key,entity_id)
+      values($1,$2,$3,$4,$5,$6,$7) on conflict(tenant_id,user_id,event_key) do nothing`,
+      [randomUUID(),s.tenant_id,companyId,userId,'collection:'+kind,'collection:'+key,taskId]);
+}
+
 export function registerCollectionFollowup(app: any, call: any, cipher: any) {
     const route = (fn: any) => call(async (c: any, m: any, s: any, req: any) => {
         requireOk((await c.query("select to_regclass('ab.collection_attempts') ok")).rows[0].ok, 503, 'collectionFollowupMigrationPending');
@@ -109,24 +115,88 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         requireOk(e && (e.user_id === m.actor.id || taskRight(m, 'assign', i.company_id)), 403, 'assignmentDenied');
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
     }));
+    async function transferCandidates(c:any,m:any,cipher:any,t:any){
+        const result=[];
+        const employees=(await c.query("select id,user_id,payload_cipher from ab.hr_employees where user_id is not null and id<>$1",[t.employee_id])).rows;
+        for(const employee of employees){
+            const actor=m.state.users.find((user:any)=>user.id===employee.user_id);
+            if(!actor||!(await assignedCollectorCompanies(c,{...m,actor},[t.company_id])).length)continue;
+            const {nameAr,nameEn}=cipher.open(employee.payload_cipher);
+            result.push({id:employee.id,userId:employee.user_id,nameAr,nameEn});
+        }
+        return result;
+    }
+    const openForTransfer=async(c:any,m:any,id:string)=>{
+        await c.query('select id from ab.tasks where id=$1 for update',[id]);
+        const t=await collectionTeamTask(c,m,id);
+        requireOk(!['Completed','Closed'].includes(t.state)&&await groupedAccount(c,m,t,true),409,'taskTerminal');
+        return t;
+    };
+    app.get('/api/collections/tasks/:id/transfer-options',route(async(c:any,m:any,_s:any,req:any)=>{
+        const t=await collectionTeamTask(c,m,uuid.parse(req.params.id));
+        requireOk(t.user_id===m.actor.id);
+        return {employees:(await transferCandidates(c,m,cipher,t)).map(({userId,...employee})=>employee)};
+    }));
+    app.post('/api/collections/tasks/:id/request-transfer',route(async(c:any,m:any,s:any,req:any)=>{
+        const {employeeId}=z.object({employeeId:uuid}).strict().parse(req.body);
+        const t=await openForTransfer(c,m,uuid.parse(req.params.id));
+        requireOk(t.user_id===m.actor.id);
+        const target=(await transferCandidates(c,m,cipher,t)).find(employee=>employee.id===employeeId);
+        requireOk(target,422,'invalidAssignment');
+        const transferRequest={id:randomUUID(),from:t.employee_id,to:employeeId};
+        await c.query('update ab.tasks set payload_cipher=$2,revision=revision+1 where id=$1',
+            [t.id,cipher.seal({...cipher.open(t.payload_cipher),transferRequest})]);
+        await taskEvent(c,cipher,s,t.id,'collection_transfer_requested',transferRequest);
+        await collectionNotice(c,s,t.company_id,target!.userId,t.id,'transfer_requested',transferRequest.id);
+        return {requested:true};
+    }));
+    app.post('/api/collections/tasks/:id/accept-transfer',route(async(c:any,m:any,s:any,req:any)=>{
+        const {transferId}=z.object({transferId:uuid}).strict().parse(req.body);
+        const t=await openForTransfer(c,m,uuid.parse(req.params.id));
+        const detail=cipher.open(t.payload_cipher),pending=detail.transferRequest;
+        requireOk(pending?.id===transferId&&pending.from===t.employee_id,409,'transferChanged');
+        const target=(await transferCandidates(c,m,cipher,t)).find(employee=>employee.id===pending.to);
+        requireOk(target?.userId===m.actor.id);
+        await c.query('update ab.tasks set employee_id=$2,payload_cipher=$3,revision=revision+1 where id=$1',
+            [t.id,pending.to,cipher.seal({...detail,transferRequest:null})]);
+        await taskEvent(c,cipher,s,t.id,'collection_reassigned',{from:t.employee_id,to:pending.to,transferId});
+        return {taskId:t.id};
+    }));
     app.get('/api/collections/tasks/:id', route(async (c: any, m: any, _s: any, req: any) => {
-        const {task:t,assigned}=await collectionTaskGrant(c,m,uuid.parse(req.params.id));
+        const taskId=uuid.parse(req.params.id);
+        const collaborative=req.query?.collaborate==='true';
+        const access=collaborative?{task:await collectionTeamTask(c,m,taskId),assigned:false}:await collectionTaskGrant(c,m,taskId);
+        const {task:t,assigned}=access;
+        const responsible=assigned||collaborative&&t.user_id===m.actor.id;
         if(t.source_type==='collection_account'){
-            const account=await groupedAccount(c,m,t,assigned),detail=cipher.open(t.payload_cipher);
+            const account=await groupedAccount(c,m,t,responsible||collaborative),detail=cipher.open(t.payload_cipher);
             const customer=(await c.query('select id,company_id,file_number,payload_cipher from ab.customers where id=$1',[t.source_id])).rows[0];
-            requireOk(customer&&(assigned||customerCan(m,'view',customer.company_id)));
+            requireOk(customer&&(responsible||collaborative||customerCan(m,'view',customer.company_id)));
             const p=cipher.open(customer.payload_cipher),outstanding=account?.outstanding||'0.000';
             const attempts=(await c.query('select * from ab.collection_attempts where task_id=$1 order by created_at,id',[t.id])).rows;
-            return {canOpenCustomer:customerCan(m,'view',customer.company_id),
-                canRecordReceipt:assigned&&financeRight(m,'ledger_collect',t.company_id)&&!!account&&!['Closed','Completed'].includes(t.state),
-                receiptInvoices:assigned&&financeRight(m,'ledger_collect',t.company_id)?account?.invoices.map((row:{id:string;invoiceNumber:string;outstanding:string})=>({id:row.id,number:row.invoiceNumber,outstanding:row.outstanding})):[],
+            const canReceipt=(responsible||canTrackCollections(m,t.company_id))&&financeRight(m,'ledger_collect',t.company_id);
+            const actorEmployee=collaborative?(await c.query('select id from ab.hr_employees where user_id=$1',[m.actor.id])).rows[0]:null;
+            const incoming=detail.transferRequest?.to===actorEmployee?.id&&detail.transferRequest?.from===t.employee_id?detail.transferRequest.id:null;
+            const attemptUsers=[...new Set(attempts.map((attempt:any)=>attempt.created_by))];
+            const authors=new Map<string,{nameAr?:string;nameEn?:string}>();
+            if(attemptUsers.length){
+                const staff=(await c.query('select user_id,payload_cipher from ab.hr_employees where user_id=any($1::uuid[])',[attemptUsers])).rows;
+                for(const employee of staff){
+                    const {nameAr,nameEn}=cipher.open(employee.payload_cipher);
+                    authors.set(employee.user_id,{nameAr,nameEn});
+                }
+            }
+            return {canOpenCustomer:customerCan(m,'view',customer.company_id),collaborative:collaborative&&!responsible,
+                canRequestTransfer:responsible&&!!account,transferId:incoming,
+                canRecordReceipt:canReceipt&&!!account&&!['Closed','Completed'].includes(t.state),
+                receiptInvoices:canReceipt?account?.invoices.map((row:{id:string;invoiceNumber:string;outstanding:string})=>({id:row.id,number:row.invoiceNumber,outstanding:row.outstanding})):[],
                 canReassign:canAssignCollections(m,t.company_id)&&!!account,companyId:t.company_id,account:{outstanding,currency:detail.currency,vehicleCount:account?.vehicleCount||0,vehicles:account?.vehicles||[]},
                 customer:{id:customer.id,number:String(customer.file_number),name:p.fullName,
                     phones:(p.phones||[]).filter((x:any)=>x.status==='valid').map((x:any)=>({id:x.id,number:x.number}))},
-                task:{...detail,id:t.id,number:String(t.task_number),state:account?t.state:'Closed'},
+                task:{...detail,transferRequest:undefined,id:t.id,number:String(t.task_number),state:account?t.state:'Closed'},
                 invoice:{outstanding,currency:detail.currency},receipts:[],
                 configuration:{...await configuration(c,t.company_id),chainOutcomes:contactResults},
-                attempts:attempts.map((x:any)=>({...cipher.open(x.payload_cipher),id:x.id,outcome:x.outcome,taskNumber:String(t.task_number),createdAt:x.created_at,createdBy:x.created_by,nextAt:x.next_at}))};
+                attempts:attempts.map((x:any)=>({...cipher.open(x.payload_cipher),id:x.id,outcome:x.outcome,taskNumber:String(t.task_number),createdAt:x.created_at,createdBy:x.created_by,author:authors.get(x.created_by),nextAt:x.next_at}))};
         }
         requireOk(t.source_type === 'collection_invoice', 422, 'invalidTask');
         const i = await bill(c,m,t.source_id,assigned?t.company_id:undefined);
@@ -136,18 +206,22 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
     }));
     app.post('/api/collections/tasks/:id/attempts', route(async (c: any, m: any, s: any, req: any) => {
         await c.query('select id from ab.tasks where id=$1 for update',[uuid.parse(req.params.id)]);
-        const {task:t,assigned}=await collectionTaskGrant(c,m,uuid.parse(req.params.id));
+        const taskId=uuid.parse(req.params.id),collaborative=req.body?.collaborative===true;
+        const {task:t,assigned}=collaborative?{task:await collectionTeamTask(c,m,taskId),assigned:false}:await collectionTaskGrant(c,m,taskId);
         if(t.source_type==='collection_account'){
+            const supplemental=collaborative;
             requireOk(!['Completed','Closed'].includes(t.state),409,'taskTerminal');
-            const account=await groupedAccount(c,m,t,assigned);
+            const account=await groupedAccount(c,m,t,assigned||collaborative);
             requireOk(account,409,'invoiceSettled');
-            const d=z.object({chainVersion:z.literal(2),appointmentMissed:z.literal(false).optional(),phoneId:z.string().max(80),
+            const d=z.object({chainVersion:z.literal(2),collaborative:z.literal(true).optional(),appointmentMissed:z.literal(false).optional(),phoneId:z.string().max(80),
                 outcome:z.string().max(50),note:z.string().trim().max(2000).default(''),nextAt:z.iso.datetime({offset:true}).optional(),
                 followupType:z.enum(['payment','call','visit']).optional()}).strict().parse(req.body);
             const customer=(await c.query('select payload_cipher from ab.customers where id=$1',[account.customerId])).rows[0];
             requireOk(cipher.open(customer.payload_cipher).phones?.some((p:any)=>p.id===d.phoneId&&p.status==='valid'),422,'invalidPhone');
+            requireOk(!supplemental||!d.nextAt&&!d.followupType,422,'invalid');
             const result=await recordChain(c,m,s,cipher,t,{...account.invoices[0],customer_id:account.customerId,vehicle_id:account.invoices[0].vehicleId,
-                legalOutstanding:account.outstanding},d);
+                legalOutstanding:account.outstanding},d,supplemental);
+            if(supplemental&&t.user_id!==m.actor.id)await collectionNotice(c,s,t.company_id,t.user_id,t.id,'collaborative_contact',result.id);
             const queue=assigned?await collectionDispatchQueue(c,m,cipher):null;
             return {...result,nextTaskId:queue?.existing||null};
         }

@@ -21,10 +21,10 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             assert.equal(login.statusCode,200);
             const headers={origin:'http://127.0.0.1:3100','x-ab-request':'1',cookie:String(login.headers['set-cookie']).split(';')[0]};
             const boot=await f.app.inject({method:'GET',url:'/api/bootstrap',headers});
-            return {employee,request:async(method:any,url:string,payload?:any)=>{
+            return {employee,request:async(method:any,url:string,payload?:any,status=200,key=crypto.randomUUID())=>{
                 const response=await f.app.inject({method,url,payload,headers:{...headers,'x-csrf-token':boot.json().csrfToken,
-                    'idempotency-key':crypto.randomUUID()}});
-                assert.equal(response.statusCode,200,response.body);
+                    'idempotency-key':key}});
+                assert.equal(response.statusCode,status,response.body);
                 return response.json();
             }};
         };
@@ -47,6 +47,10 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             assert(!before.rows.some((row:any)=>row.companyId===f.co2));
             assert.equal(before.performance.collectionTasks,0);
         }
+        const unstarted=await f.req('GET','/api/my-work?view=all&includePerformance=true');
+        const backlog=unstarted.collectionTeamPerformance.companies.find((row:any)=>row.companyId===f.co1);
+        assert.equal(backlog.unstarted,5);
+        assert.equal(backlog.lateUnstarted,5);
         const claims=await Promise.all([dispatch(a,customers[0]),dispatch(b,customers[0])]);
         assert.equal(claims.filter(result=>result.taskId).length,1);
         const winner=claims[0].taskId?a:b, other=winner===a?b:a;
@@ -151,5 +155,52 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         const settled=await details(a,first.taskId);
         assert.equal(settled.task.state,'Closed');
         assert.equal(settled.attempts.length,2);
+        const linked=await dispatch(a,customers[4]);
+        const taskPath='/api/collections/tasks/'+linked.taskId;
+        const appointment=await contact(a,linked.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'call'});
+        await ageAppointment(linked.taskId,appointment.id,60_000);
+        const expectedDue=(await details(a,linked.taskId)).task.dueAt;
+        const extra=await b.request('POST',taskPath+'/attempts',{chainVersion:2,collaborative:true,
+            phoneId:'test-phone',outcome:'answered',note:'Reached by another collector'});
+        const afterCall=await details(a,linked.taskId);
+        assert.equal(afterCall.task.dueAt,expectedDue);
+        assert.equal(afterCall.attempts.length,2);
+        assert.equal(afterCall.attempts.at(-1).author.nameEn,'Second collector');
+        const ownDashboard=await a.request('GET','/api/my-work?includePerformance=true'+period);
+        assert.equal(ownDashboard.dashboardPerformance[0].collection.attempts,4);
+        assert.equal(ownDashboard.dashboardPerformance[0].collection.onTime,2);
+        await a.request('POST',taskPath+'/request-transfer',{employeeId:b.employee.id});
+        const incoming=(await b.request('GET',taskPath+'?collaborate=true')).transferId;
+        assert(incoming);
+        assert.equal((await details(a,linked.taskId)).task.dueAt,expectedDue);
+        await idle.request('POST',taskPath+'/accept-transfer',{transferId:incoming},403);
+        const acceptanceKey=crypto.randomUUID();
+        const accepted=await b.request('POST',taskPath+'/accept-transfer',{transferId:incoming},200,acceptanceKey);
+        assert.equal(accepted.taskId,linked.taskId);
+        assert.deepEqual(await b.request('POST',taskPath+'/accept-transfer',{transferId:incoming},200,acceptanceKey),accepted);
+        assert.equal((await details(b,linked.taskId)).task.dueAt,expectedDue);
+        await a.request('GET',taskPath,undefined,403);
+        const linkedInvoice=(await details(b,linked.taskId)).receiptInvoices[0];
+        const link=await f.req('GET','/api/ledger/collections/followup-link?'+new URLSearchParams({
+            companyId:f.co1,customerId:customers[4],currency:'AED'}));
+        assert.equal(link.taskId,linked.taskId);
+        assert(link.attempts.some((call:any)=>call.id===extra.id&&call.nameEn==='Second collector'));
+        const payment={taskId:linked.taskId,attemptId:extra.id,companyId:f.co1,customerId:customers[4],currency:'AED',
+            receivedOn:day,actualCashReceived:true,method:'cash',amount:'75',allocations:[{invoiceId:linkedInvoice.id,amount:'75'}]};
+        const paymentPath='/api/ledger/collections/register',receiptKey=crypto.randomUUID();
+        await f.req('POST',paymentPath,{...payment,attemptId:follow.id},422);
+        const posted=await f.req('POST',paymentPath,payment,200,receiptKey);
+        assert.deepEqual(await f.req('POST',paymentPath,payment,200,receiptKey),posted);
+        const team=await f.req('GET','/api/my-work?view=all&includePerformance=true'+period);
+        const credited=team.dashboardPerformance.find((row:any)=>row.id===b.employee.id).collection;
+        assert.deepEqual(credited.collected,[{currency:'AED',amount:'75.000'}]);
+        assert.equal(credited.received,2);
+        assert.equal(credited.attempts,2);
+        assert.equal(credited.answered,2);
+        assert.equal(credited.onTime,0);
+        assert.equal(team.collectionTeamPerformance.companies.find((r:any)=>r.companyId===f.co2).unstarted,1);
+        assert.deepEqual(team.collectionTeamPerformance.companies.find((r:any)=>r.companyId===f.co1).collected,
+            [{currency:'AED',amount:'775.000'}]);
+
     }finally{await f.close();}
 });

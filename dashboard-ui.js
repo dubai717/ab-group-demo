@@ -142,7 +142,7 @@
   if(department)params.set('departmentId',department);
   try{
    const result=await CenterForms.api('my-work?'+params);
-   return {...period,rows:result.dashboardPerformance||[]};
+   return {...period,rows:result.dashboardPerformance||[],team:result.collectionTeamPerformance};
   }catch{return {...period,error:true};}
  }
  function employeeGauges(performance){
@@ -159,14 +159,22 @@
     ${gauge(t('إنجاز المهام المستحقة','Due tasks completed'),tasks.completed,tasks.completed+tasks.remaining)}
     <small>${t('المنجزة','Completed')} ${e(number(tasks.completed))} · ${t('المتأخرة','Overdue')} ${e(number(tasks.overdue))}</small>
     ${collection?`${gauge(t('متابعات التحصيل في الموعد','Collection appointments on time'),collection.onTime,collection.scheduled)}
-     <small>${t('محاولات التواصل','Contact attempts')} ${e(number(collection.attempts))} · ${t('المواعيد الفائتة','Missed appointments')} ${e(number(collection.missed))}</small>`:''}
+     <small>${t('العملاء المستلمون','Customers received')} ${e(number(collection.received))} · ${t('محاولات التواصل','Contact attempts')} ${e(number(collection.attempts))} · ${t('ردّ العميل','Answered')} ${e(number(collection.answered))} · ${t('المواعيد الفائتة','Missed appointments')} ${e(number(collection.missed))}</small>
+     <small>${t('المواعيد المنفّذة في وقتها','Appointments kept on time')} ${e(number(collection.onTime))} / ${e(number(collection.scheduled))}</small>
+     <small>${t('المحصّل فعليًا','Confirmed collections')} ${collection.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>`:''}
    </article>`;
   }).join('');
+  const team=(performance.team?.companies||[]).map(row=>`<article><h3>${e(companyName(row.companyId))}</h3>
+   ${gauge(t('بدء المتابعة في الموعد','Follow-ups started on time'),row.startedOnTime,row.eligible)}
+   <small>${t('بدأت في الموعد','Started on time')} ${e(number(row.startedOnTime))} / ${e(number(row.eligible))}</small>
+   <small>${t('لم تبدأ المتابعة','Not started')} ${e(number(row.unstarted))} · ${t('تأخّر بدء المتابعة','Late starts pending')} ${e(number(row.lateUnstarted))}</small>
+   <small>${t('المحصّل فعليًا','Confirmed collections')} ${row.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>
+  </article>`).join('');
   const title=ABCentral.actor?.roleId==='owner'?t('أداء الموظفين خلال الفترة','Employee performance for the period'):t('أدائي خلال الفترة','My performance for the period');
   return `<section class="ab-board-module ab-board-wide" data-employee-performance><h2>${title}</h2>
    <p>${e(performance.from)} — ${e(performance.to)}</p>
    ${performance.error?`<p role="status">${t('تعذّر تحميل مؤشرات الأداء.','Unable to load performance metrics.')}</p>`:
-    cards?`<div class="ab-board-metrics">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
+    cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: ٥ مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics">${team}</div>`:''}<div class="ab-board-metrics">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
  }
  function dashboardModules(model,counts,readOnly=false){
   const overview=model.overview||{},reports=model.layout.sections.reports,charts=model.layout.sections.charts;

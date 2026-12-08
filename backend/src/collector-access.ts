@@ -28,3 +28,11 @@ export async function collectionTaskGrant(c:any,m:any,id:string){
     const assigned=t.user_id===m.actor.id&&(await assignedCollectorCompanies(c,m,[t.company_id])).includes(t.company_id);
     return {task:t,assigned};
 }
+
+// Team access is an explicit collection action, scoped to a currently authorized company.
+export async function collectionTeamTask(c:any,m:any,id:string){
+    const row=(await c.query(`select t.*,e.user_id from ab.tasks t join ab.hr_employees e on e.id=t.employee_id
+      where t.id=$1 and t.source_type='collection_account'`,[id])).rows[0];
+    requireOk(row&&(await assignedCollectorCompanies(c,m,[row.company_id])).includes(row.company_id),403,'denied');
+    return row;
+}

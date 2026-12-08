@@ -887,6 +887,10 @@
              <fieldset data-cr-cheque hidden><legend>${t('بيانات الشيك','Cheque details')}</legend>
                 ${[f('bankAccountId','حساب الإيداع','Deposit account','select','',state.data.banks.filter(bank=>bank.companyId===first.companyId)),
                     f('chequeNumber','رقم الشيك','Cheque number'),f('beneficiary','مقدم الشيك','Cheque payer'),...dateFields()].map(x=>field(x,'cr')).join('')}</fieldset>
+             <label data-cr-followup hidden>${t('ربط السند بالمتابعة أو المكالمة','Link receipt to follow-up or call')}
+              <select name="followupLink" class="input" disabled><option value="">${t('بدون ربط','No link')}</option></select>
+             </label>
+             <p data-cr-followup-error role="status" hidden></p>
              <details class="full"><summary>${t('تجاوز الأولوية بتفويض','Delegated priority override')}</summary>
                ${field(f('overridePriority','تجاوز الأولوية','Override priority','checkbox',false),'cr')}
                ${field(f('reason','سبب التجاوز','Override reason','text','',null,false),'cr')}</details>
@@ -904,6 +908,26 @@
         const controls=[...form.elements].filter(control=>control!==submit), inputs=grouped.map((_,index)=>form.elements['allocation-'+index]);
         let pending=saved,token=saved?.token||crypto.randomUUID(),busy=false;
         if(saved)for(const control of controls){const value=saved.values[control.name];if(control.type==='checkbox')control.checked=!!value;else if(value!==undefined)control.value=value;}
+        let followup=null,loadingFollowup=!saved;
+        if(!saved){
+            const query=new URLSearchParams({companyId:first.companyId,customerId:first.customerId,currency:first.currency});
+            void api('collections/followup-link?'+query).then(link=>{
+                if(!dialog.isConnected||busy||!link.taskId)return;
+                followup=link;
+                const select=form.elements.followupLink;
+                const person=row=>(getLocale()==='ar'?row.nameAr:row.nameEn)||row.nameAr||row.nameEn||'—';
+                select.add(new Option(t('المتابعة · ','Follow-up · ')+person(link.responsible),'task'));
+                for(const call of link.attempts)
+                    select.add(new Option(WorkspaceUI.dateTime(call.createdAt)+' · '+person(call),'call:'+call.id));
+                select.disabled=false;
+                form.querySelector('[data-cr-followup]').hidden=false;
+            }).catch(()=>{
+                const status=form.querySelector('[data-cr-followup-error]');
+                status.textContent=t('تعذّر جلب المتابعة. إذا حفظت الآن فسيُسجّل السند بدون ربط.',
+                    'Could not load the follow-up. Saving now records the receipt without a link.');
+                status.hidden=false;
+            }).finally(()=>{loadingFollowup=false;});
+        }
         const units=value=>/^\d{1,15}(\.\d{1,3})?$/.test(value)?L.units(value):0n;
         const update=()=>{
             for(const [part,method] of [['transfer','transfer'],['cheque','cheque']]){
@@ -938,13 +962,19 @@
         form.onsubmit=async event=>{
             event.preventDefault();
             if(busy)return;
+            if(loadingFollowup){
+                errorNode.textContent=t('جارٍ التحقق من المتابعة المرتبطة.','Checking for a linked follow-up.');
+                return;
+            }
             if(!pending&&!update()){errorNode.textContent=t('وزّع المبلغ المقبوض بالكامل دون تجاوز رصيد أي فاتورة.','Allocate the full amount without exceeding any invoice balance.');return;}
             const values=serialize(form),d=values;
             if(!pending&&d.method==='cash'&&state.data.deferredCompanies?.includes(first.companyId)&&
                 !confirm(t('هل استلمت المبلغ النقدي فعليًا؟','Did you actually receive the cash?')))return;
             const vehicle=rows.every(row=>row.vehicleId===first.vehicleId)?first.vehicleId:null;
             const payload=pending?.payload||{companyId:first.companyId,customerId:first.customerId,vehicleId:vehicle,currency:first.currency,
-                amount:d.amount,receivedOn:d.receivedOn,method:d.method,overridePriority:d.overridePriority,reason:d.reason||'',
+                amount:d.amount,receivedOn:d.receivedOn,method:d.method,
+                ...(followup&&d.followupLink?{taskId:followup.taskId,...(d.followupLink.startsWith('call:')?{attemptId:d.followupLink.slice(5)}:{})}:{}),
+                overridePriority:d.overridePriority,reason:d.reason||'',
                 ...(invoiceId?{allocations:[{invoiceId,amount:L.money(units(d.amount))}]}:{
                     groups:grouped.flatMap(({row},i)=>units(inputs[i].value)>0n?
                         [{itemId:row.itemId,vehicleId:row.vehicleId||null,amount:L.money(units(inputs[i].value))}]:[])}),

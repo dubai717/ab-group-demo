@@ -1,13 +1,17 @@
-import {canAssignCollections,collectionAccountsReady} from './collection-accounts.js';
+import {accountTasks,canAssignCollections,collectionAccountsReady,dueCollectionAccounts} from './collection-accounts.js';
 import {assignedCollectorCompanies} from './collector-access.js';
 import {L} from './ledger-domain.js';
+import {settings} from './personnel-domain.js';
 import {today} from './vehicle-domain.js';
 
 const graceMs=15*60_000;
-type PerformanceFilter={view?:'own'|'others'|'all';companyId?:string;employeeId?:string;departmentId?:string;from?:string;to?:string};
+const workdayEnd='17:00:00';
+type PerformanceFilter={includePerformance?:'true';view?:'own'|'others'|'all';companyId?:string;employeeId?:string;departmentId?:string;from?:string;to?:string};
 type Employee={id:string;user_id:string|null;department_id:string|null;payload_cipher:string};
 type Attempt={id:string;task_id:string;company_id:string;customer_id:string;created_by:string;created_at:Date;next_at:Date|null;payload_cipher:string};
 type Task={id:string;employee_id:string;completed_at:Date|null;state:string};
+type AccountTask={id:string;company_id:string;source_id:string;original_employee_id:string;created_at:Date;completed_at:Date|null;
+    details:{accountKey:string;firstDueOn?:string}};
 type AssignmentChange={task_id:string;created_at:Date;payload_cipher:string};
 
 function byTask<Row extends {task_id:string}>(rows:Row[]){
@@ -21,7 +25,7 @@ function byTask<Row extends {task_id:string}>(rows:Row[]){
 }
 
 function performanceRow(){
-    return {customers:new Set<string>(),attempts:0,scheduled:0,onTime:0,missed:0,collected:[] as {currency:string;amount:string}[]};
+    return {customers:new Set<string>(),received:new Set<string>(),attempts:0,answered:0,scheduled:0,onTime:0,missed:0,collected:[] as {currency:string;amount:string}[]};
 }
 
 export async function collectionPerformance(c:any,m:any,cipher:any,filter:PerformanceFilter,employees:Employee[]){
@@ -78,6 +82,7 @@ export async function collectionPerformance(c:any,m:any,cipher:any,filter:Perfor
         if(inPeriod(attempt.created_at)&&detail.actionKind!=='payment'&&!detail.appointmentMissed)
             for(const row of destination(attempt.created_by,attempt.company_id)){
                 row.attempts++;
+                if(detail.outcomeSnapshot?.id==='answered')row.answered++;
                 row.customers.add(attempt.customer_id);
             }
         if(attempt.next_at&&attempt.next_at.getTime()<=now&&inPeriod(attempt.next_at))
@@ -101,12 +106,16 @@ export async function collectionPerformance(c:any,m:any,cipher:any,filter:Perfor
             if(!task)continue;
             const deadline=due.getTime()+graceMs;
             const recorded=actionsByTask.get(targetId)||[];
-            const next=targetId===attempt.task_id?recorded[recorded.findIndex(action=>action.id===attempt.id)+1]:recorded[0];
+            const candidates=targetId===attempt.task_id?recorded.slice(recorded.findIndex(action=>action.id===attempt.id)+1):recorded;
+            const next=candidates.find(action=>{
+                const detail=cipher.open(action.payload_cipher);
+                return !detail.supplemental||action.created_at.getTime()>=due.getTime();
+            });
             const result=next&&cipher.open(next.payload_cipher);
             const onTime=next&&!result.appointmentMissed&&result.actionKind!=='payment'&&next.created_at.getTime()<=deadline;
             // Reassignment transfers a pending deadline; a completed/missed
             // appointment stays with the employee responsible at that point.
-            const attributedAt=Math.min(deadline,next?.created_at.getTime()??now);
+            const attributedAt=Math.min(due.getTime(),next?.created_at.getTime()??now);
             let employeeId=task.employee_id;
             for(const change of changesByTask.get(targetId)||[]){
                 if(change.created_at.getTime()<=attributedAt)break;
@@ -123,22 +132,91 @@ export async function collectionPerformance(c:any,m:any,cipher:any,filter:Perfor
         }
     }
 
-    const {rows:receipts}=await c.query(`select r.company_id,f.employee_id,r.currency,sum(r.amount)::text amount
+    const tasks:AccountTask[]=filter.includePerformance?await accountTasks(c,cipher,companies):[];
+    for(const task of tasks)if(inPeriod(task.created_at)){
+        const userId=byEmployee.get(task.original_employee_id)?.user_id;
+        if(userId)for(const row of destination(userId,task.company_id))row.received.add(task.company_id+':'+task.source_id);
+    }
+    if(tasks.length){
+        const ids=new Map(tasks.map(task=>[task.id,task]));
+        const {rows:transfers}=await c.query(`select task_id,payload_cipher from ab.hr_task_events
+          where task_id=any($1::uuid[]) and kind='collection_reassigned' and created_at>=($2::date::timestamp at time zone 'Asia/Dubai')
+            and created_at<(($3::date+1)::timestamp at time zone 'Asia/Dubai')`,[[...ids.keys()],from,to]);
+        for(const event of transfers){
+            const task=ids.get(event.task_id),detail=cipher.open(event.payload_cipher);
+            const userId=detail.transferId&&byEmployee.get(detail.to)?.user_id;
+            if(task&&userId)for(const row of destination(userId,task.company_id))row.received.add(task.company_id+':'+task.source_id);
+        }
+    }
+
+    const companyRows=new Map([...managed].filter(()=>filter.includePerformance&&!filter.departmentId&&!filter.employeeId)
+        .map(id=>[id,{companyId:id,unstarted:0,lateUnstarted:0,startedOnTime:0,eligible:0,collected:[] as {currency:string;amount:string}[]}]));
+    if(companyRows.size){
+        const dueAccounts=await dueCollectionAccounts(c,m,cipher,[...companyRows.keys()],date<to?date:to);
+        const activeCustomers=new Set((await c.query("select id from ab.customers where id=any($1::uuid[]) and status='Active'",
+            [[...new Set(dueAccounts.map(account=>account.customerId))]])).rows.map((row:{id:string})=>row.id));
+        for(const [companyId,summary] of companyRows){
+            const calendar=await settings(c,cipher,companyId);
+            const deadline=(dueOn:string)=>{
+                const day=new Date(dueOn+'T00:00:00Z');
+                for(let i=0;i<366;i++){
+                    const iso=day.toISOString().slice(0,10);
+                    if(calendar.workdays?.includes(day.getUTCDay())&&!calendar.holidays?.includes(iso))
+                        return Date.parse(iso+'T'+workdayEnd+'+04:00');
+                    day.setUTCDate(day.getUTCDate()+1);
+                }
+                return Date.parse(dueOn+'T'+workdayEnd+'+04:00');
+            };
+            const end=Math.min(now,Date.parse(to+'T23:59:59.999+04:00'));
+            const cohort=new Map<string,{dueOn:string;startedAt?:Date}>();
+            for(const account of dueAccounts.filter(row=>row.companyId===companyId&&activeCustomers.has(row.customerId))){
+                const task=tasks.find(row=>row.details.accountKey===account.key&&row.created_at.getTime()<=end&&
+                    (!row.completed_at||row.completed_at.getTime()>end));
+                const prior=cohort.get(account.customerId);
+                const dueOn=task?.details.firstDueOn||account.dueOn;
+                const start=task?.created_at;
+                cohort.set(account.customerId,{
+                    dueOn:prior&&prior.dueOn<dueOn?prior.dueOn:dueOn,
+                    startedAt:prior?.startedAt&&(!start||prior.startedAt<start)?prior.startedAt:start
+                });
+            }
+            for(const task of tasks.filter(row=>row.company_id===companyId&&row.details.firstDueOn&&inPeriod(row.created_at))){
+                if(!cohort.has(task.source_id)&&task.created_at.getTime()<=end)
+                    cohort.set(task.source_id,{dueOn:task.details.firstDueOn!,startedAt:task.created_at});
+            }
+            for(const {dueOn,startedAt} of cohort.values()){
+                if(startedAt&&!inPeriod(startedAt))continue;
+                const cutoff=deadline(dueOn);
+                if(!startedAt){summary.unstarted++;if(end>cutoff)summary.lateUnstarted++;}
+                if(startedAt||end>cutoff){
+                    summary.eligible++;
+                    if(startedAt&&startedAt.getTime()<=cutoff)summary.startedOnTime++;
+                }
+            }
+        }
+    }
+
+    const {rows:receipts}=await c.query(`select r.company_id,f.employee_id,r.currency,r.amount::text,r.payload_cipher
       from ab.finance_receipts r join lateral(
         select f.employee_id,f.created_at from ab.finance_kpi_facts f where f.company_id=r.company_id
          and f.kind='collection_confirmed' and f.source_key in ('receipt:'||r.id::text,'receipt-cleared:'||r.id::text)
         order by f.created_at,f.id limit 1
       ) f on true where r.company_id=any($1::uuid[]) and r.payment_state='Cleared' and r.kind<>'credit'
       and f.created_at>=($2::date::timestamp at time zone 'Asia/Dubai')
-      and f.created_at<(($3::date+1)::timestamp at time zone 'Asia/Dubai')
-      group by r.company_id,f.employee_id,r.currency order by r.currency`,range);
-    for(const receipt of receipts)for(const row of destination(receipt.employee_id,receipt.company_id)){
-        const total=row.collected.find(amount=>amount.currency===receipt.currency);
-        if(total)total.amount=L.money(L.units(total.amount)+L.units(receipt.amount));
-        else row.collected.push({currency:receipt.currency,amount:L.money(L.units(receipt.amount))});
+      and f.created_at<(($3::date+1)::timestamp at time zone 'Asia/Dubai') order by r.currency`,range);
+    for(const receipt of receipts){
+        const payload=cipher.open(receipt.payload_cipher)||{};
+        const userId=Object.hasOwn(payload,'collectionAttribution')?payload.collectionAttribution?.userId:receipt.employee_id;
+        const summary=companyRows.get(receipt.company_id);
+        const destinations=userId?destination(userId,receipt.company_id):[];
+        for(const row of summary?[...destinations,summary]:destinations){
+            const total=row.collected.find(amount=>amount.currency===receipt.currency);
+            if(total)total.amount=L.money(L.units(total.amount)+L.units(receipt.amount));
+            else row.collected.push({currency:receipt.currency,amount:L.money(L.units(receipt.amount))});
+        }
     }
-    const summarize=(row:ReturnType<typeof performanceRow>)=>({...row,customers:row.customers.size});
-    return {own:own.size?{from,to,...summarize(personal)}:null,team:managed.size?{from,to,rows:[...team].map(([id,row])=>{
+    const summarize=(row:ReturnType<typeof performanceRow>)=>({...row,customers:row.customers.size,received:row.received.size});
+    return {own:own.size?{from,to,...summarize(personal)}:null,team:managed.size?{from,to,companies:[...companyRows.values()],workdayEnd,rows:[...team].map(([id,row])=>{
         const profile=cipher.open(byUser.get(id)!.payload_cipher);
         return {employeeId:byUser.get(id)!.id,nameAr:profile.nameAr,nameEn:profile.nameEn,...summarize(row)};
     })}:null};
