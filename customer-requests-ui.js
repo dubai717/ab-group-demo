@@ -14,7 +14,29 @@
  const finish=()=>{dialog.close();dialog.remove();if(parent?.isConnected){parent.hidden=false;parent.scrollTop=position;}};if(parent)parent.hidden=true;document.body.append(dialog);dialog.querySelector('[data-close-create]').onclick=()=>{const form=dialog.querySelector('form');if(form?._saving)return;if(form?._requestEdited&&!confirm(t('تجاهل البيانات غير المحفوظة؟','Discard unsaved input?')))return;finish();};dialog.oncancel=ev=>{ev.preventDefault();dialog.querySelector('[data-close-create]').click();};FloatingRecords.open(dialog,{close:()=>dialog.querySelector('[data-close-create]').click()});
  let docs,savedDraft=resume,kind='',draftKey=resume?.id||crypto.randomUUID();try{const results=await Promise.all([files(c),api('customers/'+c.id+'/request-drafts')]);docs=results[0];const drafts=results[1].rows;if(drafts.length){const box=dialog.querySelector('[data-saved-drafts]');box.innerHTML=`<h3>${t('مسوداتي لهذا العميل','My drafts for this customer')}</h3>`+drafts.map(d=>`<button type="button" class="ghost-btn" data-resume-draft="${e(d.id)}">${e(label(d.type))} — ${e(d.fields.subject||d.fields.vehicleType||t('مسودة غير مكتملة','Incomplete draft'))}</button>`).join('');box.querySelectorAll('[data-resume-draft]').forEach(b=>b.onclick=()=>{if(dialog.querySelector('form')?._requestEdited&&!confirm(t('تجاهل المدخلات غير المحفوظة؟','Discard unsaved input?')))return;finish();return choose(c,drafts.find(d=>d.id===b.dataset.resumeDraft));});}}catch(err){dialog.querySelector('[data-create-error]').textContent=msg(err.message);return;}
  const selector=dialog.querySelector('[data-request-type]'),host=dialog.querySelector('[data-request-fields]');
- const done=async(result,isDraft)=>{if(owner!==ABCentral.actor?.id)return;finish();MyWorkUI.invalidate();await register(c);const node=document.getElementById('customer-requests');if(node){const n=document.createElement('p');n.setAttribute('role','status');n.textContent=isDraft?t('حُفظت المسودة في مهامك دون موافقة أو أثر مالي.','Draft saved in your work without approval or financial effect.'):t('أُرسل الطلب لموافقة المالك — رقم الطلب: ','Submitted for owner approval — request: ')+(result.number||'VEH-'+result.requestNumber);node.prepend(n);const row=node.querySelector('[data-id="'+CSS.escape(result.id)+'"]')?.closest('tr');if(row){row.tabIndex=0;row.focus();}}};
+ const done=async(result,isDraft)=>{
+  if(owner!==ABCentral.actor?.id)return;
+  finish();
+  MyWorkUI.invalidate();
+  const vehicleSubmitted=!isDraft&&kind==='vehicle';
+  const parentRegister=parent?.querySelector('#customer-requests');
+  if(!vehicleSubmitted||parentRegister)await register(c);
+  const target=vehicleSubmitted&&!parentRegister?parent:document.getElementById('customer-requests');
+  if(!target?.isConnected)return;
+  target.querySelector('[data-request-submitted]')?.remove();
+  const notice=document.createElement('p');
+  notice.setAttribute('role','status');
+  notice.dataset.requestSubmitted='';
+  notice.textContent=isDraft
+   ?t('حُفظت المسودة في مهامك دون موافقة أو أثر مالي.','Draft saved in your work without approval or financial effect.')
+   :t('أُرسل الطلب لموافقة المالك — رقم الطلب: ','Submitted for owner approval — request: ')+(result.number||'VEH-'+result.requestNumber);
+  const title=target.querySelector(':scope > h2');
+  if(title)title.after(notice);
+  else target.prepend(notice);
+  const row=target.querySelector('[data-id="'+CSS.escape(result.id)+'"]')?.closest('tr');
+  const focusTarget=row||(vehicleSubmitted?notice:null);
+  if(focusTarget){focusTarget.tabIndex=-1;focusTarget.focus();}
+ };
  selector.onchange=async()=>{if(savedDraft&&selector.value!==savedDraft.type){selector.value=savedDraft.type;return;}const previous=host.querySelector('form');if(previous?._saving)return;if(previous?._requestEdited&&!confirm(t('تغيير النوع سيزيل المدخلات غير المحفوظة.','Changing type discards unsaved input.'))){selector.value=kind;return;}kind=selector.value;host.replaceChildren();if(!kind)return;selector.disabled=true;try{
  if(kind==='vehicle')await VehicleUI.mountCustomerRequest(c,host,()=>{});else host.innerHTML=`<form id="csr-create-form" data-track-changes="true"><div class="form-grid">${kind==='residence'?`<label>${t('نوع معاملة الإقامة','Residence transaction')}<select class="input" name="transactionType">${['new','renewal','cancellation','amendment'].map(k=>`<option value="${k}">${e(label(k))}</option>`).join('')}</select></label>`:''}<label>${t('موضوع الطلب','Request subject')}<input class="input" name="subject" required maxlength="240"></label><label>${t('وصف الخدمة','Service description')}<textarea class="input" name="description" maxlength="2000"></textarea></label><label>${t('رسوم الخدمة (AED)','Service fee (AED)')}<input class="input" name="expectedAmount" type="number" min="0" step="0.001" value="0" required></label><label>${t('ملاحظات','Notes')}<textarea class="input" name="notes" maxlength="2000"></textarea></label>${c.status!=='Active'?`<label>${t('سبب الاستثناء المعتمد','Authorized exception')}<textarea class="input" name="exceptionReason"></textarea></label>`:''}</div><button type="submit" class="primary-btn">${t('إرسال للموافقة','Submit for approval')}</button></form>`;
  const frm=host.querySelector('form');if(kind!=='vehicle')attachChoices(host,docs);else attachChoices(host,docs);frm.querySelector('[type=submit]').textContent=t('إرسال للموافقة','Submit for approval');const save=document.createElement('button');save.type='button';save.className='ghost-btn';save.dataset.saveServiceDraft='1';save.textContent=t('حفظ كمسودة','Save as draft');frm.append(save);
