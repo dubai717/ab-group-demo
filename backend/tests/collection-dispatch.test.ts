@@ -36,7 +36,7 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             customers.push(customerId);
             await f.bill('300',f.items.loan,{customerId,issuedOn:'2026-01-01',dueOn:'2026-01-0'+(i+1)});
         }
-        await f.bill('300',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:day,dueOn:day});
+        const companyInvoice=await f.bill('300',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:day,dueOn:day});
         const dispatch=(staff:typeof a,customerId?:string)=>staff.request('POST','/api/collections/dispatch',
             customerId?{account:{companyId:f.co1,customerId,currency:'AED'}}:{});
         const workList=(staff:typeof a)=>staff.request('GET','/api/my-work?bucket=collections');
@@ -169,6 +169,20 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         const ownDashboard=await a.request('GET','/api/my-work?includePerformance=true'+period);
         assert.equal(ownDashboard.dashboardPerformance[0].collection.attempts,4);
         assert.equal(ownDashboard.dashboardPerformance[0].collection.onTime,2);
+        const linkedInvoice=(await details(a,linked.taskId)).receiptInvoices[0];
+        const payment={companyId:f.co1,customerId:customers[4],currency:'AED',receivedOn:day,
+            actualCashReceived:true,method:'cash',amount:'75',allocations:[{invoiceId:linkedInvoice.id,amount:'75'}]};
+        const paymentPath='/api/ledger/collections/register',receiptKey=crypto.randomUUID();
+        await f.req('POST',paymentPath,{...payment,attemptId:follow.id},422);
+        const posted=await f.req('POST',paymentPath,payment,200,receiptKey);
+        assert.deepEqual(await f.req('POST',paymentPath,payment,200,receiptKey),posted);
+        const row=(await f.admin.query('select payload_cipher from ab.finance_receipts where id=$1',[posted.receipts[0].id])).rows[0];
+        const attributed=cipher.open(row.payload_cipher).collectionAttribution;
+        assert.equal(attributed.attemptId,extra.id);
+        assert.equal(attributed.basis,'latest_answered_call');
+        const receiptDetails=await f.req('GET','/api/ledger/receivables/source/RV/'+posted.receipts[0].id);
+        assert.equal(receiptDetails.record.attribution.basis,'latest_answered_call');
+        assert(receiptDetails.record.attribution.attemptAt);
         await a.request('POST',taskPath+'/request-transfer',{employeeId:b.employee.id});
         const incoming=(await b.request('GET',taskPath+'?collaborate=true')).transferId;
         assert(incoming);
@@ -180,17 +194,11 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         assert.deepEqual(await b.request('POST',taskPath+'/accept-transfer',{transferId:incoming},200,acceptanceKey),accepted);
         assert.equal((await details(b,linked.taskId)).task.dueAt,expectedDue);
         await a.request('GET',taskPath,undefined,403);
-        const linkedInvoice=(await details(b,linked.taskId)).receiptInvoices[0];
-        const link=await f.req('GET','/api/ledger/collections/followup-link?'+new URLSearchParams({
-            companyId:f.co1,customerId:customers[4],currency:'AED'}));
-        assert.equal(link.taskId,linked.taskId);
-        assert(link.attempts.some((call:any)=>call.id===extra.id&&call.nameEn==='Second collector'));
-        const payment={taskId:linked.taskId,attemptId:extra.id,companyId:f.co1,customerId:customers[4],currency:'AED',
-            receivedOn:day,actualCashReceived:true,method:'cash',amount:'75',allocations:[{invoiceId:linkedInvoice.id,amount:'75'}]};
-        const paymentPath='/api/ledger/collections/register',receiptKey=crypto.randomUUID();
-        await f.req('POST',paymentPath,{...payment,attemptId:follow.id},422);
-        const posted=await f.req('POST',paymentPath,payment,200,receiptKey);
-        assert.deepEqual(await f.req('POST',paymentPath,payment,200,receiptKey),posted);
+        const companyOnly=await f.req('POST',paymentPath,{...payment,companyId:f.co2,customerId:f.client2,amount:'50',
+            allocations:[{invoiceId:companyInvoice.id,amount:'50'}]});
+        const companyReceipt=await f.req('GET','/api/ledger/receivables/source/RV/'+companyOnly.receipts[0].id);
+        assert.equal(companyReceipt.record.attribution.basis,'company_only');
+        assert.equal(companyReceipt.record.attribution.nameEn,undefined);
         const team=await f.req('GET','/api/my-work?view=all&includePerformance=true'+period);
         const credited=team.dashboardPerformance.find((row:any)=>row.id===b.employee.id).collection;
         assert.deepEqual(credited.collected,[{currency:'AED',amount:'75.000'}]);
@@ -198,7 +206,9 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         assert.equal(credited.attempts,2);
         assert.equal(credited.answered,2);
         assert.equal(credited.onTime,0);
-        assert.equal(team.collectionTeamPerformance.companies.find((r:any)=>r.companyId===f.co2).unstarted,1);
+        const companyTotals=team.collectionTeamPerformance.companies.find((r:any)=>r.companyId===f.co2);
+        assert.equal(companyTotals.unstarted,1);
+        assert.deepEqual(companyTotals.collected,[{currency:'AED',amount:'50.000'}]);
         assert.deepEqual(team.collectionTeamPerformance.companies.find((r:any)=>r.companyId===f.co1).collected,
             [{currency:'AED',amount:'775.000'}]);
 

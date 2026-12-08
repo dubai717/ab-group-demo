@@ -63,17 +63,11 @@
  dialog.querySelector('[data-collection-receipt]')?.addEventListener('click',()=>{
   CenterForms.form(t('تسجيل قبض نقدي','Record cash receipt'),[
    {name:'invoiceId',ar:'الفاتورة',en:'Invoice',options:data.receiptInvoices.map(b=>({id:b.id,name:'#'+b.number+' — '+b.outstanding+' '+data.account.currency}))},
-   {name:'attemptId',ar:'ربط بالمكالمة',en:'Link to call',required:false,options:[
-    {id:'',name:t('المتابعة الحالية','Current follow-up')},
-    ...data.attempts.filter(attempt=>attempt.actionKind==='contact'&&!attempt.appointmentMissed).map(attempt=>({
-     id:attempt.id,name:WorkspaceUI.dateTime(attempt.createdAt)+' · '+((getLocale()==='ar'?attempt.author?.nameAr:attempt.author?.nameEn)||attempt.author?.nameAr||attempt.author?.nameEn||app.state.users.find(user=>user.id===attempt.createdBy)?.fullName||t('موظف مخول','Authorized employee'))
-    }))
-   ]},
    {name:'amount',ar:'المبلغ المقبوض فعليًا',en:'Actual amount received'},
    {name:'receivedOn',ar:'تاريخ القبض',en:'Receipt date',type:'date',value:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())}
   ],async(d,key)=>{
    await api('ledger/collections/invoices','POST',{taskId:id,companyId:data.companyId,customerId:data.customer.id,
-    currency:data.account.currency,receivedOn:d.receivedOn,actualCashReceived:true,invoices:[{invoiceId:d.invoiceId,amount:d.amount}],...(d.attemptId?{attemptId:d.attemptId}:{})},key);
+    currency:data.account.currency,receivedOn:d.receivedOn,actualCashReceived:true,invoices:[{invoiceId:d.invoiceId,amount:d.amount}]},key);
    dialog.remove();MyWorkUI.invalidate();await open(id);await MyWorkUI.refresh();
   });
  });
