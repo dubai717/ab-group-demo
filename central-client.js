@@ -68,7 +68,7 @@
     });
     if (!r.ok) {
       const d = await r.json().catch(() => ({ error: "unavailable" }));
-      throw Object.assign(Error(d.error || "unavailable"),{fields:d.fieldErrors,missingAccounts:d.missingAccounts,companyId:d.companyId,reference:d.reference,status:r.status});
+      throw Object.assign(Error(d.error || "unavailable"),{fields:d.fieldErrors,existingInvestorId:d.existingInvestorId,missingAccounts:d.missingAccounts,companyId:d.companyId,reference:d.reference,status:r.status});
     }
     const result=await r.json();
     if(!["GET","HEAD"].includes(method))globalThis.DashboardUI?.invalidate();

@@ -10,7 +10,16 @@ test('Investor profile documents, optional bank approval and existing-login link
  await f.admin.query(await readFile('supabase/additive/026_investor_registry_versions.sql','utf8'));
  const financial=await f.admin.query('select * from ab.finance_journals order by id'),roles=await f.admin.query('select * from ab.role_permissions order by role_id,permission_id');
  const person={nameAr:'مستثمر مستندات مستقل',nameEn:'Independent documents investor',type:'individual',identityNumber:'DOCUMENTS-NEW',identityAuthority:'Synthetic',nationality:'AE',phone:'+971500000000',address:'Synthetic address'};
- const p=await f.req('POST','/api/investor-registry/profiles',person),url='/api/investor-registry/profiles/'+p.id;
+ const draftId=crypto.randomUUID(),draft='/api/investor-registry/drafts/'+draftId;
+ await f.req('POST',draft,{nameEn:person.nameEn});
+ assert.deepEqual((await f.req('GET',draft)).fields,{nameEn:person.nameEn});
+ assert.equal((await f.req('GET','/api/investor-registry/drafts')).rows[0].id,draftId);
+ const p=await f.req('POST','/api/investor-registry/profiles',{...person,draftId}),url='/api/investor-registry/profiles/'+p.id;
+ const duplicate=await f.req('POST','/api/investor-registry/profiles',{...person,nameEn:'Different display name'},409);
+ assert.equal(duplicate.error,'investorExists');
+ assert.equal(duplicate.existingInvestorId,p.id);
+ await f.req('GET',draft,undefined,404);
+ await f.req('POST',draft,{nameEn:'Stale draft'},409);
  let d=await f.req('GET',url);assert.equal(d.iban,'');assert.equal(d.userId,null);assert.equal(d.electronicAccessAvailable,false);
  await f.req('POST',url+'/bank-approve',{revision:1,confirm:true},422);
  const investor=await f.employee('investor');await f.req('POST',url+'/electronic-access',{userId:investor.id,confirm:true},503);
