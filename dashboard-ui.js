@@ -147,34 +147,50 @@
  }
  function employeeGauges(performance){
   if(!performance)return '';
-  const gauge=(label,done,total)=>{
-   const value=total?Math.round(done*100/total):null;
-   return `<div><p>${e(label)}</p><div class="ab-board-gauge" style="--score:${(value??0)*1.8}deg">
-    <strong>${value===null?'—':e(number(value)+'%')}</strong></div></div>`;
+  const count=new Intl.NumberFormat(getLocale(),getLocale()==='ar'?{numberingSystem:'arab'}:{});
+  const percent=new Intl.NumberFormat(getLocale(),{style:'percent',...(getLocale()==='ar'?{numberingSystem:'arab'}:{})});
+  const onTime=(done,total)=>t(`${count.format(done)} من ${count.format(total)} في الموعد`,`${count.format(done)} of ${count.format(total)} on time`);
+  const gauge=(label,done,total,empty,detail='')=>{
+   const value=total?done/total:0;
+   return `<div><p>${e(label)}</p><div class="ab-board-gauge" style="--score:${Math.round(value*100)*1.8}deg">
+    <strong>${total?e(percent.format(value)):'—'}</strong></div>
+    ${total?(detail?`<small>${e(detail)}</small>`:''):`<small>${e(empty)}</small>`}</div>`;
   };
   const cards=(performance.rows||[]).map(row=>{
    const {tasks,collection}=row;
    const name=(getLocale()==='ar'?row.nameAr:row.nameEn)||row.nameAr||row.nameEn;
    return `<article><h3>${e(name)}</h3>
-    ${gauge(t('إنجاز المهام المستحقة','Due tasks completed'),tasks.completed,tasks.completed+tasks.remaining)}
-    <small>${t('المنجزة','Completed')} ${e(number(tasks.completed))} · ${t('المتأخرة','Overdue')} ${e(number(tasks.overdue))}</small>
-    ${collection?`${gauge(t('متابعات التحصيل في الموعد','Collection appointments on time'),collection.onTime,collection.scheduled)}
+    <div>${gauge(t('إنجاز المهام المستحقة','Due tasks completed'),tasks.completed,tasks.completed+tasks.remaining,
+      t('لا توجد مهام مستحقة خلال الفترة','No tasks due during the period'))}
+    <small>${t('المنجزة','Completed')} ${e(number(tasks.completed))} · ${t('المتأخرة','Overdue')} ${e(number(tasks.overdue))}</small></div>
+    ${collection?`<div>${gauge(t('متابعات التحصيل في الموعد','Collection appointments on time'),collection.onTime,collection.scheduled,
+      t('لا توجد مواعيد متابعة خلال الفترة','No collection appointments during the period'),onTime(collection.onTime,collection.scheduled))}
      <small>${t('العملاء المستلمون','Customers received')} ${e(number(collection.received))} · ${t('محاولات التواصل','Contact attempts')} ${e(number(collection.attempts))} · ${t('ردّ العميل','Answered')} ${e(number(collection.answered))} · ${t('المواعيد الفائتة','Missed appointments')} ${e(number(collection.missed))}</small>
-     <small>${t('المواعيد المنفّذة في وقتها','Appointments kept on time')} ${e(number(collection.onTime))} / ${e(number(collection.scheduled))}</small>
-     <small>${t('المحصّل فعليًا','Confirmed collections')} ${collection.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>`:''}
+     <small>${t('المحصّل فعليًا','Confirmed collections')} ${collection.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small></div>`:''}
    </article>`;
   }).join('');
-  const team=(performance.team?.companies||[]).map(row=>`<article><h3>${e(companyName(row.companyId))}</h3>
-   ${gauge(t('بدء المتابعة في الموعد','Follow-ups started on time'),row.startedOnTime,row.eligible)}
-   <small>${t('بدأت في الموعد','Started on time')} ${e(number(row.startedOnTime))} / ${e(number(row.eligible))}</small>
-   <small>${t('لم تبدأ المتابعة','Not started')} ${e(number(row.unstarted))} · ${t('تأخّر بدء المتابعة','Late starts pending')} ${e(number(row.lateUnstarted))}</small>
-   <small>${t('المحصّل فعليًا','Confirmed collections')} ${row.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>
-  </article>`).join('');
+  const companies=performance.team?.companies||[];
+  const names=new Map();
+  for(const row of companies){
+   const name=companyName(row.companyId);
+   names.set(name,(names.get(name)||0)+1);
+  }
+  const team=companies.map(row=>{
+   const name=companyName(row.companyId);
+   const company=app.state.companies.find(item=>item.id===row.companyId);
+   const reference=[company?.tradeLicenseNumber,row.companyId.slice(0,8)].filter(Boolean).join(' · ');
+   return `<article><h3>${e(name)}${names.get(name)>1?`<small><bdi>${e(reference)}</bdi></small>`:''}</h3>
+    ${gauge(t('بدء المتابعة في الموعد','Follow-ups started on time'),row.startedOnTime,row.eligible,
+     t('لا توجد حالات مستحقة للمتابعة خلال الفترة','No follow-ups due during the period'),onTime(row.startedOnTime,row.eligible))}
+    <small>${t('لم تبدأ المتابعة','Not started')} ${e(number(row.unstarted))} · ${t('تأخّر بدء المتابعة','Late starts pending')} ${e(number(row.lateUnstarted))}</small>
+    <small>${t('المحصّل فعليًا','Confirmed collections')} ${row.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>
+   </article>`;
+  }).join('');
   const title=ABCentral.actor?.roleId==='owner'?t('أداء الموظفين خلال الفترة','Employee performance for the period'):t('أدائي خلال الفترة','My performance for the period');
   return `<section class="ab-board-module ab-board-wide" data-employee-performance><h2>${title}</h2>
    <p>${e(performance.from)} — ${e(performance.to)}</p>
    ${performance.error?`<p role="status">${t('تعذّر تحميل مؤشرات الأداء.','Unable to load performance metrics.')}</p>`:
-    cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: ٥ مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics">${team}</div>`:''}<div class="ab-board-metrics">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
+    cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: ٥ مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics ab-collection-companies">${team}</div>`:''}<div class="ab-board-metrics ab-collection-employees">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
  }
  function dashboardModules(model,counts,readOnly=false){
   const overview=model.overview||{},reports=model.layout.sections.reports,charts=model.layout.sections.charts;
