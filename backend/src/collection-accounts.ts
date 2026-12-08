@@ -64,7 +64,7 @@ export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any
     if(open){
         if(open.employee_id!==employeeId){
             await c.query('update ab.tasks set employee_id=$2,revision=revision+1,payload_cipher=$3 where id=$1',
-                [open.id,employeeId,cipher.seal({...open.details,dispatchIdle:false})]);
+                [open.id,employeeId,cipher.seal({...open.details,transferRequest:null,dispatchIdle:false})]);
             await taskEvent(c,cipher,s,open.id,'collection_reassigned',{from:open.employee_id,to:employeeId});
         }
         return {id:open.id,created:false};
@@ -72,7 +72,7 @@ export async function ensureAccountTask(c:any,m:any,s:any,cipher:any,account:any
     return makeTask(c,cipher,s,{companyId:account.companyId,employeeId,sourceType:'collection_account',
         sourceId:account.customerId,sourceKey:'collection:account:'+account.key+':'+(prior[0]?.id||'first'),dueOn:account.dueOn,
         title:'متابعة تحصيل / Collection follow-up',expectedResult:'Follow up until the due balance is settled',
-        details:{accountKey:account.key,currency:account.currency}},delegated?employee:undefined);
+        details:{accountKey:account.key,currency:account.currency,firstDueOn:account.dueOn}},delegated?employee:undefined);
 }
 
 export async function closeCollectionTask(c:any,id:string){

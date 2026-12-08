@@ -829,8 +829,16 @@
     }
     async function openReceiptRegister(id){
         const {record,links}=await api('receivables/source/RV/'+id);
+        const attribution=record.attribution;
+        const basis={latest_answered_call:t('أحدث مكالمة مجاب عنها','Latest answered call'),
+            responsible_collector:t('المحصّل المسؤول عن المتابعة','Collector responsible for follow-up'),
+            company_only:t('تحصيل الشركة','Company collection')};
+        const credited=attribution&&((getLocale()==='ar'?attribution.nameAr:attribution.nameEn)||attribution.nameAr||attribution.nameEn);
         collectionDialog(t('سند قبض','Receipt')+' '+record.number,
             registerTable([t('المبلغ','Amount'),t('الحالة','Status'),t('العميل','Customer')],[[e(record.amount+' '+record.currency),e(label(record.status)),e(record.customerName)]])+
+            (record.createdByName?`<p>${t('أصدر السند','Receipt issued by')} · ${e(record.createdByName)}</p>`:'')+
+            (attribution?`<p>${t('سبب احتساب التحصيل','Collection attribution')} · ${e(basis[attribution.basis]||basis.company_only)}
+             ${credited?' · '+e(credited):''}${attribution.attemptAt?' · '+e(WorkspaceUI.dateTime(attribution.attemptAt)):''}</p>`:'')+
             registerTable([t('رقم الفاتورة','Invoice number'),label('vehicleLabel'),t('المخصّص','Allocated')],
                 links.map(row=>[row.number,row.plate||row.vehicleNumber||t('بدون مركبة','No vehicle'),
                     row.applied+(row.pending?' · '+t('قيد التحقق','Pending'):'')].map(e))));
@@ -944,7 +952,8 @@
                 !confirm(t('هل استلمت المبلغ النقدي فعليًا؟','Did you actually receive the cash?')))return;
             const vehicle=rows.every(row=>row.vehicleId===first.vehicleId)?first.vehicleId:null;
             const payload=pending?.payload||{companyId:first.companyId,customerId:first.customerId,vehicleId:vehicle,currency:first.currency,
-                amount:d.amount,receivedOn:d.receivedOn,method:d.method,overridePriority:d.overridePriority,reason:d.reason||'',
+                amount:d.amount,receivedOn:d.receivedOn,method:d.method,
+                overridePriority:d.overridePriority,reason:d.reason||'',
                 ...(invoiceId?{allocations:[{invoiceId,amount:L.money(units(d.amount))}]}:{
                     groups:grouped.flatMap(({row},i)=>units(inputs[i].value)>0n?
                         [{itemId:row.itemId,vehicleId:row.vehicleId||null,amount:L.money(units(inputs[i].value))}]:[])}),

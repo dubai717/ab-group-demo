@@ -68,7 +68,7 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
    for(const invoice of invoices)related.add(invoice.id);
    const employee=task?cipher.open(task.employee_payload_cipher):null;
    const row={...details,id:task?.id||account.key,sourceType:'collection_account',title:'متابعة تحصيل / Collection follow-up',
-    state:task?'Open':'AwaitingAssignment',own:owned,claimable,shared,assignee:employee&&{nameAr:employee.nameAr,nameEn:employee.nameEn},employeeId:task?.employee_id||null,
+    state:task?'Open':'AwaitingAssignment',own:owned,claimable,shared,transferId:shared&&task.details.transferRequest?.to===actorEmployee?.id?task.details.transferRequest.id:null,assignee:employee&&{nameAr:employee.nameAr,nameEn:employee.nameEn},employeeId:task?.employee_id||null,
     createdAt:task?.created_at||null,dueOn,dueAt:task?.details.dueAt,dispatchIdle:task?.details.dispatchIdle,lastOutcome:task?.details.lastOutcome,lastAction:task?(task.details.lastOutcome?'collection_contact':'collection_started'):null,priority:'normal'};
    if(shared||!task){sharedCollections.push(row);continue;}
    myAll.push(row);
