@@ -10,7 +10,7 @@
  const restored=!ABCentral.viewAs&&ownerPicker?.ownerId===next?ownerPicker:null;
  if(!ABCentral.viewAs)ownerPicker=null;
  actor=next;targetCache=null;countsOpen=false;myWorkOpen=false;dynamicReport='';legacyMovementEpoch++;legacyMovementData=null;movementFocus=null;centralPreviewChoice={};sections={charts:true,reports:true,tasks:true,shortcuts:true,alerts:true};for(const key of Object.keys(searches))delete searches[key];epoch++;data=null;error='';loading=false;company=asUser=source=from=to=department='';widgets=Object.keys(labels);movementData=null;movementEpoch++;userQuery=restored?.userQuery||'';previewUser=restored?.previewUser||'';previewOpen=false;previewError='';if(restored)({company,from,to,department}=restored);}}
- async function load(){sync();loading=true;error='';const n=++epoch;const host=document.getElementById('central-dashboard');host?.querySelectorAll('button,input,select').forEach(b=>b.disabled=true);const spinner=setTimeout(()=>{if(n===epoch&&loading&&host?.isConnected)host.insertAdjacentHTML('afterbegin',`<p data-dashboard-loading role="status">${t('جارٍ تحميل السجلات المصرح بها…','Loading authorized records…')}</p>`);},180);try{const q=new URLSearchParams();for(const [k,v]of Object.entries({companyId:company,departmentId:department,asUserId:asUser,from,to}))if(v)q.set(k,v);if(source)q.set('source',source);const [result,targets]=await Promise.all([CenterForms.api('central-dashboard?'+q),(targetCache?Promise.resolve({rows:targetCache}):CenterForms.api('view-as/targets').catch(err=>{if(err.status===403||err.message==='denied')return {rows:[]};throw err;})),!asUser?MyWorkUI.load({companyId:company,departmentId:department}):null]);if(n!==epoch)return;if(targets){targetCache=targets.rows;result.targets=targets.rows;}data=result;widgets=result.layout.widgets;sections=result.layout.sections||{charts:true,reports:true,tasks:true,shortcuts:true,alerts:true};}catch(err){if(n===epoch){error=t('تعذر تحميل لوحة التحكم. أعد المحاولة؛ لم تُعرض أعداد بديلة. ','Cannot load dashboard. Retry; no replacement counts were shown. ')+err.message;data=null;}}finally{clearTimeout(spinner);if(n===epoch){loading=false;if(app.state.currentPage==='dashboard')render();if(data?.layout.sections.charts&&data.layout.detailWidgets.includes('vehicles')&&data.counts.vehicles!=null&&!department){void loadMovements();if(dynamicReport==='movement')void loadLegacyMovements();}}}}
+ async function load(){sync();loading=true;error='';const n=++epoch;const host=document.getElementById('central-dashboard');host?.querySelectorAll('button,input,select').forEach(b=>b.disabled=true);const spinner=setTimeout(()=>{if(n===epoch&&loading&&host?.isConnected)host.insertAdjacentHTML('afterbegin',`<p data-dashboard-loading role="status">${t('جارٍ تحميل السجلات المصرح بها…','Loading authorized records…')}</p>`);},180);try{const q=new URLSearchParams();for(const [k,v]of Object.entries({companyId:company,departmentId:department,asUserId:asUser,from,to}))if(v)q.set(k,v);if(source)q.set('source',source);const [result,targets,workPerformance]=await Promise.all([CenterForms.api('central-dashboard?'+q),(targetCache?Promise.resolve({rows:targetCache}):CenterForms.api('view-as/targets').catch(err=>{if(err.status===403||err.message==='denied')return {rows:[]};throw err;})),!asUser?MyWorkUI.load({companyId:company,departmentId:department}):null,!asUser&&!ABCentral.viewAs?loadEmployeePerformance():null]);if(n!==epoch)return;result.workPerformance=workPerformance;if(targets){targetCache=targets.rows;result.targets=targets.rows;}data=result;widgets=result.layout.widgets;sections=result.layout.sections||{charts:true,reports:true,tasks:true,shortcuts:true,alerts:true};}catch(err){if(n===epoch){error=t('تعذر تحميل لوحة التحكم. أعد المحاولة؛ لم تُعرض أعداد بديلة. ','Cannot load dashboard. Retry; no replacement counts were shown. ')+err.message;data=null;}}finally{clearTimeout(spinner);if(n===epoch){loading=false;if(app.state.currentPage==='dashboard')render();if(data?.layout.sections.charts&&data.layout.detailWidgets.includes('vehicles')&&data.counts.vehicles!=null&&!department){void loadMovements();if(dynamicReport==='movement')void loadLegacyMovements();}}}}
  const columnNames={nameAr:['الاسم بالعربية','Arabic name'],nameEn:['الاسم بالإنجليزية','English name'],companyName:['الشركة','Company'],tradeLicenseNumber:['رقم الرخصة','License number'],emirate:['الإمارة','Emirate'],status:['الحالة','Status'],number:['رقم الملف','File number'],name:['الاسم','Name'],accountName:['اسم الحساب','Account name'],bankName:['البنك','Bank'],currency:['العملة','Currency'],nationality:['الجنسية','Nationality'],type:['النوع','Type'],plate:['رقم اللوحة','Plate'],customerName:['العميل','Customer'],kind:['النوع','Kind'],dueOn:['تاريخ الاستحقاق','Due date'],amount:['المبلغ','Amount'],paid:['المحصل','Paid'],outstanding:['المتبقي','Outstanding'],title:['العنوان','Title'],jobTitle:['الوظيفة','Job title'],hiredOn:['تاريخ التعيين','Hire date'],stage:['المرحلة','Stage'],mode:['نوع الاستثمار','Investment type'],licenseNumber:['رقم الرخصة','License number'],relationship:['العلاقة التعاقدية','Relationship']};
  const fields={companies:['nameAr','nameEn','tradeLicenseNumber','emirate','status'],contractingCompanies:['nameAr','nameEn','licenseNumber','relationship','status'],banks:['companyName','bankName','accountName','currency','status'],customers:['number','name','nationality','companyName','status'],vehicles:['number','plate','type','customerName','companyName','status'],invoices:['number','companyName','dueOn','currency','amount','paid','outstanding','status'],employees:['number','name','jobTitle','companyName','hiredOn','status'],tasks:['number','title','companyName','dueOn','status'],marketing:['title','companyName','stage'],investments:['companyName','mode','currency','status']};
  function companyName(id){const co=(app.state.companies||[]).find(c=>c.id===id);return co?(getLocale()==='ar'?co.arabicName:co.englishName)||co.arabicName||co.englishName:t('شركة ضمن الصلاحيات','Authorized company');}
@@ -134,6 +134,40 @@
   }));
   return '<div class="ab-board-ranking" role="region" tabindex="0" aria-label="'+e(title)+'">'+html+'</div>';
  }
+ async function loadEmployeePerformance(){
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
+  const period={from:from||today.slice(0,8)+'01',to:to||today};
+  const params=new URLSearchParams({...period,includePerformance:'true',view:ABCentral.actor?.roleId==='owner'?'all':'own'});
+  if(company)params.set('companyId',company);
+  if(department)params.set('departmentId',department);
+  try{
+   const result=await CenterForms.api('my-work?'+params);
+   return {...period,rows:result.dashboardPerformance||[]};
+  }catch{return {...period,error:true};}
+ }
+ function employeeGauges(performance){
+  if(!performance)return '';
+  const gauge=(label,done,total)=>{
+   const value=total?Math.round(done*100/total):null;
+   return `<div><p>${e(label)}</p><div class="ab-board-gauge" style="--score:${(value??0)*1.8}deg">
+    <strong>${value===null?'—':e(number(value)+'%')}</strong></div></div>`;
+  };
+  const cards=(performance.rows||[]).map(row=>{
+   const {tasks,collection}=row;
+   const name=(getLocale()==='ar'?row.nameAr:row.nameEn)||row.nameAr||row.nameEn;
+   return `<article><h3>${e(name)}</h3>
+    ${gauge(t('إنجاز المهام المستحقة','Due tasks completed'),tasks.completed,tasks.completed+tasks.remaining)}
+    <small>${t('المنجزة','Completed')} ${e(number(tasks.completed))} · ${t('المتأخرة','Overdue')} ${e(number(tasks.overdue))}</small>
+    ${collection?`${gauge(t('متابعات التحصيل في الموعد','Collection appointments on time'),collection.onTime,collection.scheduled)}
+     <small>${t('محاولات التواصل','Contact attempts')} ${e(number(collection.attempts))} · ${t('المواعيد الفائتة','Missed appointments')} ${e(number(collection.missed))}</small>`:''}
+   </article>`;
+  }).join('');
+  const title=ABCentral.actor?.roleId==='owner'?t('أداء الموظفين خلال الفترة','Employee performance for the period'):t('أدائي خلال الفترة','My performance for the period');
+  return `<section class="ab-board-module ab-board-wide" data-employee-performance><h2>${title}</h2>
+   <p>${e(performance.from)} — ${e(performance.to)}</p>
+   ${performance.error?`<p role="status">${t('تعذّر تحميل مؤشرات الأداء.','Unable to load performance metrics.')}</p>`:
+    cards?`<div class="ab-board-metrics">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
+ }
  function dashboardModules(model,counts,readOnly=false){
   const overview=model.overview||{},reports=model.layout.sections.reports,charts=model.layout.sections.charts;
   const names=new Set([...model.companies.map(row=>row.id),...(overview.financial||[]).map(row=>row.companyId)].filter(id=>!model.selectedCompanyId||id===model.selectedCompanyId));
@@ -163,7 +197,7 @@
    (visible('investors')?panel('investors',bodies.investors()):'')+'</div>';
   const currentKeys=['companies','customers','vehicles','invoices','tasks'].filter(key=>model.layout.widgets.includes(key)&&model.counts[key]!=null);
   const current=currentKeys.length?'<section class="ab-board-module ab-board-current"><h2>'+t('الوضع الحالي','Current status')+'</h2><dl>'+currentKeys.map(key=>'<div><dt>'+e(t(...labels[key]))+'</dt><dd>'+e(number(model.counts[key]))+'</dd></div>').join('')+'</dl></section>':'';
-  return urgent+current+'<div class="ab-board-grid">'+layout.filter(row=>row.visible&&!summarySections.includes(row.id)).map(row=>{
+  return urgent+current+'<div class="ab-board-grid">'+(!readOnly&&charts?employeeGauges(model.workPerformance):'')+layout.filter(row=>row.visible&&!summarySections.includes(row.id)).map(row=>{
    if(row.id==='summary')return summarySections.some(visible)?'<div class="ab-board-wide">'+summary()+'</div>':'';
    return bodies[row.id]?'<section class="ab-board-module ab-board-'+row.size+'" data-board-module="'+row.id+'"><h2>'+moduleTitle(row.id)+'</h2><div>'+bodies[row.id]()+'</div></section>':'';
   }).join('')+'</div>';
