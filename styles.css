@@ -1516,3 +1516,21 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .cr-due-late {background:#f8ded8;color:#781d12;}
 .cr-due-today {background:#f7e8c8;color:#5c3a08;}
 .cr-due-future {background:#ece9e7;color:#3f3734;}
+
+.ab-board-metrics.ab-collection-companies {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+.ab-collection-companies h3 small,
+.ab-collection-employees article > div > small {
+  display: block;
+}
+.ab-collection-employees article {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+}
+@media (max-width: 600px) {
+  .ab-board-metrics.ab-collection-employees {
+    grid-template-columns: 1fr;
+  }
+}
