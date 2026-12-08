@@ -370,14 +370,42 @@
  const label=a=>{const value=UserManagement.permissionLabel(a);return value===a?a.replaceAll('_',' '):value;};
  const technical=new Set(['grant','reset','redelegate']);
  let who='',selected='',query='',contextMode='employee',contextId='',data=null,error='',loading=false,busy=false;
+ let assistantCompany='';
  let planResult=null,draft=null,committed=false,saveKey='',savedMessage='',scopeValue='',draftAdds=new Set(),draftRevokes=new Set();
  let accountOperations=new Map(),jobEnroll=false;
  let listQueries={available:'',granted:''},checked={available:new Set(),granted:new Set()};
- function clearDraft(){accountOperations=new Map();jobEnroll=false;draftAdds=new Set();draftRevokes=new Set();planResult=draft=null;saveKey='';checked={available:new Set(),granted:new Set()};}
+ function clearDraft(){assistantCompany='';accountOperations=new Map();jobEnroll=false;draftAdds=new Set();draftRevokes=new Set();planResult=draft=null;saveKey='';checked={available:new Set(),granted:new Set()};}
  const dirty=()=>draftAdds.size>0||draftRevokes.size>0||accountOperations.size>0||jobEnroll||!!document.querySelector('#permission-plan [name=collectorCompany]:checked');
  const canLeave=()=>!busy&&!committed&&(!dirty()||confirm(t('توجد تغييرات صلاحيات لم تُحفظ. تجاهلها؟','Discard unsaved permission changes?')));
  function sync(){if(who!==ABCentral.actor?.id){who=ABCentral.actor?.id;selected=query=contextId=scopeValue='';contextMode='employee';data=null;error=savedMessage='';loading=busy=committed=false;listQueries={available:'',granted:''};clearDraft();}}
- async function load(){if(loading||!selected)return;loading=true;const id=selected,actor=who;try{const result=await ABCentral.api('users/'+id+'/permission-summary');if(actor===ABCentral.actor?.id&&id===selected){data=result;error='';listQueries={available:'',granted:''};const company=result.companies.find(c=>result.user.companyIds?.includes(c.id));scopeValue=result.employee&&result.companies.some(c=>c.active&&result.user.companyIds?.includes(c.id))?'account':company?'company:'+company.id:'';clearDraft();}}catch(err){if(actor===ABCentral.actor?.id&&id===selected)error=err.message;}finally{loading=false;if(app.state.currentPage==='roles')render();}}
+ async function load(){
+  if(loading||!selected)return;
+  loading=true;
+  const id=selected,actor=who,requestedCompany=assistantCompany;
+  try{
+   const result=await CenterForms.api('users/'+id+'/permission-summary');
+   if(actor!==ABCentral.actor?.id||id!==selected)return;
+   data=result;
+   error='';
+   listQueries={available:'',granted:''};
+   const companies=result.companies.filter(c=>result.user.companyIds?.includes(c.id));
+   scopeValue=result.employee&&companies.some(c=>c.active)?'account':companies.length?'company:'+companies[0].id:'';
+   clearDraft();
+   if(requestedCompany){
+    if(result.canEdit&&result.collectorAvailable&&companies.some(c=>c.id===requestedCompany&&c.active)){
+     scopeValue='company:'+requestedCompany;
+     assistantCompany=requestedCompany;
+    }else{
+     error=t('تعذّر تجهيز صلاحية متابعة التحصيل لهذا الموظف في الشركة المحددة.','Could not prepare collection follow-up access for this employee at the selected company.');
+    }
+   }
+  }catch(err){
+   if(actor===ABCentral.actor?.id&&id===selected)error=err.message;
+  }finally{
+   loading=false;
+   if(app.state.currentPage==='roles')render();
+  }
+ }
  function group(action){if(/^(bank_|finance_)/.test(action))return t('الحسابات البنكية والإدارة المالية','Banking and finance');if(action.startsWith('ledger_'))return t('الخزينة والمحاسبة','Treasury and accounting');if(action.startsWith('vehicle_'))return t('المركبات','Vehicles');if(action.startsWith('customer_'))return t('العملاء','Customers');if(/^(hr_|task_|personnel_)/.test(action))return t('الموظفون والمهام','Staff and tasks');if(/invest/.test(action))return t('المستثمرون','Investors');if(/report/.test(action))return t('التقارير','Reports');if(/^(marketing_|contracting_)/.test(action))return t('العقود وتطوير الأعمال','Contracts and business development');return t('الإدارة والمستخدمون','Administration and users');}
  function scope(){const [type,id='']=scopeValue.split(':');return {type,id};}
  function scopeName(value){const [type,id='']=value.split(':');return type==='group'?t('المجموعة','Group'):type==='company'?(data.companies.find(c=>c.id===id)?.name||id):type==='department'?(data.departments.find(d=>d.id===id)?.name||id):t('التابعون لمسؤول','Reporting users');}
@@ -657,6 +685,15 @@
  host.querySelector('[data-job-templates]')?.addEventListener('click',()=>{if(!dirty())openJobTemplates().catch(err=>alert(saveError(err)));});
  host.querySelector('[data-security-roles]')?.addEventListener('click',()=>SecurityRolesUI.open().catch(err=>alert(err.message)));host.querySelector('[data-role-dashboard]')?.addEventListener('click',()=>DashboardRightsUI.open({roleId:contextId}).catch(err=>alert(err.message)));host.querySelector('[data-user-dashboard]')?.addEventListener('click',()=>DashboardRightsUI.open({userId:selected}).catch(err=>alert(err.message)));
  const form=host.querySelector('#permission-plan');if(!form)return;bindLists(host);
+ if(assistantCompany){
+  const checkbox=[...form.querySelectorAll('[name=collectorCompany]')].find(input=>input.value===assistantCompany);
+  assistantCompany='';
+  if(checkbox){
+   checkbox.checked=true;
+   checkbox.closest('details').open=true;
+   queueMicrotask(()=>{if(form.isConnected)form.requestSubmit();});
+  }
+ }
  form.elements.scope.onchange=ev=>{if(!canLeave()){ev.target.value=scopeValue;return;}scopeValue=ev.target.value;clearDraft();render();};
  host.querySelector('[data-permission-discard]')?.addEventListener('click',()=>{if(busy||!canLeave())return;clearDraft();render();});
  form.querySelector('[data-job-enroll]')?.addEventListener('change',event=>{
@@ -675,7 +712,20 @@
  }catch(err){host.querySelector('[data-permission-plan-error]').textContent=saveError(err);}finally{busy=false;form.inert=false;}};
  }
  function leave(){if(app.state.currentPage!=='roles')return true;if(!canLeave())return false;clearDraft();data=null;return true;}
- root.PermissionUI={render:renderUI,bind,leave,refresh(){if(!dirty()&&!busy){data=null;error='';}},open(id){if(!canLeave())return;sync();selected=id;data=null;clearDraft();app.state.currentPage='roles';render();}};
+ function prepareCollector(userId,companyId){
+  if(ABCentral.actor?.roleId!=='owner'||ABCentral.viewAs||!userId||!companyId||!canLeave())return false;
+  sync();
+  selected=userId;
+  contextMode='employee';
+  contextId=query=error=savedMessage='';
+  data=null;
+  clearDraft();
+  assistantCompany=companyId;
+  app.state.currentPage='roles';
+  render();
+  return true;
+ }
+ root.PermissionUI={prepareCollector,render:renderUI,bind,leave,refresh(){if(!dirty()&&!busy){data=null;error='';}},open(id){if(!canLeave())return;sync();selected=id;data=null;clearDraft();app.state.currentPage='roles';render();}};
 })(globalThis);
 
 /* Owner-reviewed dashboard restrictions and the existing role catalog. No writes on open. */
