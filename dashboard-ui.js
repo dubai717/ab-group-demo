@@ -362,13 +362,98 @@
  function renderCounts(model,readOnly=false,gridClass='stats-grid'){
   return '<div class="'+gridClass+'">'+Object.entries(model.counts).filter(([key,value])=>model.layout.widgets.includes(key)&&value!==null&&(key!=='tasks'||model.layout.sections.tasks)).map(([key,value])=>'<button type="button" class="stat-card" data-dashboard="source" data-id="'+e(key)+'" '+(readOnly||!model.layout.detailWidgets.includes(key)?'disabled':'')+'><strong class="stat-label">'+e(t(...labels[key]))+'</strong><span class="stat-value">'+e(number(value))+'</span></button>').join('')+'</div>';
  }
+ const assistantCommands=[
+  {id:'unstarted',label:['العملاء اللي ما بدأت متابعتهم','Customers not yet followed up'],match:/ما بدأت|لم تبدأ|ما حد بدأ|not (yet )?started|not yet followed|unstarted/i},
+  {id:'collections',label:['عرض المستحقات','Show outstanding collections'],match:/مستحقات|المستحقين|متابعات التحصيل|outstanding|collections due/i},
+  {id:'performance',label:['عرض أداء الموظفين','Show employee performance'],match:/أداء|اداء|إنجاز|انجاز|تقييم|performance/i},
+  {id:'grant',label:['تجهيز صلاحية متابعة التحصيل','Prepare collection follow-up access'],match:/(?=.*(?:صلاحي|access|permission))(?=.*(?:منح|عط|أضف|اضف|تجهيز|grant|prepare|give))(?=.*(?:تحصيل|collection))/i}
+ ];
+ const canUseAssistant=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
+ function openAssistant(){
+  if(!canUseAssistant())return;
+  const owner=ABCentral.actor.id,session=ABCentral.csrf;
+  const dialog=overlay(t('مساعد AB','AB Assistant'),`
+   <form data-assistant-command>
+    <label>${t('شو تبغي تسوي؟','What would you like to do?')}
+     <input class="input" name="command" maxlength="240" required>
+    </label>
+    <button class="primary-btn" type="submit">${t('إرسال','Send')}</button>
+   </form>
+   <div class="record-action-row">${assistantCommands.map(action=>`<button class="secondary-btn" type="button" data-assistant-action="${action.id}">${t(...action.label)}</button>`).join('')}</div>
+   <p data-assistant-status role="status"></p><div data-assistant-result></div>`);
+  const result=dialog.querySelector('[data-assistant-result]'),status=dialog.querySelector('[data-assistant-status]');
+  const current=()=>dialog.open&&canUseAssistant()&&ABCentral.actor.id===owner&&ABCentral.csrf===session;
+  let request=0;
+  const options=(rows,name)=>'<option value="">—</option>'+rows.map(row=>'<option value="'+e(row.id)+'">'+e(name(row))+'</option>').join('');
+  const employeeName=row=>(getLocale()==='ar'?row.nameAr||row.nameEn:row.nameEn||row.nameAr)||row.fullName||row.username;
+  function prepareGrant(){
+   const users=app.state.users.filter(user=>user.id!==owner&&user.roleId!=='owner'&&user.status==='Active');
+   result.innerHTML=`<form>
+    <label>${t('الموظف','Employee')}<select class="input" name="employee" required>${options(users,employeeName)}</select></label>
+    <label>${t('الشركة','Company')}<select class="input" name="company" required></select></label>
+    <button class="primary-btn" type="submit">${t('مراجعة صلاحية متابعة التحصيل','Review collection follow-up access')}</button>
+   </form>`;
+   const form=result.querySelector('form'),employee=form.elements.employee,companyField=form.elements.company;
+   const updateCompanies=()=>{
+    const user=users.find(row=>row.id===employee.value);
+    const companies=app.state.companies.filter(row=>user?.companyIds?.includes(row.id)&&row.status==='Active');
+    companyField.innerHTML=options(companies,row=>companyName(row.id));
+   };
+   employee.onchange=updateCompanies;
+   updateCompanies();
+   form.onsubmit=event=>{
+    event.preventDefault();
+    if(!current())return;
+    if(PermissionUI.prepareCollector(employee.value,companyField.value))dialog.close();
+   };
+  }
+  async function run(action){
+   if(!current())return;
+   const id=++request;
+   result.replaceChildren();
+   status.textContent='';
+   if(action==='grant'){prepareGrant();return;}
+   if(!action){status.textContent=t('اختر أحد الأوامر المتاحة أعلاه.','Choose one of the supported commands above.');return;}
+   status.textContent=t('جارٍ تحميل البيانات…','Loading data…');
+   try{
+    if(action==='performance'){
+     const performance=await loadEmployeePerformance();
+     if(current()&&id===request)result.innerHTML=employeeGauges(performance);
+    }else{
+     const params=new URLSearchParams({bucket:'collections',view:'all'});
+     if(company)params.set('companyId',company);
+     if(department)params.set('departmentId',department);
+     const work=await CenterForms.api('my-work?'+params);
+     if(!current()||id!==request)return;
+     if(!work.tasksReady)throw Error('tasksUnavailable');
+     const rows=work.rows.filter(row=>row.sourceType==='collection_account'&&(action!=='unstarted'||row.state==='AwaitingAssignment'));
+     result.innerHTML=rows.length?tableView([t('العميل','Customer'),t('الشركة','Company'),t('المستحق','Outstanding'),t('المسؤول','Assignee')],
+      rows.map(row=>[e(row.customerName),e(companyName(row.companyId)),e(money(row.outstanding,row.currency)),
+       e(row.assignee?employeeName(row.assignee):t('لم تبدأ المتابعة','Not started'))])):
+      '<p>'+t('لا توجد مستحقات مطابقة.','No matching outstanding balances.')+'</p>';
+    }
+    if(current()&&id===request)status.textContent='';
+   }catch{
+    if(current()&&id===request)status.textContent=t('تعذّر تحميل البيانات. أعد المحاولة.','Could not load the data. Try again.');
+   }
+  }
+  dialog.querySelector('[data-assistant-command]').onsubmit=event=>{
+   event.preventDefault();
+   const command=event.currentTarget.elements.command.value.trim();
+   // Permission requests take priority over collection terms in the same sentence.
+   const action=assistantCommands.find(item=>item.id==='grant'&&item.match.test(command))||assistantCommands.find(item=>item.match.test(command));
+   void run(action?.id);
+  };
+  for(const button of dialog.querySelectorAll('[data-assistant-action]'))button.onclick=()=>void run(button.dataset.assistantAction);
+ }
  function renderUI(){
   sync();if(!data&&!loading&&!error)void load();
   const select=(id,options,value)=>'<select class="input" id="'+id+'"><option value="">'+t('الكل','All')+'</option>'+options.map(o=>'<option value="'+e(o.id)+'" '+(o.id===value?'selected':'')+'>'+e(o.name)+'</option>').join('')+'</select>';
-  return `<section id="central-dashboard" class="ab-board"><p role="alert">${e(error)}</p><div class="ab-board-toolbar"><label>${t('الشركة','Company')}${select('dashboard-company',data?.companies||[],company)}</label><label>${t('من','From')}<input class="input" id="dashboard-from" type="date" value="${e(from)}"></label><label>${t('إلى','To')}<input class="input" id="dashboard-to" type="date" value="${e(to)}"></label><label>${t('الإدارة','Department')}${select('dashboard-department',data?.departments||[],department)}</label><button class="secondary-btn" data-dashboard="refresh">${t('تحديث','Refresh')}</button>${data&&!ABCentral.viewAs?'<button type="button" class="primary-btn" data-dashboard="board-settings">'+t('تخصيص','Customize')+'</button>':''}</div>${loading?'<p role="status">'+t('جار التحميل','Loading')+'</p>':''}${data?.targets.length?previewPicker():''}${data?`${dashboardModules(data,renderCounts(data))}${layoutFor(data).some(row=>row.id==='counts'&&row.visible)?'':`<details class="stats-grid dashboard-record-counts" ${countsOpen?'open':''}><summary>${t('أعداد السجلات','Record counts')}</summary>${renderCounts(data,false,'dashboard-count-grid')}</details>`}${sections.reports?dynamicHTML():''}`:''}${data?.targets.length&&!ABCentral.viewAs?`<details class="ab-board-legacy"><summary>${t('إدارة تفضيلات العرض للمستخدمين','Manage appearance for users')}</summary><button type="button" data-dashboard="preferences">${t('إعدادات الظهور','Appearance settings')}</button>${ABCentral.actor?.roleId==='owner'?'<button type="button" data-dashboard="preview-grants">'+t('صلاحية عرض شاشة المستخدم','User-screen preview access')+'</button>':''}</details>`:''}</section>`;
+  return `<section id="central-dashboard" class="ab-board"><p role="alert">${e(error)}</p><div class="ab-board-toolbar"><label>${t('الشركة','Company')}${select('dashboard-company',data?.companies||[],company)}</label><label>${t('من','From')}<input class="input" id="dashboard-from" type="date" value="${e(from)}"></label><label>${t('إلى','To')}<input class="input" id="dashboard-to" type="date" value="${e(to)}"></label><label>${t('الإدارة','Department')}${select('dashboard-department',data?.departments||[],department)}</label><button class="secondary-btn" data-dashboard="refresh">${t('تحديث','Refresh')}</button>${data&&!ABCentral.viewAs?'<button type="button" class="primary-btn" data-dashboard="board-settings">'+t('تخصيص','Customize')+'</button>':''}</div>${canUseAssistant()?'<div class="record-action-row"><button type="button" class="primary-btn" data-open-ab-assistant>'+t('مساعد AB','AB Assistant')+'</button></div>':''}${loading?'<p role="status">'+t('جار التحميل','Loading')+'</p>':''}${data?.targets.length?previewPicker():''}${data?`${dashboardModules(data,renderCounts(data))}${layoutFor(data).some(row=>row.id==='counts'&&row.visible)?'':`<details class="stats-grid dashboard-record-counts" ${countsOpen?'open':''}><summary>${t('أعداد السجلات','Record counts')}</summary>${renderCounts(data,false,'dashboard-count-grid')}</details>`}${sections.reports?dynamicHTML():''}`:''}${data?.targets.length&&!ABCentral.viewAs?`<details class="ab-board-legacy"><summary>${t('إدارة تفضيلات العرض للمستخدمين','Manage appearance for users')}</summary><button type="button" data-dashboard="preferences">${t('إعدادات الظهور','Appearance settings')}</button>${ABCentral.actor?.roleId==='owner'?'<button type="button" data-dashboard="preview-grants">'+t('صلاحية عرض شاشة المستخدم','User-screen preview access')+'</button>':''}</details>`:''}</section>`;
  }
  function bind(){const host=document.getElementById('central-dashboard');if(!host)return;
  boardActions(host);
+ host.querySelector('[data-open-ab-assistant]')?.addEventListener('click',openAssistant);
  const myWork=host.querySelector('#my-work')?.closest('details');
  myWork?.querySelector('summary')?.addEventListener('click',()=>{myWorkOpen=!myWork.open;});
  const counts=host.querySelector('.dashboard-record-counts');
