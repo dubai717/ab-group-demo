@@ -385,6 +385,78 @@
   {id:'grant',label:['تجهيز صلاحية متابعة التحصيل','Prepare collection follow-up access'],match:/(?=.*(?:صلاحي|access|permission))(?=.*(?:منح|عط|أضف|اضف|تجهيز|grant|prepare|give))(?=.*(?:تحصيل|collection))/i}
  ];
  const canUseAssistant=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
+ function bindAssistantDictation(dialog,form,isCurrent){
+  const button=form.querySelector('[data-assistant-mic]');
+  const status=form.querySelector('[data-assistant-voice-status]');
+  const input=form.elements.command;
+  const Recognition=root.SpeechRecognition||root.webkitSpeechRecognition;
+  const startLabel=t('الإملاء الصوتي','Voice dictation');
+  const unavailable=t('الإملاء الصوتي غير متاح في هذا المتصفح. يمكنك الكتابة أو استخدام ميكروفون لوحة المفاتيح.','Voice dictation is unavailable in this browser. Type your command or use your keyboard microphone.');
+  let recognition=null;
+  const reset=()=>{
+   recognition=null;
+   button.setAttribute('aria-pressed','false');
+   button.querySelector('span').textContent=startLabel;
+  };
+  button.onclick=()=>{
+   if(!isCurrent())return;
+   if(!Recognition){status.textContent=unavailable;return;}
+   if(recognition){
+    recognition.stop();
+    return;
+   }
+   let speech;
+   try{
+    speech=new Recognition();
+    speech.lang=getLocale()==='ar'?'ar-AE':'en-US';
+    recognition=speech;
+    button.setAttribute('aria-pressed','true');
+    button.querySelector('span').textContent=t('إيقاف الإملاء','Stop dictation');
+    status.textContent=t('جارٍ تشغيل الميكروفون…','Starting microphone…');
+    speech.onstart=()=>{
+     if(isCurrent()&&recognition===speech)status.textContent=t('أسمعك الآن…','Listening…');
+    };
+    speech.onresult=event=>{
+     if(!isCurrent()||recognition!==speech)return;
+     const words=Array.from(event.results).filter(result=>result.isFinal)
+      .map(result=>result[0].transcript.trim()).filter(Boolean).join(' ');
+     if(!words)return;
+     const original=input.value.trimEnd();
+     input.value=[original,words].filter(Boolean).join(' ').slice(0,input.maxLength);
+     status.textContent=t('راجع النص ثم اضغط إرسال.','Review the text, then press Send.');
+    };
+    speech.onerror=event=>{
+     if(!isCurrent()||recognition!==speech)return;
+     status.textContent=['not-allowed','service-not-allowed'].includes(event.error)
+      ?t('اسمح للمتصفح باستخدام الميكروفون ثم حاول مجددًا.','Allow microphone access in your browser and try again.')
+      :event.error==='no-speech'
+       ?t('ما التقطت كلامًا. اضغط الميكروفون وحاول مرة ثانية.','No speech detected. Press the microphone to try again.')
+       :t('تعذّر الإملاء الصوتي. جرّب مرة ثانية أو اكتب الأمر.','Voice dictation failed. Try again or type your command.');
+     reset();
+    };
+    const initialStatus=status.textContent;
+    speech.onend=()=>{
+     if(recognition!==speech)return;
+     if(isCurrent()&&(status.textContent===initialStatus||status.textContent===t('أسمعك الآن…','Listening…')))
+      status.textContent=t('انتهى الاستماع.','Listening ended.');
+     reset();
+    };
+    speech.start();
+   }catch{
+    reset();
+    status.textContent=unavailable;
+   }
+  };
+  const cancel=()=>{
+   const speech=recognition;
+   if(!speech)return;
+   reset();
+   speech.abort();
+   status.textContent='';
+  };
+  dialog.addEventListener('close',cancel,{once:true});
+  form.addEventListener('submit',cancel);
+ }
  function openAssistant(){
   if(!canUseAssistant())return;
   const owner=ABCentral.actor.id,session=ABCentral.csrf;
@@ -393,7 +465,16 @@
     <label>${t('شو تبغي تسوي؟','What would you like to do?')}
      <input class="input" name="command" maxlength="240" required>
     </label>
-    <button class="primary-btn" type="submit">${t('إرسال','Send')}</button>
+    <div class="record-action-row">
+     <button class="secondary-btn" type="button" data-assistant-mic aria-pressed="false">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+       <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/>
+      </svg>
+      <span>${t('الإملاء الصوتي','Voice dictation')}</span>
+     </button>
+     <button class="primary-btn" type="submit">${t('إرسال','Send')}</button>
+    </div>
+    <p data-assistant-voice-status role="status"></p>
    </form>
    <div class="record-action-row">${assistantCommands.map(action=>`<button class="secondary-btn" type="button" data-assistant-action="${action.id}">${t(...action.label)}</button>`).join('')}</div>
    <p data-assistant-status role="status"></p><div data-assistant-result></div>`);
@@ -453,7 +534,9 @@
     if(current()&&id===request)status.textContent=t('تعذّر تحميل البيانات. أعد المحاولة.','Could not load the data. Try again.');
    }
   }
-  dialog.querySelector('[data-assistant-command]').onsubmit=event=>{
+  const commandForm=dialog.querySelector('[data-assistant-command]');
+  bindAssistantDictation(dialog,commandForm,current);
+  commandForm.onsubmit=event=>{
    event.preventDefault();
    const command=event.currentTarget.elements.command.value.trim();
    // Permission requests take priority over collection terms in the same sentence.
