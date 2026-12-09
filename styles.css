@@ -1476,7 +1476,11 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
  box-shadow:0 2px 5px #29120f26;
 }
 [data-cu-register] [data-cu-heading="fileNumber"] {z-index:4;background:var(--primary);color:var(--warm-paper);}
-[data-cu-register] [data-cu-file-number] {background:var(--warm-paper);font-weight:700;font-variant-numeric:tabular-nums;}
+[data-cu-register] [data-cu-file-number] {
+ /* Use the table direction for the sticky edge. The bdi isolates the number. */
+ direction:inherit;unicode-bidi:normal;
+ background:var(--warm-paper);font-weight:700;font-variant-numeric:tabular-nums;
+}
 [data-cu-register] [data-cu-heading]:not([data-cu-heading="fileNumber"]) summary {touch-action:none;user-select:none;}
 [data-cu-heading-tools] {display:flex;align-items:center;gap:4px;margin-block-start:4px;}
 [data-cu-heading-tools] .input {min-inline-size:8rem;}
