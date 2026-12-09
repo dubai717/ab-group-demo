@@ -118,6 +118,7 @@
                     tab=navigationGroups.flatMap(group=>group.tabs).find(key=>canOpen(key,right=>nextBook.rights.includes('ledger_'+right)));
                     report=null;
                 }
+                if(tab==='funds'&&ABCentral.actor.roleId==='owner')nextBook.groupCashFunds=await api('funds/group-defaults');
                 if(fullView)await references();
                 if (fullView&&(context || tab === 'invoices'))
                     bills = (await api('invoices?' + new URLSearchParams({ companyId: co, ...(context?.customerId ? { customerId: context.customerId } : {}), ...(context?.vehicleId ? { vehicleId: context.vehicleId } : {}) }))).rows;
@@ -169,7 +170,7 @@
         if (tab === 'vouchers')
             return form('voucher', t('سند صرف — يبقى معلقاً حتى الاعتماد', 'Payment voucher — pending approval'), [...itemFields(), f('customerId', 'العميل إن انطبق', 'Customer if applicable', 'select', '', customers, false), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('issuedOn', 'تاريخ السند', 'Voucher date', 'date', now()), f('beneficiary', 'المستفيد', 'Beneficiary'), f('reason', 'السبب', 'Reason')], undefined, 'voucher_create') + `<form data-ld-form="approval">${FinancialTables.table(registerScope(),['✓',label('number'),label('amount'),label('status'),t('الإجراء','Action')],book.finance_vouchers.map(r=>[allowed('voucher_approve')?`<input type="checkbox" name="voucherId" value="${e(r.id)}" ${r.status!=='Pending'||!r.cheque_id?'disabled':''}/>`:'',`<span data-ld-voucher-number>${e(r.number)}</span>${r.details.beneficiary?' — '+e(r.details.beneficiary):''}`,`${e(r.amount)} ${e(r.currency)}`,label(r.status),(r.status==='Pending'&&!r.cheque_id&&allowed('voucher_create')&&allowed('cheques')?btn('prepare',t('تجهيز الشيك','Prepare cheque'),r.id):r.status==='Approved'&&allowed('settle')?btn('settle',t('تأكيد صرف البنك','Confirm bank clearing'),r.id):'')]),{key:'vouchers',columns:[null,'number','amount','status',null],rawRows:book.finance_vouchers,source:'finance_vouchers',endpoint:'ledger/register-view',companyId:co,canExport:allowed('report')&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='status'?label(v):v})}${allowed('voucher_approve')?`<label><input type="checkbox" name="signedEvidence" required/>${t('تحققت من التوقيع والمستند', 'I verified signature/evidence')}</label><button class="primary-btn">${t('اعتماد المحدد — معاينة', 'Approve selected — preview')}</button>`:''}</form>${preview && allowed('voucher_approve') ? `<section class="ld-confirm"><h3>${t('تأكيد الاعتماد النهائي', 'Final approval confirmation')}</h3><p>${preview.count} — ${Object.entries(preview.totals).map(([k, v]) => e(k) + ': ' + e(v)).join(' | ')}</p>${table(preview.vouchers, ['number', 'beneficiary', 'amount', 'currency'])}${btn('approval-confirm', t('تأكيد الاعتماد النهائي', 'Confirm final approval'))}</section>` : ''}`;
         if (tab === 'funds')
-            return form('fund', t('إنشاء صندوق دون افتتاحي مفترض', 'Create fund with explicit opening balance'), [f('name', 'اسم الصندوق', 'Fund name'), f('kind', 'النوع', 'Type', 'select', 'petty', choice(['cash', 'petty'])), f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('chartId', 'حساب الصندوق', 'Fund ledger account', 'select', '', accounts), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('ceiling', 'السقف', 'Ceiling', 'text', '1000'), f('threshold', 'حد التنبيه', 'Refill threshold', 'text', '200'), f('openingBalance', 'افتتاحي فعلي', 'Actual opening balance', 'text', '0'), f('openingEquityId', 'حساب مقابل الافتتاحي', 'Opening equity account', 'select', '', accounts, false), f('effectiveOn', 'التاريخ', 'Date', 'date', now())], undefined, 'fund_manage') + table(book.finance_funds, ['name', 'kind', 'balance', 'refill', 'currency'], r => btn('fund-spend', t('صرف', 'Spend'), r.id) + btn('fund-refill', t('تغذية', 'Refill'), r.id) + btn('fund-count', t('جرد فعلي', 'Physical count'), r.id) + btn('fund-count-settle', t('تسوية جرد معتمدة', 'Approve count adjustment'), r.id));
+            return groupCashFundSetup()+form('fund', t('إنشاء صندوق دون افتتاحي مفترض', 'Create fund with explicit opening balance'), [f('name', 'اسم الصندوق', 'Fund name'), f('kind', 'النوع', 'Type', 'select', 'petty', choice(['cash', 'petty'])), f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('chartId', 'حساب الصندوق', 'Fund ledger account', 'select', '', accounts), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('ceiling', 'السقف', 'Ceiling', 'text', '1000'), f('threshold', 'حد التنبيه', 'Refill threshold', 'text', '200'), f('openingBalance', 'افتتاحي فعلي', 'Actual opening balance', 'text', '0'), f('openingEquityId', 'حساب مقابل الافتتاحي', 'Opening equity account', 'select', '', accounts, false), f('effectiveOn', 'التاريخ', 'Date', 'date', now())], undefined, 'fund_manage') + table(book.finance_funds, ['name', 'kind', 'balance', 'refill', 'currency'], r => btn('fund-spend', t('صرف', 'Spend'), r.id) + btn('fund-refill', t('تغذية', 'Refill'), r.id) + btn('fund-count', t('جرد فعلي', 'Physical count'), r.id) + btn('fund-count-settle', t('تسوية جرد معتمدة', 'Approve count adjustment'), r.id));
         if (tab === 'cards')
             return form('card', t('بطاقة — آخر أربعة أرقام فقط', 'Card — last four digits only'), [f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('bankName', 'البنك', 'Bank'), f('lastFour', 'آخر أربعة أرقام', 'Last four'), f('name', 'اسم البطاقة', 'Card name'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('dueDay', 'يوم الاستحقاق الفعلي', 'Actual due day', 'number', '15'), f('liabilityId', 'حساب التزام البطاقة', 'Card liability account', 'select', '', accounts)], undefined, 'cards') + table(book.finance_cards, ['name', 'last_four', 'currency'], r => btn('card-charge', t('تسجيل مصروف وتوزيعه', 'Record and allocate charge'), r.id) + btn('card-statement', t('كشف شهري', 'Monthly statement'), r.id)) + table(book.finance_card_charges, ['reference', 'amount', 'currency'], r => btn('card-details', t('التوزيع والفواتير', 'Splits and invoices'), r.id));
         if (tab === 'work')
@@ -267,6 +268,40 @@
         return [message(err.message),name&&t(name.arabicName||name.englishName,name.englishName||name.arabicName),
             FinancialPackageUI.missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — ');
     };
+    function groupCashFundSetup(){
+        const setup=book.groupCashFunds;
+        if(!setup)return '';
+        const defaults=setup.defaults||{},current=drafts['group-cash-funds']||{};
+        const selectedIds=new Set(current.companyIds||defaults.companyIds||setup.companies.map(company=>company.id));
+        const title=t('تهيئة الصناديق النقدية للمجموعة','Set up cash funds for the group');
+        const states={
+            cashAccount:t('حساب الصندوق غير مهيّأ لهذه الشركة والعملة','Missing cash account for this company and currency'),
+            cashAccountInUse:t('حساب الصندوق مستخدم في صندوق آخر أو غير مفعّل','Cash account is in use or linked to an inactive fund'),
+            custodyAccount:t('حساب العهدة ناقص أو يطابق حساب الصندوق','Custody account is missing or matches the cash account'),
+            holder:t('المسؤول يحتاج حساباً نشطاً ونطاق الشركة','Holder needs an active account covering the company')
+        };
+        const readiness=new Map(setup.readiness.map(row=>[row.companyId,row]));
+        const choices=setup.companies.map(company=>{
+            const row=readiness.get(company.id);
+            const name=[t(company.nameAr||company.nameEn,company.nameEn||company.nameAr),company.license,company.id.slice(0,8)].filter(Boolean).join(' — ');
+            const status=row?.missing.length?row.missing.map(key=>states[key]).filter(Boolean).join(' · '):
+                row?.fundId?t('الصندوق جاهز','Cash fund ready'):'';
+            return '<label><input type="checkbox" name="companyIds" value="'+e(company.id)+'" '+(selectedIds.has(company.id)?'checked':'')+'>'+e(name)+(status?' · '+e(status):'')+'</label>';
+        }).join('');
+        const accounts=setup.accounts.map(account=>({...account,name:[account.code,t(account.name_ar,account.name_en),account.currencies.join(', ')].filter(Boolean).join(' — ')}));
+        const holders=setup.holders.map(holder=>({...holder,name:t(holder.nameAr,holder.nameEn)}));
+        const scope='<fieldset class="full"><legend>'+t('الشركات الحالية','Current companies')+'</legend>'+choices+'</fieldset>';
+        return form('group-cash-funds',title,[
+            f('name','اسم الصندوق','Fund name','text',defaults.name||''),
+            f('holderId','المسؤول الافتراضي','Default holder','select',defaults.holderId||ABCentral.actor.id,holders),
+            f('definitionId','حساب النقدية المشترك','Shared cash account','select',defaults.definitionId||'',accounts),
+            f('currency','العملة','Currency','text',defaults.currency||'AED'),
+            f('ceiling','السقف','Ceiling','text',defaults.ceiling||''),
+            f('threshold','حد التنبيه','Alert threshold','text',defaults.threshold||''),
+            f('autoApply','التهيئة تلقائياً عند تفعيل شركة','Set up funds automatically on company activation','checkbox',defaults.autoApply??true,null,false)
+        ],t('حفظ وتطبيق إعداد المجموعة','Save and apply group setup'),null,scope+
+           '<p class="full">'+t('تُستخدم الصناديق النقدية الحالية عند توفرها. إنشاء صندوق جديد لا يضيف رصيداً افتتاحياً.','Existing cash funds are reused. Creating a cash fund adds no opening balance.')+'</p>');
+    }
     function groupSetup(accounts){
         const settings=book.collectionSettings,group=settings?.group||{},owner=ABCentral.actor.roleId==='owner';
         const action=(key,ar,en)=>form(key,t(ar,en),[],t(ar,en),'configure');
@@ -539,6 +574,11 @@
         if (key === 'item') {
             endpoint = 'items';
             payload = { ...d, companyIds: [co], priority: Number(d.priority), annualMonth: Number(d.annualMonth), active: true, methods: ['manual', 'automatic', 'bulk'] };
+        }
+        if(key==='group-cash-funds'){
+            endpoint='funds/group-defaults';
+            payload={...d,currency:String(d.currency).trim().toUpperCase(),companyIds:fd.getAll('companyIds')};
+            drafts[key]=payload;
         }
         if (key === 'config'||key==='config-group') {
             const choices={...d,depositDays:Number(d.depositDays),workdays:d.workdays.split(/[,،\s]+/).filter(Boolean).map(Number),
@@ -1251,7 +1291,7 @@
                     if(!ABCentral.viewAs)await api('preferences', 'POST', { companyId: co, tab: key }, crypto.randomUUID());
                     report = null;
                     preview = null;
-                    if (['invoices', 'collect'].includes(tab))
+                    if (['invoices', 'collect', 'funds'].includes(tab))
                         await load();
                     else
                         render();
