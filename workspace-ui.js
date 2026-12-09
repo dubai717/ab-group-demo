@@ -123,3 +123,89 @@
  function bind(host=document){for(const b of host.querySelectorAll('[data-facility-filter]'))b.onclick=()=>{const area=b.closest('[data-facility]'),today=area.dataset.facilityAsOf||new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());for(const row of area.querySelectorAll('[data-installment-state]'))row.hidden=b.dataset.facilityFilter==='All'?false:b.dataset.facilityFilter==='Due'?row.dataset.installmentDue>today||row.dataset.installmentOpen!=='1':b.dataset.facilityFilter==='Overdue'?row.dataset.installmentDue>=today||row.dataset.installmentOpen!=='1':row.dataset.installmentState!==b.dataset.facilityFilter;};}
  root.FacilityView={html:facility,bind};
 })(globalThis);
+
+const EmployeeGuide = (() => {
+ const guides = {
+  customers: {
+   ar: {
+    title: 'دليل الموظف — العملاء',
+    steps: [
+     ['البحث عن عميل', 'استخدم البحث في سجل العملاء، ثم اضغط على اسم العميل لفتح ملفه. راجع رقم الملف والشركة قبل تعديل البيانات.'],
+     ['إضافة عميل أو تحديث ملفه', 'اختر «إضافة عميل» من السجل أو «تعديل الملف» من داخل ملف العميل. أكمل الحقول المطلوبة وتأكد من ظهور رسالة تأكيد الحفظ.'],
+     ['إرفاق مستند', 'افتح تبويب «المستندات» من ملف العميل، واختر نوع المستند والملف المناسب. تابع نتيجة الفحص قبل الاعتماد على المرفق.'],
+     ['إنشاء طلب أو استكمال مسودة', 'من ملف العميل اختر «إنشاء طلب جديد». للمتابعة لاحقاً، احفظه كمسودة وافتحه من «مسوداتي لهذا العميل» في سجل طلبات العميل.'],
+     ['متابعة طلب مرسل', 'بعد الإرسال للموافقة، راجع رقم الطلب في رسالة التأكيد. تابع مرحلة الطلب وحالة الموافقة من «سجل طلبات العميل».']
+    ]
+   },
+   en: {
+    title: 'Employee guide — Customers',
+    steps: [
+     ['Find a customer', 'Search the customer register, then select the customer’s name to open their record. Check the file number and company before making changes.'],
+     ['Add or update a customer', 'Choose Add customer in the register or Edit profile in the customer record. Complete the required fields and look for the save confirmation.'],
+     ['Attach a document', 'Open the Documents tab in the customer record and select the document type and file. Check the scan result before relying on the attachment.'],
+     ['Create a request or resume a draft', 'Choose Create new request in the customer record. To continue later, save it as a draft and reopen it under My drafts for this customer in the customer request register.'],
+     ['Track a submitted request', 'After submitting for approval, check the request number in the confirmation. Use the customer request register to track the request stage and approval status.']
+    ]
+   }
+  },
+  vehicles: {
+   ar: {
+    title: 'دليل الموظف — المركبات',
+    steps: [
+     ['البحث عن مركبة', 'افتح «سجل المركبات». استخدم فلاتر الأعمدة للبحث برقم الملف أو اللوحة أو الشركة، ثم افتح سجل المركبة وتأكد من العميل المرتبط.'],
+     ['متابعة طلب المركبة', 'افتح «الطلبات والتمويل»، ثم اختر الطلب وراجع مصدر التمويل وحالة الموافقة والمرحلة الحالية.'],
+     ['الموافقة والصرف والتسجيل', 'تابع الإجراء المتاح حسب الصلاحية والمرحلة. عند وجود تمويل يتطلب صرفاً، تابع توثيق الصرف بعد الموافقة، ثم استكمل بيانات التسجيل عندما يصبح الإجراء متاحاً.'],
+     ['متابعة التمويل وإعادة الجدولة', 'افتح «التمويل والفواتير» في سجل المركبة لمراجعة العقد والفواتير. عند الحاجة لإعادة الجدولة، راجع الرصيد والأقساط قبل إرسال الإجراء حسب الصلاحية.']
+    ]
+   },
+   en: {
+    title: 'Employee guide — Vehicles',
+    steps: [
+     ['Find a vehicle', 'Open the Vehicle register. Use the column filters to find the file number, plate, or company, then open the record and confirm the linked customer.'],
+     ['Track a vehicle request', 'Open Requests & funding, select the request, and review its funding source, approval status, and current stage.'],
+     ['Approval, disbursement, and registration', 'Follow the action available for your permissions and the current stage. If funding requires disbursement, track its recording after approval, then complete the registration details when that action becomes available.'],
+     ['Review funding and rescheduling', 'Open Finance & invoices in the vehicle record to review the contract and invoices. If rescheduling is needed, review the balance and installments before submitting the action according to your permissions.']
+    ]
+   }
+  }
+ };
+
+ function button(page, locale) {
+  if (!Object.hasOwn(guides, page)) return '';
+  return '<button type="button" class="secondary-btn employee-guide-button" data-employee-guide aria-haspopup="dialog" aria-controls="employee-guide">'+
+   (locale === 'ar' ? 'دليل الموظف' : 'Employee guide')+'</button>';
+ }
+
+ function dialog(page, locale) {
+  if (!Object.hasOwn(guides, page)) return '';
+  const {title, steps} = guides[page][locale === 'ar' ? 'ar' : 'en'];
+  return `<dialog id="employee-guide" class="employee-guide" aria-labelledby="employee-guide-title">
+   <h2 id="employee-guide-title">${title}</h2>
+   <ol>${steps.map(([heading, description]) => `<li><h3>${heading}</h3><p>${description}</p></li>`).join('')}</ol>
+   <form method="dialog"><button type="submit" class="secondary-btn">${locale === 'ar' ? 'إغلاق' : 'Close'}</button></form>
+  </dialog>`;
+ }
+
+ function close() {
+  document.getElementById('employee-guide')?.close();
+ }
+
+ function bind(page, locale) {
+  const trigger = document.querySelector('[data-employee-guide]');
+  const current = document.getElementById('employee-guide');
+  if (current && (current.dataset.page !== page || current.lang !== locale)) close();
+  trigger?.addEventListener('click', () => {
+   document.body.insertAdjacentHTML('beforeend', dialog(page, locale));
+   const modal = document.getElementById('employee-guide');
+   modal.dataset.page = page;
+   modal.lang = locale;
+   modal.addEventListener('close', () => {
+    modal.remove();
+    document.querySelector('[data-employee-guide]')?.focus({preventScroll:true});
+   }, {once:true});
+   modal.showModal();
+  });
+ }
+
+ return {button, bind, close};
+})();
