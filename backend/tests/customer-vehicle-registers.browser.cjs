@@ -29,14 +29,38 @@ async function press(p,key,target){
 }
 async function pinned(p,locale){
  const wrap=p.locator('[data-cu-register]');
- await wrap.evaluate((el,rtl)=>{el.scrollLeft=rtl?-el.scrollWidth:el.scrollWidth;},locale==='ar');
+ await wrap.scrollIntoViewIfNeeded();
  const result=await wrap.evaluate((el,rtl)=>{
-  const context=el.getBoundingClientRect(),head=el.querySelector('[data-cu-heading=fileNumber]'),cell=el.querySelector('[data-cu-file-number]');
-  const edge=rtl?'right':'left',label=head.querySelector('summary span'),number=cell.querySelector('bdi');
-  return {scrolled:Math.abs(el.scrollLeft)>100,offset:Math.abs(head.getBoundingClientRect()[edge]-context[edge]),label:label.scrollWidth<=label.clientWidth+1,number:number.getBoundingClientRect().width<cell.clientWidth&&/^\d+$/.test(number.textContent)};
+  const context=el.getBoundingClientRect(),head=el.querySelector('[data-cu-heading=fileNumber]');
+  const cells=[...el.querySelectorAll('[data-cu-file-number]')],edge=rtl?'right':'left';
+  const label=head.querySelector('summary span');
+  const snapshots=[0,0.5,1].map(fraction=>{
+   el.scrollLeft=(rtl?-1:1)*fraction*(el.scrollWidth-el.clientWidth);
+   const heading=head.getBoundingClientRect();
+   return {
+    offset:Math.abs(heading[edge]-context[edge]),
+    scroll:Math.abs(el.scrollLeft),
+    rows:cells.map(cell=>{
+     const number=cell.querySelector('bdi'),bounds=cell.getBoundingClientRect(),text=number.getBoundingClientRect();
+     const middle=text.y+text.height/2;
+     const inView=middle>=Math.max(0,context.top,heading.bottom)&&middle<Math.min(innerHeight,context.bottom);
+     const topCell=inView?document.elementFromPoint(text.x+text.width/2,middle)?.closest('td'):null;
+     return {
+      aligned:Math.abs(bounds.left-heading.left)<2&&Math.abs(bounds.right-heading.right)<2,
+      visible:inView?topCell===cell:null,
+      inside:text.left>=context.left&&text.right<=context.right,
+      number:/^\d+$/.test(number.textContent)
+     };
+    })
+   };
+  });
+  el.scrollLeft=0;
+  return {label:label.scrollWidth<=label.clientWidth+1,snapshots};
  },locale==='ar');
- assert(result.scrolled&&result.offset<4&&result.label&&result.number,JSON.stringify(result));
- await wrap.evaluate(el=>{el.scrollLeft=0;});
+ assert(result.label&&result.snapshots.at(-1).scroll>100,JSON.stringify(result));
+ for(const {offset,rows} of result.snapshots){
+  assert(offset<4&&rows.length&&rows.some(row=>row.visible)&&rows.every(row=>row.aligned&&row.inside&&row.visible!==false&&row.number),JSON.stringify(result));
+ }
 }
 
 (async()=>{
