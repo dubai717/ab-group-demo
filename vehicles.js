@@ -89,6 +89,7 @@ function directInvestorCashForm(r){
  const notice=investor.ready?e(name):e(error(investor.blocker));
  return '<section class="content-panel"><h3>'+e(title)+'</h3><p>'+notice+'</p>'+(investor.ready?form('investor-direct-cash',[
   f('receiverId',t('الموظف المستلم المخول','Authorized receiving employee'),'select','',recipients.map(x=>({...x,name:getLocale()==='ar'?x.nameAr||x.name:x.nameEn||x.name})),true),
+  ...(investor.capitalAccounts?.length?[f('capitalChartId',t('حساب التزام المستثمر لهذه الشركة (إعداد مرة واحدة)','Investor liability account for this company (one-time setup)'),'select','',investor.capitalAccounts.map(account=>({...account,name:getLocale()==='ar'?account.nameAr:account.nameEn})),true)]:[]),
   f('date',t('تاريخ التسليم الفعلي','Actual handover date'),'date',new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date()),null,true),
   f('evidence',t('توثيق التسليم','Handover notes'),'textarea','',null,true),
   f('documentVersionId',t('إثبات التسليم المفحوص','Scanned handover evidence'),'select','',options.cashProofs||[]),
