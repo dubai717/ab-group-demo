@@ -169,5 +169,33 @@ test('Direct investor cash creates the custody liability and receipt task withou
   assert.equal(statement.capital.unused,'0.000');
   await f.login(receiver.username,receiver.password);
   await f.req('POST','/api/vehicle-funds/'+result.id+'/receive',{confirm:true,receivedAmount:'10000'});
+  await f.login();
+  const journals=async()=>Number((await f.admin.query('select count(*) n from ab.finance_journals where tenant_id=$1',[f.org.tenant])).rows[0].n);
+  const before=await journals();
+  await f.req('POST',request+'/cancel-retain-investor-cash',{reason:'Retained for a different vehicle',confirm:true});
+  await f.req('POST',request+'/cancel-retain-investor-cash',{reason:'Duplicate',confirm:true},409);
+  assert.equal((await f.req('GET',request)).retainedCashCancelled,true);
+  const released=await f.req('GET','/api/investors/agreements/'+agreement.id);
+  assert.equal(released.capital.unused,'10000.000');
+  assert.equal(released.capital.retainedWithEmployee,'10000.000');
+  assert.equal(released.capital.eligibleUnusedRefund,'0.000');
+  const replacement=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:investor.id,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+  const newRequest='/api/vehicle-requests/'+replacement.id;
+  await f.req('POST',newRequest+'/funding-decision',{decision:'approve',revision:1});
+  const newFunding=await f.req('POST','/api/investors/agreements/'+agreement.id+'/funding-requests',{requestId:replacement.id,confirm:true});
+  await f.login(investor.username,investor.password);
+  await f.req('POST','/api/investors/funding-requests/'+newFunding.id+'/respond',{accept:true,reason:'Synthetic replacement'});
+  await f.login();
+  assert.equal((await f.req('GET',newRequest+'/disbursement-options')).retainedCash[0].id,result.id);
+  await f.req('POST',newRequest+'/allocate-retained-investor-cash',{reason:'Use existing cash',sourceFundId:result.id});
+  await f.req('POST',newRequest+'/allocate-retained-investor-cash',{reason:'Duplicate',sourceFundId:result.id},422);
+  const final=await f.req('GET','/api/investors/agreements/'+agreement.id);
+  assert.equal(final.capital.received,'10000.000');
+  assert.equal(final.capital.financed,'10000.000');
+  assert.equal(final.capital.unused,'0.000');
+  assert.equal(final.capital.retainedWithEmployee,'0.000');
+  assert.equal(await journals(),before);
+  assert.equal((await f.req('GET',newRequest)).funds[0].receiverId,receiver.id);
+
  }finally{await f.close();}
 });
