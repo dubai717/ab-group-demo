@@ -28,9 +28,15 @@ test('vehicle draft with 24 equal installments stays editable after a field erro
   const rejected=await f.req('POST',root+'/'+draftId+'/submit',{revision:first.revision},422);
   assert.deepEqual(rejected.fieldErrors,{year:'invalid'});
   assert.equal((await f.req('GET',root)).rows[0].id,draftId);
+  const draft=(await f.req('GET','/api/my-work?bucket=all')).rows.find((row:any)=>row.sourceId===draftId);
+  assert.equal(draft.requestType,'vehicle');
+  assert.equal(draft.requestSubtype,'group');
   const corrected=await f.req('POST',root,{draftId,type:'vehicle',revision:first.revision,fields});
   const submitted=await f.req('POST',root+'/'+draftId+'/submit',{revision:corrected.revision});
   assert.deepEqual(await f.req('POST',root+'/'+draftId+'/submit',{revision:corrected.revision}),submitted);
   assert.equal((await f.req('GET','/api/vehicle-requests/'+submitted.id)).approvalState,'Pending');
+  const approval=(await f.req('GET','/api/my-work?bucket=all')).rows.find((row:any)=>row.sourceId===submitted.id);
+  assert.equal(approval.requestType,'vehicle');
+  assert.equal(approval.requestSubtype,'group');
  }finally{await f.close();}
 });
