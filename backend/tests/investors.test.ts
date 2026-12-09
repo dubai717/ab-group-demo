@@ -125,3 +125,49 @@ test('Principal recovery policy is never inferred and uses integer allocation',a
  assert.deepEqual(split({funded:100000n,scheduledInstallments:120000n,collectedInstallments:60000n,method:'pro_rata',yieldBps:5000}),{available:true,principal:50000n,returns:5000n});
  assert.deepEqual(split({funded:100000n,scheduledInstallments:120000n,collectedInstallments:110000n,method:'principal_first',yieldBps:2500}),{available:true,principal:100000n,returns:2500n});
 });
+
+test('Direct investor cash creates the custody liability and receipt task without office cash',async()=>{
+ const f=await personnelFixture();
+ try {
+  await f.admin.query(await readFile('supabase/additive/017_investors.sql','utf8'));
+  const investor=await f.employee('investor'),receiver=await f.employee(),proof=await f.proof();
+  const profile=await f.req('POST','/api/investors/profiles',{userId:investor.id,nameAr:'مستثمر اختبار',nameEn:'Direct cash investor',companyId:f.co1});
+  const agreement=await f.req('POST','/api/investors/agreements',{companyId:f.co1,investorId:profile.id,mode:'committed',currency:'AED',pledged:'10000',registrationBps:0,serviceBps:0,feeBasis:'collected_gross',legalBasis:'Synthetic signed agreement',documentVersionId:proof});
+  const staff=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:receiver.id,nameAr:'مستلم اختبار',nameEn:'Cash test recipient',jobTitle:'Operations',hiredOn:'2024-01-01'});
+  for(const action of ['view','receive_funds','create'])await f.grant(receiver.id,action);
+  const created=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:investor.id,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+  const request='/api/vehicle-requests/'+created.id;
+  const funding=await f.req('POST','/api/investors/agreements/'+agreement.id+'/funding-requests',{requestId:created.id});
+  await f.login(investor.username,investor.password);
+  await f.req('POST','/api/investors/funding-requests/'+funding.id+'/respond',{accept:true,reason:'Synthetic commitment'});
+  await f.login();
+  await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
+  const body={receiverId:receiver.id,date:f.date,documentVersionId:proof,evidence:'Synthetic handover',confirmCashHandover:true};
+  await f.req('POST',request+'/investor-direct-cash',body,409);
+  const capital=f.accounts.payable.charts[f.co1];
+  await f.req('POST','/api/investors/agreements/'+agreement.id+'/accounting',{
+   capitalChartId:capital,returnsChartId:f.accounts.credit.charts[f.co1],returnsCounterpartChartId:f.accounts.expense.charts[f.co1],
+   capitalItemId:f.items.loan,returnsItemId:f.items.commission,accountingBasis:'Synthetic investor liability',revision:1
+  });
+  const options=await f.req('GET',request+'/disbursement-options');
+  assert.equal(options.directInvestorCash.ready,true);
+  assert.deepEqual(options.cashFunds,[]);
+  await f.req('POST',request+'/investor-direct-cash',{...body,confirmCashHandover:false},422);
+  const result=await f.req('POST',request+'/investor-direct-cash',body);
+  await f.req('POST',request+'/investor-direct-cash',body,409);
+  const entries=(await f.admin.query(`select e.chart_id,e.debit-e.credit amount from ab.finance_entries e
+   join ab.finance_journals j on j.id=e.journal_id where j.source_key=$1 and j.status='Posted'`,['investor-direct-cash:'+created.id])).rows;
+  assert.deepEqual(entries.map(r=>[r.chart_id,Number(r.amount)]).sort(),[
+   [f.accounts.custody.charts[f.co1],10000],[capital,-10000]
+  ].sort());
+  const tasks=(await f.admin.query("select employee_id from ab.tasks where source_id=$1 and source_type='vehicle_receipt'",[created.id])).rows;
+  assert.deepEqual(tasks,[{employee_id:staff.id}]);
+  await f.login(investor.username,investor.password);
+  const statement=await f.req('GET','/api/investors/agreements/'+agreement.id);
+  assert.equal(statement.capital.received,'10000.000');
+  assert.equal(statement.capital.financed,'10000.000');
+  assert.equal(statement.capital.unused,'0.000');
+  await f.login(receiver.username,receiver.password);
+  await f.req('POST','/api/vehicle-funds/'+result.id+'/receive',{confirm:true,receivedAmount:'10000'});
+ }finally{await f.close();}
+});

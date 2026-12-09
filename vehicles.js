@@ -22,6 +22,9 @@ function field(formKey,d){const val=drafts[formKey]?.[d.name]??d.value;if(d.type
 const form=(key,fields,title=t('حفظ البيانات','Save data'),enabled=true)=>`<form id="ve-${key}" class="ve-form"><fieldset ${enabled?'':'disabled'}><div class="form-grid">${fields.map(d=>field(key,d)).join('')}</div><button type="submit" class="secondary-btn">${e(title)}</button></fieldset></form>`;
 const table=(heads,data)=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${typeof h==='object'?RegisterTools.head(h.key,h.title,registerMeta.facets[h.key]||[],JSON.parse(prefs.filters.grid||'{}'),v=>h.key==='companyId'?co(v):h.key==='status'?l(v):v,['fileNumber','year'].includes(h.key)?'number':['registeredOn','ownershipExpiresOn'].includes(h.key)?'date':'text'):e(h)}</th>`).join('')}</tr></thead><tbody>${data.length?data.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join(''):`<tr><td colspan="${heads.length}">${(heads.some(h=>h.key==='fileNumber')&&prefs.filters.summaryView?t('لا توجد نتائج','No results'):t('لا توجد بيانات','No data'))}</td></tr>`}</tbody></table></div>`;
 function error(k){return ({
+ investorAccountingMappingRequired:t('اضبط حساب رأس المال في اتفاق المستثمر أولاً.','Set the capital liability account on the investor agreement first.'),
+ investorFundingAcceptanceRequired:t('يلزم ربط الطلب باتفاق مستثمر نشط وقبول التمويل أولاً.','Link the request to an active investor agreement and accept the financing first.'),
+ documentQuarantined:t('إثبات التسليم بانتظار اكتمال الفحص.','Handover evidence is awaiting its scan.'),
  cashDraftPending:t('توجد مسودة صرف لهذا الطلب بانتظار الترحيل.','A cash disbursement draft is already awaiting posting for this request.'),
  fundingPrincipalMappingRequired:t('يلزم إعداد حساب العهدة للصندوق والشركة في الإدارة المالية.','Configure the custody account for this company and fund in Finance.'),
  intercompanyMappingRequired:t('راجع دليل الحسابات. يلزم حساب مستحق من الشركات لصندوق المجموعة وحساب مستحق للشركات في الشركة صاحبة الطلب.','Check the chart of accounts. The group fund needs a due-from account and the request company needs a due-to account.'),
@@ -79,6 +82,24 @@ function receiverGuidance(r){
   (hints.length?'<ul>'+hints.map(hint=>'<li>'+e(hint)+'</li>').join('')+'</ul>':'')+'</div>';
 }
 function cashDraftForm(r){
+ return directInvestorCashForm(r)+officeCashDraftForm(r);
+}
+function directInvestorCashForm(r){
+ const options=r.disbursement,investor=options?.directInvestorCash,recipients=disbursementReceivers(r);
+ if(!investor||options.cashDraft||!recipients.length)return '';
+ const title=t('تسليم نقدي مباشر من المستثمر','Direct cash handover from investor');
+ const name=getLocale()==='ar'?investor.nameAr||investor.nameEn:investor.nameEn||investor.nameAr;
+ const notice=investor.ready?e(name):e(error(investor.blocker));
+ return '<section class="content-panel"><h3>'+e(title)+'</h3><p>'+notice+'</p>'+(investor.ready?form('investor-direct-cash',[
+  f('receiverId',t('الموظف المستلم المخول','Authorized receiving employee'),'select','',recipients.map(x=>({...x,name:getLocale()==='ar'?x.nameAr||x.name:x.nameEn||x.name})),true),
+  f('date',t('تاريخ التسليم الفعلي','Actual handover date'),'date',new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date()),null,true),
+  f('evidence',t('توثيق التسليم','Handover notes'),'textarea','',null,true),
+  f('documentVersionId',t('إثبات التسليم المفحوص','Scanned handover evidence'),'select','',options.cashProofs||[]),
+  f('proofFile',t('رفع إثبات التسليم','Upload handover evidence'),'file',''),
+  f('confirmCashHandover',t('أؤكد أن المستثمر سلّم النقد فعلياً للموظف','I confirm the investor handed the cash to the employee'),'checkbox',false)
+ ],t('تسجيل التسليم وترحيل القيد','Record handover and post')):'')+'</section>';
+}
+function officeCashDraftForm(r){
  const options=r.disbursement;
  if(options?.cashDraft)return '<p role="status" class="ve-receiver-guidance">'+
   e(t('مسودة الصرف رقم ','Cash draft #')+options.cashDraft.number+t(' بانتظار الترحيل من شاشة القيود. تظهر مهمة تأكيد الاستلام بعد الترحيل.',' is awaiting posting in Journals. The receipt task appears after posting.'))+'</p>'+
@@ -88,6 +109,7 @@ function cashDraftForm(r){
    f('proofFile',t('رفع إثبات بديل','Upload replacement evidence'),'file','')
   ],t('حفظ الإثبات البديل','Save replacement evidence'))+'</details>';
  if(!options?.canPrepareCash||!disbursementReceivers(r).length)return '';
+ if(!options.cashFunds.length&&options.directInvestorCash?.ready)return '';
  if(!options.cashFunds.length)return '<p role="status" class="ve-receiver-guidance">'+t('لا يوجد صندوق نقدي مفعّل ومتاح لهذه الشركة والعملة. راجع الصناديق والنثريات قبل تجهيز المسودة.','There is no active, accessible cash fund for this company and currency. Check Cash funds before preparing the draft.')+'</p>';
  const recipients=disbursementReceivers(r).map(x=>({...x,name:getLocale()==='ar'?x.nameAr||x.name:x.nameEn||x.name}));
  return '<section class="content-panel"><h3>'+t('تجهيز صرف نقدي','Prepare cash disbursement')+'</h3>'+
@@ -163,7 +185,9 @@ function bind(){for(const control of document.querySelectorAll('#ve-register [na
  else if(key==='register'){await api('vehicle-requests/'+request.id+'/register','POST',d);mode='list';request=null;}
  else if(key==='funding-decision'){if(d.decision!=='reject')delete d.rejectionCode;if(d.decision==='return'&&[2,3].includes(request.workflowVersion))d.requiredFields=String(d.requiredFields||'').split(',').filter(Boolean);else delete d.requiredFields;if(d.decision==='approve'&&request.review?.missing.length)throw Error('fundingDataIncomplete');const result=await api('vehicle-requests/'+request.id+'/funding-decision','POST',{...d,revision:request.revision});const saved=await api('vehicle-requests/'+request.id);if(saved.revision!==result.revision||saved.fundingState!==result.state)throw Error('decisionVerificationPending');request={...request,...saved};RecordProfile.capture(frm);MyWorkUI.invalidate();committedMessage=d.decision==='approve'?t('تمت الموافقة على الطلب بنجاح','Request approved successfully'):d.decision==='reject'?t('تم رفض الطلب وحفظ السبب','Request rejected; reason saved'):t('أعيد الطلب نفسه للتعديل','This request was returned for corrections');}
  else if(key==='bank-arrangement'){d.bankMonths=Number(d.bankMonths);await api('vehicle-requests/'+request.id+'/bank-arrangement','POST',{...d,revision:request.revision});}
- else if(key==='cash-disbursement-draft'||key==='cash-draft-proof'){
+ else if(key==='investor-direct-cash'||key==='cash-disbursement-draft'||key==='cash-draft-proof'){
+  const direct=key==='investor-direct-cash';
+  if(direct&&!d.confirmCashHandover)throw Error('postedCashProofRequired');
   const target=request,proof=d.proofFile,replacement=key==='cash-draft-proof';
   const documentDate=d.date||new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
   delete d.proofFile;
@@ -178,8 +202,8 @@ function bind(){for(const control of document.querySelectorAll('#ve-register [na
   if(!d.documentVersionId)throw Error('proofRequired');
   const fingerprint=JSON.stringify(d);
   if(frm._cashDraft?.fingerprint!==fingerprint)frm._cashDraft={fingerprint,key:ids()};
-  await ABCentral.api('vehicle-requests/'+target.id+'/cash-disbursement-draft'+(replacement?'/proof':''),replacement?'PATCH':'POST',d,frm._cashDraft.key);
-  committedMessage=replacement?t('تم تحديث إثبات الصرف.','Disbursement evidence updated.'):t('تم تجهيز مسودة القيد للمحاسب.','The journal draft is ready for accounting.');
+  await ABCentral.api('vehicle-requests/'+target.id+(direct?'/investor-direct-cash':'/cash-disbursement-draft'+(replacement?'/proof':'')),replacement?'PATCH':'POST',d,frm._cashDraft.key);
+  committedMessage=direct?t('تم تسجيل التسليم المباشر وإسناد مهمة تأكيد الاستلام.','Direct handover recorded and receipt confirmation assigned.'):replacement?t('تم تحديث إثبات الصرف.','Disbursement evidence updated.'):t('تم تجهيز مسودة القيد للمحاسب.','The journal draft is ready for accounting.');
  }
  else if(key==='disburse'){if(d.method==='cash'&&request.reviewSchemaVersion===1){delete d.paymentOperationId;d.cashFundId=request.disbursement.cashPayments.find(x=>x.id===d.cashJournalId)?.fundId;}else for(const k of ['cashJournalId','cashConfirmed','cashFundId','documentVersionId'])delete d[k];await api('vehicle-requests/'+request.id+'/disburse','POST',d);}
  else if(key==='edit')await api('vehicles/'+profile.id,'PATCH',{profile:d,revision:profile.revision});
