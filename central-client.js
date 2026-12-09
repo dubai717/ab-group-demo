@@ -490,7 +490,7 @@
       const old=form.dataset.userId||null;
       if(old)data.revision=Number(form.dataset.userRevision||app.state.users.find(u=>u.id===old)?.revision);
       else{if(fd.get('demoPassword')!==fd.get('demoConfirm'))throw Error('mismatch');data.password=fd.get('demoPassword');}
-      delete data.demoPassword;delete data.demoConfirm;if(!old&&form.dataset.sourceEmployeeId){data.sourceEmployeeId=form.dataset.sourceEmployeeId;data.confirmEmployeeLink=!!form.querySelector('[data-confirm-employee-link]')?.checked;if(!data.confirmEmployeeLink)throw Object.assign(Error('employeeLinkConfirmationRequired'),{fields:{confirmEmployeeLink:'employeeLinkConfirmationRequired'}});}
+      delete data.demoPassword;delete data.demoConfirm;if(!old&&form.dataset.sourceEmployeeId){data.sourceEmployeeId=form.dataset.sourceEmployeeId;data.confirmEmployeeLink=form.dataset.linkEmployeeOnSave==='true'||!!form.querySelector('[data-confirm-employee-link]')?.checked;if(!data.confirmEmployeeLink)throw Object.assign(Error('employeeLinkConfirmationRequired'),{fields:{confirmEmployeeLink:'employeeLinkConfirmationRequired'}});}
       const payload=JSON.stringify(data);
       if(form._userResult&&form._userPayload!==payload)throw Error('createdInputChanged');
       const r=form._userResult||await api('users'+(old?'/'+old:''),old?'PATCH':'POST',data,idempotency(form));
@@ -499,6 +499,10 @@
       await load(false);
       const verified=app.state.users.find(u=>u.id===r.id);
       if(!verified||data.username!==undefined&&verified.username.toLowerCase()!==data.username.toLowerCase()||data.email!==undefined&&verified.email?.toLowerCase()!==data.email.toLowerCase()||!old&&verified.roleId!==(data.baseRole||'employee'))throw Error('verificationUnavailable');
+      if(data.sourceEmployeeId){
+        const employee=await api('personnel/employees/'+data.sourceEmployeeId);
+        if(employee.userId!==r.id)throw Error('verificationUnavailable');
+      }
       for(const key of ['companyIds','departmentIds'])if(data[key]&&JSON.stringify([...data[key]].sort())!==JSON.stringify([...(verified[key]||[])].sort()))throw Error('verificationUnavailable');
       for(const slot of ['photo','idFront','idBack','passport','contract','driving']){const file=fd.get('file-'+slot);if(file?.name)await upload({userId:r.id},file,{category:slot},idempotency(form,'file'+slot));}
       if(old)await readDocuments({userId:r.id}).catch(()=>[]);

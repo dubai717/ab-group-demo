@@ -29,6 +29,19 @@ test('req-8p regression: an unconfirmed employee link fails before Auth, durable
   } finally { await f.close(); }
 });
 
+test('a missing employee email can be supplied for the new login', async () => {
+  const f = await businessCentersFixture();
+  try {
+    const profile = await employee(f, '');
+    const email = randomUUID() + '@example.test';
+    const created = await f.req('POST', '/api/users', input(f, profile, email));
+    const linked = await f.req('GET', '/api/personnel/employees/' + profile.id);
+    assert.equal(linked.userId, created.id);
+    assert.equal(linked.email || '', '');
+    assert(f.auth.accounts.has(email));
+  } finally { await f.close(); }
+});
+
 test('employee linking, company membership and role persistence failures recover the same Auth identity without changing existing grants', async () => {
   const f = await businessCentersFixture(), originalLog = console.error, logs: string[] = [];
   try {
