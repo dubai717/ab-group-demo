@@ -1289,6 +1289,10 @@ export async function build(options: Options) {
       "data/uae-areas.js",
       "assets/Untitled.png",
       "assets/logo.svg",
+      "assets/employee-guides/customers-ar.pdf",
+      "assets/employee-guides/customers-en.pdf",
+      "assets/employee-guides/vehicles-ar.pdf",
+      "assets/employee-guides/vehicles-en.pdf",
       "assets/libphonenumber-max.js",
     ];
     const send = async (file: string, reply: any) => {
@@ -1298,6 +1302,7 @@ export async function build(options: Options) {
         ".css": "text/css; charset=utf-8",
         ".png": "image/png",
         ".svg": "image/svg+xml",
+        ".pdf": "application/pdf",
       };
       return reply
         .type(types[extname(file)] || "application/octet-stream")
