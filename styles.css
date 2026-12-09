@@ -1541,3 +1541,6 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 
 .page-heading {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .85rem;}
 .employee-guide-button {display:inline-block;text-decoration:none;white-space:nowrap;}
+
+.ve-receiver-guidance {padding:.8rem 1rem;border-inline-start:4px solid var(--warning);background:var(--gold-soft);border-radius:8px;}
+.ve-receiver-guidance ul {margin-block:.45rem 0;padding-inline-start:1.4rem;}

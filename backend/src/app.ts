@@ -284,10 +284,10 @@ export async function build(options: Options) {
   registerCentralReports(app,call,cipher);
   registerCentralDashboard(app,call,cipher);
   registerCommunications(app,call,cipher,options);
-  registerVehicles(app,call,cipher,options);
+  const {postCashDraft}=registerVehicles(app,call,cipher,options);
   registerRequestDrafts(app,call,cipher,(options as any).requestCreators);
   registerRegisters(app,call,cipher);
-  registerLedger(app,call,cipher,{objects});
+  registerLedger(app,call,cipher,{objects,postCashDraft});
   registerPersonnel(app,call,cipher,options);
   app.get("/api/health", async () => {
     await pool.query("select 1");
@@ -628,7 +628,7 @@ export async function build(options: Options) {
     let input = bounded(req.body);
     const id = req.params.id ? uuid(req.params.id) : undefined;
     let employeeSource:any=null;
-    if(!id&&input.sourceEmployeeId){requireOk(m.actor.roleId==='owner',403,'ownerOnly');if(input.confirmEmployeeLink!==true)throw Object.assign(new ApiError(422,'employeeLinkConfirmationRequired'),{fieldErrors:{confirmEmployeeLink:'employeeLinkConfirmationRequired'}});employeeSource=(await c.query('select * from ab.hr_employees where id=$1 for update',[uuid(input.sourceEmployeeId)])).rows[0];requireOk(employeeSource,404,'notFound');requireOk(!employeeSource.user_id,409,'loginAlreadyLinked');requireOk(!['Ended','Inactive'].includes(employeeSource.state),409,'employmentInactive');const source=cipher.open(employeeSource.payload_cipher);input={...input,nameAr:source.nameAr,nameEn:source.nameEn,phone:source.phone||'',email:source.email||'',jobTitle:employeeSource.job_title,hireDate:employeeSource.hired_on.toISOString().slice(0,10)};requireOk(input.companyIds?.includes(employeeSource.company_id),422,'invalidUserCompany');}
+    if(!id&&input.sourceEmployeeId){requireOk(m.actor.roleId==='owner',403,'ownerOnly');if(input.confirmEmployeeLink!==true)throw Object.assign(new ApiError(422,'employeeLinkConfirmationRequired'),{fieldErrors:{confirmEmployeeLink:'employeeLinkConfirmationRequired'}});employeeSource=(await c.query('select * from ab.hr_employees where id=$1 for update',[uuid(input.sourceEmployeeId)])).rows[0];requireOk(employeeSource,404,'notFound');requireOk(!employeeSource.user_id,409,'loginAlreadyLinked');requireOk(!['Ended','Inactive'].includes(employeeSource.state),409,'employmentInactive');const source=cipher.open(employeeSource.payload_cipher);input={...input,nameAr:source.nameAr,nameEn:source.nameEn,phone:source.phone||'',email:source.email||input.email||'',jobTitle:employeeSource.job_title,hireDate:employeeSource.hired_on.toISOString().slice(0,10)};requireOk(input.companyIds?.includes(employeeSource.company_id),422,'invalidUserCompany');}
     delete input.sourceEmployeeId;delete input.confirmEmployeeLink;
     let previous: any;
     if (id) {

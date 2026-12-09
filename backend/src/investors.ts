@@ -10,11 +10,11 @@ import {financeRight} from './finance.js';
 import {V,vehicleInvoices} from './vehicle-domain.js';
 const id=z.uuid(),text=z.string().trim().min(1).max(2000),money=z.string().regex(/^\d{1,15}(\.\d{1,3})?$/),positive=money.refine(v=>V.units(v)>0n);
 export function investorManager(m:any,company:string,write=false){return has(m.actor,write?'create_investment':'view_investors')&&m.actor.roleId!=='investor'&&(m.actor.roleId==='owner'||m.actor.companyIds?.includes(company));}
-export async function investorFundingGuard(c:any,cipher:any,request:any,disbursement?:any){
+export async function investorFundingGuard(c:any,cipher:any,request:any,disbursement?:any,preparingCashDraft=false){
  if(request.finance_type!=='investor'||!(await c.query("select to_regclass('ab.investor_funding_requests') ok")).rows[0].ok)return;
  const r=(await c.query('select f.*,a.state agreement_state from ab.investor_funding_requests f join ab.investor_agreements a on a.id=f.agreement_id where f.request_id=$1 for update of f,a',[request.id])).rows[0];
  requireOk(r&&r.state==='Accepted'&&r.financing_state==='Active'&&r.agreement_state==='Active',409,'investorFundingAcceptanceRequired');
- const terms=cipher.open(request.payload_cipher),cashHandover=terms.serviceCycleVersion===1&&terms.reviewSchemaVersion===1&&disbursement?.method==='cash'&&disbursement.cashJournalId&&disbursement.cashFundId&&disbursement.documentVersionId&&disbursement.cashConfirmed===true;requireOk(cashHandover||disbursement?.method!=='cash'&&disbursement?.paymentOperationId,409,'investorPostedDisbursementRequired');
+ const terms=cipher.open(request.payload_cipher),cashHandover=terms.serviceCycleVersion===1&&terms.reviewSchemaVersion===1&&disbursement?.method==='cash'&&disbursement.cashJournalId&&disbursement.cashFundId&&disbursement.documentVersionId&&disbursement.cashConfirmed===true;requireOk(preparingCashDraft||cashHandover||disbursement?.method!=='cash'&&disbursement?.paymentOperationId,409,'investorPostedDisbursementRequired');
  const cash=await capital(c,r.agreement_id);requireOk(cash.received+cash.recycled-cash.spent-cash.withdrawn>=V.units(r.amount),409,'investorActualFundsRequired');
 }
 async function capital(c:any,agreement:string){
