@@ -116,7 +116,7 @@ function officeCashDraftForm(r){
   '<p>'+t('تُحفظ مسودة قيد للمحاسب. الترحيل يتطلب إثباتاً مفحوصاً وتأكيد خروج النقد، ثم تُسند مهمة الاستلام تلقائياً.','A journal draft is saved for accounting. Posting requires scanned evidence and confirmation that cash was handed over, then the receipt task is assigned.')+'</p>'+
   form('cash-disbursement-draft',[
    f('receiverId',t('الموظف المستلم المخول','Authorized receiving employee'),'select','',recipients,true),
-   f('cashFundId',t('الصندوق النقدي','Cash fund'),'select','',options.cashFunds,true),
+   f('cashFundId',t('الصندوق النقدي','Cash fund'),'select','',options.cashFunds.map(fund=>({...fund,name:fund.name+(fund.groupFund?' — '+t('صندوق المجموعة','Group fund'):'')})),true),
    f('date',t('تاريخ التسليم','Handover date'),'date',new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date()),null,true),
    f('evidence',t('توثيق الصرف','Disbursement notes'),'textarea','',null,true),
    f('documentVersionId',t('إثبات موجود','Existing evidence'),'select','',options.cashProofs||[]),
