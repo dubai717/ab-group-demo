@@ -1,3 +1,4 @@
+import {centralCashFund,centralCashMappings,lockCentralCash} from './central-cash-fund.js';
 import {requireOk} from './core.js';
 import {financeRight} from './finance.js';
 import {balance,chart,config,evidence,journal,line} from './ledger-domain.js';
@@ -11,23 +12,51 @@ export async function cashDraftOptions(c:any,m:any,r:any,p:any){
  if(!financeRight(m,'ledger_view',r.company_id))return [];
  if(!(await c.query("select to_regclass('ab.finance_funds') ok")).rows[0].ok)return [];
  const funds=(await c.query("select id,name,holder_id,chart_id from ab.finance_funds where company_id=$1 and kind='cash' and active and currency=$2 order by name",[r.company_id,p.currency])).rows;
- return funds.filter((f:any)=>f.holder_id===m.actor.id||financeRight(m,'ledger_fund_manage',r.company_id));
+ const allowed=funds.filter((f:any)=>f.holder_id===m.actor.id||financeRight(m,'ledger_fund_manage',r.company_id));
+ const central=await centralCashFund(c);
+ if(central?.currency===p.currency&&(central.company_id===r.company_id||financeRight(m,'ledger_fund_manage',central.company_id)))
+  return [...allowed.filter((f:any)=>f.id!==central.id),{...central,name:central.name+' — صندوق المجموعة / Group fund'}];
+ return allowed;
 }
 
 export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,d:any){
  requireOk(financeRight(m,'ledger_journal_create',r.company_id),403,'denied');
  const fund=(await cashDraftOptions(c,m,r,p)).find((f:any)=>f.id===d.cashFundId);
  requireOk(fund,422,'fundScopeDenied');
- const settings=await config(c,cipher,r.company_id);
- requireOk(settings.custodyAccountId,422,'fundingPrincipalMappingRequired');
- const cash=await chart(c,r.company_id,p.currency,fund.chart_id,'asset');
- const custody=await chart(c,r.company_id,p.currency,settings.custodyAccountId,'asset');
- requireOk(custody.id!==cash.id,422,'fundingPrincipalMappingRequired');
  const amount:bigint=V.units(p.expectedFunding);
  requireOk(amount>0n,422,'invalidAmount');
  await evidence(c,m,r.company_id,d.documentVersionId,false);
  const reason='Vehicle funding custody #'+r.request_number+' / عهدة تمويل المركبة';
+ const snapshot={requestId:r.id,revision:r.revision,draft:d,amount:p.expectedFunding};
+ if(fund.company_id&&fund.company_id!==r.company_id){
+  const {custody,dueFrom,dueTo,cash}=await centralCashMappings(c,cipher,fund,r.company_id);
+  return journal(c,cipher,s,r.company_id,d.date,p.currency,cashDraftKey(r.id),
+   [line(custody,amount),line(dueTo,-amount)],
+   {reason,intercompany:true,otherCompanyId:fund.company_id,vehicleCashFunding:{...snapshot,debitChartId:custody.id,creditChartId:dueTo.id,
+    central:{companyId:fund.company_id,cashId:cash.id,dueFromId:dueFrom.id}}},false);
+ }
+ const {custodyAccountId}=await config(c,cipher,r.company_id);
+ requireOk(custodyAccountId,422,'fundingPrincipalMappingRequired');
+ const cash=await chart(c,r.company_id,p.currency,fund.chart_id,'asset');
+ const custody=await chart(c,r.company_id,p.currency,custodyAccountId,'asset');
+ requireOk(custody.id!==cash.id,422,'fundingPrincipalMappingRequired');
  return journal(c,cipher,s,r.company_id,d.date,p.currency,cashDraftKey(r.id),
   [line(custody,amount),line(cash,-amount)],
-  {reason,vehicleCashFunding:{requestId:r.id,revision:r.revision,draft:d,amount:p.expectedFunding,debitChartId:custody.id,creditChartId:cash.id}},false);
+  {reason,vehicleCashFunding:{...snapshot,debitChartId:custody.id,creditChartId:cash.id}},false);
+}
+
+export async function postCentralVehicleCash(c:any,cipher:any,m:any,ownerContext:any,s:any,r:any,p:any,j:any,prepared:any){
+ const d=prepared.draft, expected=prepared.central;
+ await lockCentralCash(c,d.cashFundId);
+ const fund=await centralCashFund(c);
+ requireOk(fund?.id===d.cashFundId&&fund.company_id===expected.companyId&&fund.currency===p.currency&&fund.company_id!==r.company_id,409,'fundScopeDenied');
+ requireOk(financeRight(m,'ledger_journal_approve',fund.company_id)&&financeRight(ownerContext,'ledger_fund_manage',fund.company_id),403,'denied');
+ const {cash,custody,dueFrom,dueTo}=await centralCashMappings(c,cipher,fund,r.company_id);
+ requireOk(cash.id===expected.cashId&&dueFrom.id===expected.dueFromId&&custody.id===prepared.debitChartId&&dueTo.id===prepared.creditChartId,409,'revisionConflict');
+ await evidence(c,m,r.company_id,d.documentVersionId);
+ const amount:bigint=V.units(p.expectedFunding);
+ requireOk(await balance(c,cash.id)>=amount,422,'insufficientFund');
+ await journal(c,cipher,s,fund.company_id,d.date,p.currency,cashDraftKey(r.id)+':central',
+  [line(dueFrom,amount),line(cash,-amount)],
+  {reason:'Central cash funding #'+r.request_number,intercompany:true,otherCompanyId:r.company_id,linkedJournalId:j.id,requestId:r.id});
 }

@@ -52,7 +52,7 @@ test('vehicle draft with 24 equal installments stays editable after a field erro
  }finally{await f.close();}
 });
 
-test('Cash disbursement draft waits for accountant posting before assigning receipt', async () => {
+for(const central of [false,true])test((central?'Central group':'Company')+' cash disbursement waits for accounting before assigning receipt', async () => {
  const f=await personnelFixture();
  try {
   const receiver=await f.employee();
@@ -62,7 +62,16 @@ test('Cash disbursement draft waits for accountant posting before assigning rece
   const request='/api/vehicle-requests/'+created.id;
   await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
   const date='2026-01-05';
-  const fund=await f.req('POST','/api/ledger/funds',{companyId:f.co1,name:'Cash for draft',kind:'cash',holderId:f.org.user,chartId:f.accounts.cash.charts[f.co1],currency:'AED',ceiling:'30000',threshold:'100',openingBalance:'20000',openingEquityId:f.accounts.equity.charts[f.co1],effectiveOn:date});
+  const fundCompany=central?f.co2:f.co1;
+  const fund=await f.req('POST','/api/ledger/funds',{companyId:fundCompany,name:'Cash for draft',kind:'cash',holderId:f.org.user,chartId:f.accounts.cash.charts[fundCompany],currency:'AED',ceiling:'30000',threshold:'100',openingBalance:central?'0':'20000',...(!central?{openingEquityId:f.accounts.equity.charts[fundCompany]}:{}),effectiveOn:date});
+  let depositPosting='';
+  if(central){
+   await f.req('POST','/api/ledger/funds/central',{companyId:fundCompany,fundId:fund.id});
+   const documentVersionId=await f.proof(fundCompany);
+   const deposit=await f.req('POST','/api/ledger/funds/central/deposit',{fundId:fund.id,sourceId:f.accounts.equity.charts[fundCompany],amount:'12000',effectiveOn:date,reason:'Synthetic group cash deposit',documentVersionId});
+   assert.equal((await f.admin.query('select status from ab.finance_journals where id=$1',[deposit.id])).rows[0].status,'Draft');
+   depositPosting='/api/ledger/journals/'+deposit.id+'/post';
+  }
   const proof=await f.proof();
   const options=await f.req('GET',request+'/disbursement-options');
   assert(options.cashFunds.some((row:any)=>row.id===fund.id));
@@ -81,6 +90,16 @@ test('Cash disbursement draft waits for accountant posting before assigning rece
   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},403);
   await f.login(accountant.username,accountant.password);
   await f.req('POST',posting,{},422);
+  if(central){
+   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},403);
+   await f.login();
+   await f.req('POST','/api/users/'+accountant.id+'/grants',{action:'ledger_journal_approve',scope:{type:'company',id:fundCompany},delegable:false});
+   await f.login(accountant.username,accountant.password);
+   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},422);
+   await f.login();
+   await f.req('POST',depositPosting,{});
+   await f.login(accountant.username,accountant.password);
+  }
   assert.equal((await receiptTasks()).rowCount,0);
   await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[proof]);
   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},423);
@@ -92,6 +111,18 @@ test('Cash disbursement draft waits for accountant posting before assigning rece
   await f.login(accountant.username,accountant.password);
   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},409);
   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:replacement});
+  if(central){
+   const entries=(await f.admin.query(`select j.company_id,e.chart_id,e.debit::text,e.credit::text from ab.finance_journals j
+    join ab.finance_entries e on e.journal_id=j.id where j.status='Posted' and j.source_key in ($1,$2)`,
+    ['vehicle-cash-draft:'+created.id,'vehicle-cash-draft:'+created.id+':central'])).rows;
+   assert.deepEqual(entries.map((row:any)=>[row.company_id,row.chart_id,Number(row.debit)-Number(row.credit)]).sort(),[
+    [f.co1,f.accounts.custody.charts[f.co1],10000],[f.co1,f.accounts.dueto.charts[f.co1],-10000],
+    [fundCompany,f.accounts.duefrom.charts[fundCompany],10000],[fundCompany,f.accounts.cash.charts[fundCompany],-10000]
+   ].sort());
+   const cash=(await f.admin.query(`select sum(e.debit-e.credit)::text balance from ab.finance_entries e
+    join ab.finance_journals j on j.id=e.journal_id where e.chart_id=$1 and j.status='Posted'`,[f.accounts.cash.charts[fundCompany]])).rows[0].balance;
+   assert.equal(Number(cash),2000);
+  }
   assert.equal((await receiptTasks()).rows[0].employee_id,staff.id);
   await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},409);
   const posted=(await f.admin.query('select status,approved_by from ab.finance_journals where id=$1',[draft.id])).rows[0];
