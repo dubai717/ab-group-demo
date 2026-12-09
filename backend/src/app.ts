@@ -1,3 +1,4 @@
+import {provisionActivatedCompanyCashFund} from './group-cash-funds.js';
 import {prepareGroupChart} from './item-accounting-mapping.js';
 import {userEnrollment} from './user-enrollment.js';
 import {securityRoleCompany} from './security-role-access.js';
@@ -502,20 +503,22 @@ export async function build(options: Options) {
       const id=await persistCompany(c,m,s.tenant_id,req.body);
       const accounts=await prepareGroupChart(c,s.tenant_id,id,s.user_id);
       if(accounts.length)await audit(c,s.tenant_id,s.user_id,'shared_item_accounts_configured','company',id,accounts.map((row:any)=>row.id));
+      if(m.state.companies.find((co:any)=>co.id===id)?.status==='Active')await provisionActivatedCompanyCashFund(c,cipher,s,id);
       return {id};
     }),
   );
   app.patch(
     "/api/companies/:id",
-    call(async (c, m, s, req) => ({
-      id: await persistCompany(
-        c,
-        m,
-        s.tenant_id,
-        req.body,
-        uuid(req.params.id),
-      ),
-    })),
+    call(async (c, m, s, req) => {
+      const id=uuid(req.params.id);
+      const before=m.state.companies.find((co:any)=>co.id===id)?.status;
+      await persistCompany(c,m,s.tenant_id,req.body,id);
+      if(before!=='Active'&&m.state.companies.find((co:any)=>co.id===id)?.status==='Active'){
+        await prepareGroupChart(c,s.tenant_id,id,s.user_id);
+        await provisionActivatedCompanyCashFund(c,cipher,s,id);
+      }
+      return {id};
+    }),
   );
   app.get(
     "/api/companies/:id",

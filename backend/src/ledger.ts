@@ -1,3 +1,4 @@
+import {applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
 import {collectionTaskGrant} from './collector-access.js';
 import {canTrackCollections,collectionAccountsReady,closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
@@ -518,7 +519,10 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.settings values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
             [s.tenant_id,groupCollectionKey,{cipher:cipher.seal(d)}]);
         await prepareAllGroupCharts(c,m,s);
-        for(const co of m.state.companies)await event(c,cipher,s,co.id,co.id,'group_collection_defaults_saved',prior?cipher.open(prior.value.cipher):null,d);
+        for(const co of m.state.companies){
+            await event(c,cipher,s,co.id,co.id,'group_collection_defaults_saved',prior?cipher.open(prior.value.cipher):null,d);
+            await retryTrackedCompanyCashFund(c,cipher,s,co.id);
+        }
         return {saved:true};
     }));
     app.post('/api/ledger/configuration/inherit',route(async(c:any,m:any,s:any,req:any)=>{
@@ -562,6 +566,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger:' + d.companyId, { cipher: cipher.seal(d) }]);
         await c.query('insert into ab.vehicle_billing_jobs(tenant_id,company_id,enabled,financial_enabled,financial_actor_id)values($1,$2,false,$3,$4)on conflict(tenant_id,company_id)do update set financial_enabled=excluded.financial_enabled,financial_actor_id=excluded.financial_actor_id', [s.tenant_id, d.companyId, d.automaticFinanceJobs, s.user_id]);
         await event(c, cipher, s, d.companyId, d.companyId, 'ledger_configured', before, d);
+        await retryTrackedCompanyCashFund(c,cipher,s,d.companyId);
         return { saved: true };
     }));
     app.get('/api/ledger/invoices/manual-vehicles',route(async(c:any,m:any,_s:any,req:any)=>{
@@ -1468,9 +1473,18 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.finance_work_amounts(id,tenant_id,company_id,customer_id,batch_id,invoice_id,voucher_id,created_by)values($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), s.tenant_id, d.collection.companyId, d.collection.customerId, receipts.id, bill.id, v.id, s.user_id]);
         return { invoiceId: bill.id, collection: receipts, voucher: v, bankCleared: false };
     }));
+    app.get('/api/ledger/funds/group-defaults',route(async(c:any,m:any)=>{
+        requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+        return groupCashFundView(c,cipher,m);
+    }));
+    app.post('/api/ledger/funds/group-defaults',route(async(c:any,m:any,s:any,req:any)=>{
+        requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+        return applyGroupCashFunds(c,cipher,m,s,req.body);
+    }));
     app.post('/api/ledger/funds', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({ companyId: id, name: text, kind: z.enum(['cash', 'petty']), holderId: id, chartId: id, currency, ceiling: positive.default('1000'), threshold: money.default('200'), openingBalance: money.default('0'), openingEquityId: opt, effectiveOn: day }).strict().parse(req.body);
         need(m, 'fund_manage', d.companyId);
+        if(d.kind==='cash')await lockCashFunds(c,d.companyId,d.currency);
         requireOk(m.state.users.some((u: any) => u.id === d.holderId && u.status === 'Active'), 422, 'invalidReference');
         const account = await chart(c, d.companyId, d.currency, d.chartId, 'asset');
         requireOk(L.units(d.threshold) <= L.units(d.ceiling) && L.units(d.openingBalance) <= L.units(d.ceiling), 422, 'amountMismatch');
