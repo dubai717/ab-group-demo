@@ -284,10 +284,10 @@ export async function build(options: Options) {
   registerCentralReports(app,call,cipher);
   registerCentralDashboard(app,call,cipher);
   registerCommunications(app,call,cipher,options);
-  registerVehicles(app,call,cipher,options);
+  const {postCashDraft}=registerVehicles(app,call,cipher,options);
   registerRequestDrafts(app,call,cipher,(options as any).requestCreators);
   registerRegisters(app,call,cipher);
-  registerLedger(app,call,cipher,{objects});
+  registerLedger(app,call,cipher,{objects,postCashDraft});
   registerPersonnel(app,call,cipher,options);
   app.get("/api/health", async () => {
     await pool.query("select 1");

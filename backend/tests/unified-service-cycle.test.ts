@@ -51,3 +51,59 @@ test('vehicle draft with 24 equal installments stays editable after a field erro
   assert.equal(approval.requestSubtype,'group');
  }finally{await f.close();}
 });
+
+test('Cash disbursement draft waits for accountant posting before assigning receipt', async () => {
+ const f=await personnelFixture();
+ try {
+  const receiver=await f.employee();
+  const staff=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:receiver.id,nameAr:'موظف استلام',nameEn:'Draft cash recipient',jobTitle:'Operations',hiredOn:'2024-01-01'});
+  for(const action of ['view','receive_funds','create'])await f.grant(receiver.id,action);
+  const created=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',financeType:'group',approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+  const request='/api/vehicle-requests/'+created.id;
+  await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
+  const date='2026-01-05';
+  const fund=await f.req('POST','/api/ledger/funds',{companyId:f.co1,name:'Cash for draft',kind:'cash',holderId:f.org.user,chartId:f.accounts.cash.charts[f.co1],currency:'AED',ceiling:'30000',threshold:'100',openingBalance:'20000',openingEquityId:f.accounts.equity.charts[f.co1],effectiveOn:date});
+  const proof=await f.proof();
+  const options=await f.req('GET',request+'/disbursement-options');
+  assert(options.cashFunds.some((row:any)=>row.id===fund.id));
+  const proposal={receiverId:receiver.id,cashFundId:fund.id,date,documentVersionId:proof,evidence:'Synthetic cash handover'};
+  const draft=await f.req('POST',request+'/cash-disbursement-draft',proposal);
+  const posting='/api/ledger/journals/'+draft.id+'/post';
+  await f.req('POST',request+'/cash-disbursement-draft',proposal,409);
+  assert.equal((await f.req('GET',request+'/disbursement-options')).cashDraft.id,draft.id);
+  const receiptTasks=()=>f.admin.query("select employee_id from ab.tasks where source_id=$1 and source_type='vehicle_receipt'",[created.id]);
+  assert.equal((await receiptTasks()).rowCount,0);
+  const accountant=await f.employee();
+  for(const action of ['ledger_journal_approve','bank_view_documents']){
+   await f.req('POST','/api/users/'+accountant.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+  }
+  await f.login(receiver.username,receiver.password);
+  await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},403);
+  await f.login(accountant.username,accountant.password);
+  await f.req('POST',posting,{},422);
+  assert.equal((await receiptTasks()).rowCount,0);
+  await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[proof]);
+  await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},423);
+  assert.equal((await f.admin.query('select status from ab.finance_journals where id=$1',[draft.id])).rows[0].status,'Draft');
+  assert.equal((await receiptTasks()).rowCount,0);
+  await f.login();
+  const replacement=await f.proof();
+  await f.req('PATCH',request+'/cash-disbursement-draft/proof',{documentVersionId:replacement});
+  await f.login(accountant.username,accountant.password);
+  await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},409);
+  await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:replacement});
+  assert.equal((await receiptTasks()).rows[0].employee_id,staff.id);
+  await f.req('POST',posting,{confirmCashHandover:true,documentVersionId:proof},409);
+  const posted=(await f.admin.query('select status,approved_by from ab.finance_journals where id=$1',[draft.id])).rows[0];
+  assert.deepEqual(posted,{status:'Posted',approved_by:accountant.id});
+  await f.login();
+  const results=await f.req('GET',request);
+  assert.equal(results.funds[0].receiverId,receiver.id);
+  assert.equal(results.funds[0].state,'AwaitingReceipt');
+  assert.equal((await receiptTasks()).rowCount,1);
+  await f.login(receiver.username,receiver.password);
+  await f.req('POST','/api/vehicle-funds/'+results.funds[0].id+'/receive',{confirm:true,receivedAmount:'10000'});
+  assert.equal((await f.admin.query("select state from ab.vehicle_funds where id=$1",[results.funds[0].id])).rows[0].state,'Held');
+
+ } finally {await f.close();}
+});
