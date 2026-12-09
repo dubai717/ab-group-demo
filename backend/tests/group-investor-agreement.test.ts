@@ -9,7 +9,7 @@ test('An approved group agreement is available to financing requests in two comp
  try{
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
    await f.admin.query(await readFile('supabase/additive/'+file,'utf8'));
-  await f.admin.query(await readFile('supabase/proposed/028_group_investor_agreements.sql','utf8'));
+  await f.admin.query(await readFile('docs/proposals/group-investor-agreements.review-only.sql','utf8'));
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
    identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address'
