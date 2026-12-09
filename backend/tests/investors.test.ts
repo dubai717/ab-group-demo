@@ -137,11 +137,11 @@ test('Direct investor cash creates the custody liability and receipt task withou
   for(const action of ['view','receive_funds','create'])await f.grant(receiver.id,action);
   const created=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:investor.id,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
   const request='/api/vehicle-requests/'+created.id;
-  const funding=await f.req('POST','/api/investors/agreements/'+agreement.id+'/funding-requests',{requestId:created.id});
+  await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
+  const funding=await f.req('POST','/api/investors/agreements/'+agreement.id+'/funding-requests',{requestId:created.id,confirm:true});
   await f.login(investor.username,investor.password);
   await f.req('POST','/api/investors/funding-requests/'+funding.id+'/respond',{accept:true,reason:'Synthetic commitment'});
   await f.login();
-  await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
   const body={receiverId:receiver.id,date:f.date,documentVersionId:proof,evidence:'Synthetic handover',confirmCashHandover:true};
   await f.req('POST',request+'/investor-direct-cash',body,409);
   const capital=f.accounts.payable.charts[f.co1];

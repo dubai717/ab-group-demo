@@ -15,7 +15,7 @@ export async function cashDraftOptions(c:any,m:any,r:any,p:any){
  const allowed=funds.filter((f:any)=>f.holder_id===m.actor.id||financeRight(m,'ledger_fund_manage',r.company_id));
  const central=await centralCashFund(c);
  if(central?.currency===p.currency&&(central.company_id===r.company_id||financeRight(m,'ledger_fund_manage',central.company_id)))
-  return [...allowed.filter((f:any)=>f.id!==central.id),{...central,name:central.name+' — صندوق المجموعة / Group fund'}];
+  return [...allowed.filter((f:any)=>f.id!==central.id),{...central,groupFund:true}];
  return allowed;
 }
 
