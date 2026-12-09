@@ -574,11 +574,13 @@ function render() {
   document.body.setAttribute('data-locale', getLocale());
 
   const appEl = document.getElementById('app');
+  const guideHadFocus = document.activeElement?.matches('[data-employee-guide]');
   const menuContext=[currentUser?.id,globalThis.ABCentral?.authorityVersion,app.state.currentPage,getLocale()].join(':');
   const previousMenu=appEl.querySelector('.account-menu');
   const keepMenu=previousMenu?.open&&previousMenu.dataset.context===menuContext;
 
   if (!currentUser) {
+    EmployeeGuide.close();
     renderLogin();
     return;
   }
@@ -617,7 +619,7 @@ function render() {
 
       <main class="main">
         <header class="topbar">
-          <div><h1>${AuthFlows.isSettings() ? AuthFlows.text('accountSettings') : pageTitle(app.state.currentPage)}</h1>${app.state.currentPage==='dashboard'&&(ABCentral.actor?.roleId==='owner'||ABCentral.viewAs)?ViewAsUI.identity():''}</div>
+          <div><div class="page-heading"><h1>${AuthFlows.isSettings() ? AuthFlows.text('accountSettings') : pageTitle(app.state.currentPage)}</h1>${AuthFlows.isSettings() ? '' : EmployeeGuide.button(app.state.currentPage, getLocale())}</div>${app.state.currentPage==='dashboard'&&(ABCentral.actor?.roleId==='owner'||ABCentral.viewAs)?ViewAsUI.identity():''}</div>
           <div class="user-controls">
             <button class="lang-switch" data-action="toggle-language">
               ${getLocale() === 'ar' ? 'English' : 'العربية'}
@@ -639,6 +641,7 @@ function render() {
   `;
 
   bindGlobalEvents();
+  if (guideHadFocus) appEl.querySelector('[data-employee-guide]')?.focus({preventScroll:true});
 }
 
 function pageTitle(page) {
@@ -1179,6 +1182,7 @@ async function handleLogin(event) {
 }
 
 function bindGlobalEvents() {
+  EmployeeGuide.bind(AuthFlows.isSettings() ? '' : app.state.currentPage, getLocale());
   document.querySelector('[data-pending-cash-menu]')?.addEventListener('click',()=>LedgerUI.openPendingCash());
   document.querySelector('[data-held-deposit-menu]')?.addEventListener('click',async event=>{
     const button=event.currentTarget;

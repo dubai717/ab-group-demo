@@ -1538,3 +1538,22 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
     grid-template-columns: 1fr;
   }
 }
+
+.page-heading {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .85rem;}
+.employee-guide-button {white-space:nowrap;}
+.employee-guide {
+ box-sizing:border-box;
+ inline-size:min(42rem,calc(100% - 2rem));
+ max-block-size:85vh;
+ padding:clamp(1rem,4vw,1.75rem);
+ overflow:auto;
+ background:var(--panel);
+ color:var(--text);
+ border:1px solid var(--line);
+ border-radius:12px;
+}
+.employee-guide::backdrop {background:#26171488;}
+.employee-guide h2 {margin-block:0 1rem;}
+.employee-guide ol {padding-inline-start:1.6rem;}
+.employee-guide h3 {margin-block:0 .25rem;}
+.employee-guide p {margin-block:0 1rem;line-height:1.65;}
