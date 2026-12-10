@@ -1,4 +1,3 @@
-
 CREATE FUNCTION ab.investor_draft_document_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, ab AS $$
 BEGIN
@@ -59,4 +58,3 @@ BEGIN
                                  'ORDER BY v.effective_on DESC, v.version DESC LIMIT 1');
 END;
 $$;
-
