@@ -15,6 +15,10 @@ test('An approved group agreement is available to financing requests in two comp
   await f.admin.query(await readFile('docs/proposals/investor-agreement-draft-before-scan.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/staging-investor-manual-approval.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/investor-draft-attachment.review-only.sql','utf8'));
+  const feeDefaults='/api/investor-registry/fee-defaults';
+  await f.req('POST',feeDefaults,{scope:'vehicle_financing',baseFee:'350',currency:'AED',confirm:true});
+  assert.deepEqual(await f.req('GET',feeDefaults),{baseFee:'350',currency:'AED'});
+  assert.deepEqual(await f.req('GET',feeDefaults+'?companyId='+f.co1),{baseFee:'300',currency:'AED'});
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
    identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address',bankName:'Synthetic Bank',accountHolder:'Synthetic group investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'
