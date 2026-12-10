@@ -93,15 +93,21 @@ test('An approved group agreement is available to financing requests in two comp
    companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:p.id,investorAgreementId:result.agreementId,
    approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'
   });
+  const overview=async()=>(await f.req('GET','/api/investor-registry/profiles/'+p.id)).fundingOverview;
+  assert.deepEqual(await overview(),[{currency:'AED',balance:'140000.000',unpaid:'10000.000'}]);
+  const unreserved=await f.req('GET','/api/investor-registry/funding-options?'+new URLSearchParams({companyId:f.co1,investorId:p.id}));
+  assert.equal(unreserved.rows[0].available,'140000.000');
   const route='/api/vehicle-requests/'+request.id;
   await f.req('POST',route+'/funding-decision',{decision:'approve',revision:1});
   const firstFunding=await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:request.id,confirm:true});
+  assert.deepEqual(await overview(),[{currency:'AED',balance:'140000.000',unpaid:'10000.000'}]);
   const proof=await f.proof();
   const payment=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:banks.get(f.co1),kind:'payment',
    amount:'10000',currency:'AED',effectiveOn:f.date,reason:'Synthetic group investor payment',reference:crypto.randomUUID(),
    counterpartId:f.accounts.custody.charts[f.co1],documentVersionId:proof,integrationRefs:{investorAgreementId:result.agreementId}});
   await f.req('POST','/api/finance/operations/'+payment.id+'/approve',{revision:1});
   await f.req('POST',route+'/disburse',{receiverId:receiver.id,method:'transfer',paymentOperationId:payment.id,source:'Group investor',date:f.date,evidence:'Synthetic verified payment'});
+  assert.deepEqual(await overview(),[{currency:'AED',balance:'130000.000',unpaid:'0.000'}]);
   const next=await f.req('GET','/api/investor-registry/funding-options?'+new URLSearchParams({companyId:f.co2,investorId:p.id}));
   assert.equal(next.rows[0].available,'130000.000');
   const amendmentDocument=await f.req('POST','/api/documents',{
