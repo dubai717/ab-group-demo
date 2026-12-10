@@ -11,6 +11,7 @@ test('An approved group agreement is available to financing requests in two comp
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
    await f.admin.query(await readFile('supabase/additive/'+file,'utf8'));
   await f.admin.query(await readFile('docs/proposals/group-investor-agreements.review-only.sql','utf8'));
+  await f.admin.query(await readFile('docs/proposals/investor-agreement-draft-before-scan.review-only.sql','utf8'));
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
    identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address',bankName:'Synthetic Bank',accountHolder:'Synthetic group investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'
@@ -22,9 +23,19 @@ test('An approved group agreement is available to financing requests in two comp
   });
   const input={investorId:p.id,mode:'prefunded',currency:'AED',openingBalance:'100000',
    effectiveOn:investorToday(),registrationBaseFee:'300',registrationShareAmount:'0',documentVersionId:document.versionId};
+  await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[document.versionId]);
   const result=await f.req('POST','/api/investor-registry/agreements',input);
   await f.req('POST','/api/investor-registry/agreements',input,409);
-  await f.req('POST','/api/investor-registry/versions/'+result.id+'/approve',{confirm:true});
+  await f.login();
+  const profile=await f.req('GET','/api/investor-registry/profiles/'+p.id);
+  const [draft]=profile.agreements.find((a:any)=>a.id===result.agreementId).versions;
+  assert.equal(draft.status,'Draft');
+  assert.equal(draft.documentVersionId,document.versionId);
+  assert.equal(draft.documentScanStatus,'pending');
+  const approvalPath='/api/investor-registry/versions/'+result.id+'/approve';
+  await f.req('POST',approvalPath,{confirm:true},422);
+  await f.admin.query("select ab.record_scan($1,'clean')",[document.versionId]);
+  await f.req('POST',approvalPath,{confirm:true});
   assert.equal((await f.admin.query('select company_id from ab.investor_agreements where id=$1',[result.agreementId])).rows[0].company_id,null);
   let balance=0;
   const banks=new Map<string,string>();
