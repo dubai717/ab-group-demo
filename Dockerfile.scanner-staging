@@ -1,14 +1,18 @@
-FROM node:24-bookworm-slim
-RUN sed -i "s|http://deb.debian.org|https://deb.debian.org|g" /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends clamav clamav-freshclam \
-    && rm -rf /var/lib/apt/lists/*
+FROM node:24-alpine AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+FROM clamav/clamav:stable@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
+WORKDIR /app
+COPY --from=dependencies /usr/local/bin/node /usr/local/bin/node
+COPY --from=dependencies /app/node_modules ./node_modules
+COPY package.json ./
 COPY backend/src ./backend/src
 COPY backend/certificates ./backend/certificates
 COPY backend/deploy/run-staging-scanner.sh ./run-staging-scanner.sh
 ENV APP_ENV=staging SCANNER_ENGINE=clamav SUPABASE_BUCKET=ab-private-test \
     NODE_EXTRA_CA_CERTS=/app/backend/certificates/supabase-prod-ca-2021.crt
 USER clamav
+ENTRYPOINT []
 CMD ["sh","/app/run-staging-scanner.sh"]
