@@ -7,11 +7,13 @@ import {investorToday} from '../src/investor-registry.js';
 
 test('An approved group agreement is available to financing requests in two companies',async()=>{
  const f=await personnelFixture();
+ const originalEnvironment=process.env.APP_ENV,originalEndpoint=process.env.SUPABASE_URL;
  try{
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
    await f.admin.query(await readFile('supabase/additive/'+file,'utf8'));
   await f.admin.query(await readFile('docs/proposals/group-investor-agreements.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/investor-agreement-draft-before-scan.review-only.sql','utf8'));
+  await f.admin.query(await readFile('docs/proposals/staging-investor-manual-approval.review-only.sql','utf8'));
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
    identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address',bankName:'Synthetic Bank',accountHolder:'Synthetic group investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'
@@ -54,8 +56,17 @@ test('An approved group agreement is available to financing requests in two comp
   const root=(await f.admin.query('select payload_cipher from ab.investor_agreements where id=$1',[result.agreementId])).rows[0];
   assert.equal(security(f.secret.key).open(root.payload_cipher).openingBalance,input.openingBalance);
   assert.equal(rows[1].documentScanStatus,'pending');
-  await f.admin.query("select ab.record_scan($1,'clean',null)",[corrected.versionId]);
-  await f.req('POST','/api/investor-registry/versions/'+updated.id+'/approve',{confirm:true});
+  const updatedApproval='/api/investor-registry/versions/'+updated.id+'/approve';
+  process.env.APP_ENV='local';
+  await f.req('POST',updatedApproval,{confirm:true,manualUnscanned:true},409);
+  process.env.APP_ENV='staging';
+  process.env.SUPABASE_URL='https://gwcujfbckejzacdoobua.supabase.co';
+  await f.req('POST',approvalPath,{confirm:true,manualUnscanned:true},422);
+  await f.req('POST',updatedApproval,{confirm:true},422);
+  await f.req('POST',updatedApproval,{confirm:true,manualUnscanned:true});
+  const approved=(await f.req('GET',url+'/versions')).rows[1];
+  assert.equal(approved.manualApproval,true);
+  assert.equal(approved.documentScanStatus,'pending');
   assert.equal((await f.admin.query('select company_id from ab.investor_agreements where id=$1',[result.agreementId])).rows[0].company_id,null);
   let balance=0;
   const banks=new Map<string,string>();
@@ -148,5 +159,9 @@ test('An approved group agreement is available to financing requests in two comp
   const paid=await f.req('GET',agreementURL);
   assert.equal(paid.capital.refunded,'100.000');
   assert.equal(paid.financings.find((row:any)=>row.id===directFunding.id).capitalAvailable,'0.000');
- }finally{await f.close();}
+ }finally{
+  if(originalEnvironment===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=originalEnvironment;
+  if(originalEndpoint===undefined)delete process.env.SUPABASE_URL;else process.env.SUPABASE_URL=originalEndpoint;
+  await f.close();
+ }
 });
