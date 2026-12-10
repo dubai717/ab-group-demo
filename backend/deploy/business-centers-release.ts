@@ -1,7 +1,7 @@
 import {accessWitness,assertAccessContinuity} from './access-continuity.js';
 import {sourceTableFingerprints,sourceDifference} from './source-fingerprint.js';
 // Exact reviewed SQL only. Every change is transactional; original rows and grants are compared.
-import {reviewedInvestorPreservation} from './investor-schema-preservation.js';
+import {reviewedGroupInvestorPreservation,reviewedInvestorPreservation} from './investor-schema-preservation.js';
 import type {Pool,PoolClient} from 'pg';
 import {manifest} from './backup-restore-drill.js';
 import {preserveSnapshot,assertPreserved} from './preserved-staging-release.js';
@@ -24,11 +24,31 @@ async function guardSnapshot(c:PoolClient){
 async function checkGuard(c:PoolClient,before:Awaited<ReturnType<typeof guardSnapshot>>,pending:string[]){
  const after=await guardSnapshot(c),columnMap=new Map(after.columns.map(x=>[x.s+'.'+x.t+'.'+x.n,x])),aclSet=new Set(after.columnAcl.map(x=>JSON.stringify(x)));
  for(const key of ['roles','members','schemaAcl']as const)need(JSON.stringify(before[key])===JSON.stringify(after[key]),'BUSINESS_EXISTING_SECURITY_CHANGED');
- for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');const relaxed=pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
+ for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');const relaxed=pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id'||pending.includes('034')&&['investor_agreements','investor_agreement_series'].includes(old.t)&&old.n==='company_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
  for(const old of before.columnAcl)need(aclSet.has(JSON.stringify(old)),'BUSINESS_COLUMN_GRANT_LOST');
  const oldColumns=new Set(before.columns.map(x=>x.t+'.'+x.n));need(after.columnAcl.filter(x=>oldColumns.has(x.table_name+'.'+x.column_name)).length===before.columnAcl.length,'BUSINESS_COLUMN_GRANT_CHANGED');
- for(const kind of ['constraints','policies','triggers']as const){const values=new Set(after.structure[kind].map((x:any)=>JSON.stringify(x)));for(const old of before.structure[kind]){if(kind==='triggers'&&pending.includes('027')&&old.s==='ab'&&old.t==='investor_profiles'&&old.n==='immutable_history'){const original='CREATE TRIGGER immutable_history BEFORE DELETE OR UPDATE ON ab.investor_profiles FOR EACH ROW EXECUTE FUNCTION ab.vehicle_immutable()';need(old.d===original&&old.e==='O','INVESTOR_ORIGINAL_PROFILE_TRIGGER_CHANGED');need(values.has(JSON.stringify({...old,d:original.replace('ab.vehicle_immutable()','ab.investor_profile_link_guard()')})),'INVESTOR_LINK_TRIGGER_NOT_REVIEWED');}else need(values.has(JSON.stringify(old)),'BUSINESS_ORIGINAL_'+kind.toUpperCase()+'_CHANGED');}}
+ for(const kind of ['constraints','policies','triggers']as const){const values=new Set(after.structure[kind].map((x:any)=>JSON.stringify(x)));for(const old of before.structure[kind]){if(kind==='triggers'&&pending.includes('027')&&old.s==='ab'&&old.t==='investor_profiles'&&old.n==='immutable_history'){const original='CREATE TRIGGER immutable_history BEFORE DELETE OR UPDATE ON ab.investor_profiles FOR EACH ROW EXECUTE FUNCTION ab.vehicle_immutable()';need(old.d===original&&old.e==='O','INVESTOR_ORIGINAL_PROFILE_TRIGGER_CHANGED');need(values.has(JSON.stringify({...old,d:original.replace('ab.vehicle_immutable()','ab.investor_profile_link_guard()')})),'INVESTOR_LINK_TRIGGER_NOT_REVIEWED');}else if(kind==='constraints'&&pending.includes('034')&&reviewedGroupInvestorConstraint(old)){
+  need(!values.has(JSON.stringify(old)),'GROUP_INVESTOR_OLD_CONSTRAINT_RETAINED');
+ }else need(values.has(JSON.stringify(old)),'BUSINESS_ORIGINAL_'+kind.toUpperCase()+'_CHANGED');}}
  for(const t of before.structure.rows){const now=after.structure.rows.find((x:any)=>x.s===t.s&&x.t===t.t);need(now&&now.r===t.r&&now.f===t.f,'BUSINESS_ORIGINAL_RLS_CHANGED');if(['auth','storage'].includes(t.s))need(now.n===t.n&&now.h===t.h,'BUSINESS_AUTH_OR_STORAGE_CHANGED');}
+}
+function reviewedGroupInvestorConstraint(old:any){
+ const reviewed=[
+  {t:"investor_funding_requests",n:"investor_funding_requests_tenant_id_company_id_agreement_i_fkey",d:"FOREIGN KEY (tenant_id, company_id, agreement_id) REFERENCES ab.investor_agreements(tenant_id, company_id, id)",y:"f"},
+  {t:"investor_payouts",n:"investor_payouts_check",d:"CHECK (((kind = 'capital_refund'::text) = ((source_capital_operation_id IS NOT NULL) AND (capital_source IS NOT NULL))))",y:"c"},
+  {t:"investor_payouts",n:"investor_payouts_check2",d:"CHECK (((capital_source = 'collected_principal'::text) OR (funding_request_id IS NULL)))",y:"c"},
+ ];
+ return old.s==='ab'&&old.v===true&&reviewed.some(x=>x.t===old.t&&x.n===old.n&&x.y===old.y&&x.d===old.d);
+}
+export async function assertGroupInvestorSchema(c:PoolClient){
+ const {rows:[row]}=await c.query(`select
+  to_regclass('ab.investor_group_series_scope') is not null as scope,
+  not exists(select 1 from pg_attribute where attrelid in('ab.investor_agreements'::regclass,'ab.investor_agreement_series'::regclass) and attname='company_id' and attnotnull) as nullable,
+  exists(select 1 from pg_attribute where attrelid='ab.investor_funding_requests'::regclass and attname='direct_cash' and attnotnull and atttypid='boolean'::regtype) as cash,
+  exists(select 1 from pg_trigger where tgrelid='ab.investor_funding_requests'::regclass and tgname='investor_group_funding_scope_check' and tgenabled='O'
+   and tgfoid=to_regprocedure('ab.investor_group_funding_scope_check()')) as guarded,
+  (select count(*)=2 from pg_constraint where connamespace='ab'::regnamespace and conname in('investor_series_agreement_tenant_fk','investor_funding_agreement_tenant_fk') and contype='f' and convalidated) as linked`);
+ need(row?.scope&&row.nullable&&row.cash&&row.guarded&&row.linked,'GROUP_INVESTOR_SCHEMA_NOT_READY');
 }
 export async function runtimeOwner(c:PoolClient){
  const owner=(await c.query("select id,tenant_id,auth_id,auth_email from ab.users where role_id='owner'and status='Active'order by id limit 1")).rows[0];need(owner,'BUSINESS_OWNER_REQUIRED');
@@ -82,7 +102,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const c=await pool.connect();let phase='BEGIN',committed=false;try{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
- if(!pending.length){if(ledger.some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);if(ledger.some(r=>r.name==='032_collection_account_followups.sql'))await assertCollectionFollowups(c);if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
+ if(!pending.length){if(ledger.some(r=>r.name==='034_group_investor_agreements.sql'))await assertGroupInvestorSchema(c);if(ledger.some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);if(ledger.some(r=>r.name==='032_collection_account_followups.sql'))await assertCollectionFollowups(c);if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
  need(options.dryRun===true||options.rehearsed===true,'BUSINESS_REHEARSAL_REQUIRED');
  need(JSON.stringify(ledger)===JSON.stringify(backupContext.ledger),'BUSINESS_BACKUP_LEDGER_CHANGED');
  phase='LOCK_CURRENT_TABLES';const names=(await c.query("select relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ab'and c.relkind in('r','p')order by relname")).rows.map(r=>r.relname);await c.query('LOCK TABLE '+names.map(n=>'ab.'+qi(n)).join(',')+' IN SHARE ROW EXCLUSIVE MODE');
@@ -100,7 +120,11 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
    need(original,'COLLECTION_SOURCE_FUNCTION_ID_CHANGED');
    original.def=expected.def;
   }
- }await assertPreserved(c,await reviewedInvestorPreservation(c,before,pending.map(m=>m.name.slice(0,3))),{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
+ }
+ const groupChanged=pending.some(m=>m.name==='034_group_investor_agreements.sql');
+ if([...pending,...ledger].some(m=>m.name==='034_group_investor_agreements.sql'))await assertGroupInvestorSchema(c);
+ const preserved=await reviewedInvestorPreservation(c,before,pending.map(m=>m.name.slice(0,3)));
+ await assertPreserved(c,groupChanged?await reviewedGroupInvestorPreservation(c,preserved):preserved,{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
  if(options.runtimePool){need(!options.dryRun&&options.rehearsed===true,'BUSINESS_ISOLATED_RUNTIME_REHEARSAL_REQUIRED');const rights=(await c.query("select bool_and(has_table_privilege('ab_runtime','ab.'||t,'SELECT')) ok from unnest($1::text[])t",[plan.flatMap(m=>m.tables)])).rows[0];need(rights?.ok,'BUSINESS_RUNTIME_NEW_TABLE_ACCESS');}else{phase='ISOLATED_RUNTIME_IMPERSONATION';await runtimeReads(c,plan.flatMap(m=>m.tables));}
  phase='COMMIT_VERIFIED_SCHEMA';await c.query(options.dryRun?'ROLLBACK':'COMMIT');committed=!options.dryRun;
  // Hosted operator is NOT granted SET ROLE. New schema cannot be read by a

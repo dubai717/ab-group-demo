@@ -8,7 +8,7 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
@@ -166,6 +166,18 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.equal((await schemaReadiness(target,runtime,true,true,true,true)).pending,0);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:collectorPlan})).applied,0);
 
+            const group034=groupInvestorMigration(),groupPlan=[...collectorPlan,group034];
+            assert.throws(()=>validateBusinessLedger(after032,base,groupPlan),/GROUP_INVESTOR_REQUIRES_APPLIED_033/);
+            assert.equal((await schemaReadiness(target,runtime,true,true,true,true,true)).pending,1);
+            const before034=await context();
+            assert.equal((await applyBusinessCenters(target,before034,{dryRun:true,plan:groupPlan})).applied,1);
+            assert.deepEqual(await ledger(),after033);
+            assert.equal((await applyBusinessCenters(target,before034,{rehearsed:true,plan:groupPlan})).applied,1);
+            assert.deepEqual((await ledger()).find(r=>r.name===group034.name),{name:group034.name,sha256:group034.sha256});
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await schemaReadiness(target,runtime,true,true,true,true,true)).pending,0);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:groupPlan})).applied,0);
+
 
             return;
         }
@@ -227,4 +239,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–033 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–034 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));

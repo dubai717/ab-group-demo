@@ -13,3 +13,20 @@ export async function reviewedInvestorPreservation(c:PoolClient,before:any,pendi
  }else if(!pending.includes('017'))throw Error('INVESTOR_PRIOR_GUARD_REQUIRED');
  return {...before,functions:before.functions.filter((f:any)=>f.id!==after.id)};
 }
+
+const groupFunctions=[
+ ['investor_binding_budget','236f6ea9c223e61220e93ac17c7aeb3169b6399391bb78ec36d3f612658c6eb0','540bbf44013b890c8556ee34e3a4c8223ec0e89a551641a474c17e4c8889a66c'],
+ ['investor_financial_source_valid','c3270ec218cde9ac2cbda6fc3a8601301876effc96134c089369b4dbef64e993','df33249b13a3b2b87eed369658351ae4f3fd2f7b47d731533abbb9487cc0d008'],
+ ['investor_registry_link_guard','b9a351cc527da3e72a62e13ae35d3111c890f7b312fd2669b08bf8ab265f14f1','3cb26ccbe7c631a06693d94e9199b1c66734c77d855cd4b585d2080fb1010545'],
+] as const;
+export async function reviewedGroupInvestorPreservation(c:PoolClient,before:any){
+ const functions=[...before.functions];
+ for(const [name,oldHash,newHash] of groupFunctions){
+  const after=(await c.query("select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid=to_regprocedure($1)",['ab.'+name+'()'])).rows[0];
+  const index=functions.findIndex(f=>f.id===after?.id),prior=functions[index];
+  if(!prior||sha(prior.def)!==oldHash||sha(after.def)!==newHash||JSON.stringify({...after,def:prior.def})!==JSON.stringify(prior))
+   throw Error('GROUP_INVESTOR_FUNCTION_OR_PRIVILEGES_CHANGED');
+  functions[index]=after;
+ }
+ return {...before,functions};
+}
