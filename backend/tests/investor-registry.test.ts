@@ -35,6 +35,14 @@ test('Review-only investor registry preserves existing data, freezes 50/100 fixe
  await f.req('PATCH',documentRoute,{previousDocumentVersionId:proof1,documentVersionId:proof2},409);
  await f.req('POST','/api/investor-registry/versions/'+a.id+'/approve',{confirm:false},422);await f.req('POST','/api/investor-registry/versions/'+a.id+'/approve',{confirm:true});
  await f.req('PATCH',documentRoute,{previousDocumentVersionId:replacement,documentVersionId:proof1},409);
+ const withdrawnDocument=await f.proof();
+ const withdrawn=await f.req('POST',versionsRoute,{...v,documentVersionId:withdrawnDocument});
+ const withdrawnRoute='/api/investor-registry/versions/'+withdrawn.id;
+ await f.req('POST',withdrawnRoute+'/withdraw',{confirm:true});
+ assert.equal((await f.req('GET',versionsRoute)).rows.find((row:any)=>row.id===withdrawn.id).status,'Withdrawn');
+ await f.req('POST',withdrawnRoute+'/approve',{confirm:true},409);
+ await f.req('PATCH',withdrawnRoute+'/document',{previousDocumentVersionId:withdrawnDocument,documentVersionId:proof2},409);
+ await f.req('POST','/api/investor-registry/versions/'+a.id+'/withdraw',{confirm:true},409);
  await f.req('POST',path+'/terms',{pledged:'9999',registrationBps:10000,serviceBps:10000,legalBasis:'Unapproved overwrite',revision:1},409);
  const createAccount=async(code:string)=>(await f.req('POST','/api/ledger/accounts',{code,nameAr:'التزام مستثمر',nameEn:'Investor liability',kind:'liability',companyIds:[f.co1],currency:'AED'})).charts[0].id;
  const cap=await createAccount('v2-capital'),ret=await createAccount('v2-returns'),bank=await f.bank();
