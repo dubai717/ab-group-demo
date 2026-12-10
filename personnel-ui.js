@@ -18,8 +18,8 @@
         throw Error('staleSession'); return r; }
     function redraw() { if (app.state.currentPage === 'personnel' || app.state.currentPage === 'tasks')
         render(); }
-    async function load() { if (busy)
-        return; busy = true; const n = epoch; try {
+    async function load(draw = true) { if (busy)
+        return; busy = true; const n = epoch, page = app.state.currentPage, view = section; try {
         cap = await api('capabilities');
         if (cap.available) {
             people = await api('employees');
@@ -47,7 +47,7 @@
     finally {
         if (n === epoch) {
             busy = false;
-            redraw();
+            if (draw && app.state.currentPage === page && section === view) redraw();
         }
     } }
     const field = (name, ar, en, type = 'text', value = '', opts = null, required = true) => ({ name, label: t(ar, en), type, value, opts, required });
@@ -366,5 +366,18 @@ const modal=CenterForms.form(t('الوحدة الإدارية','Administrative u
             restoreControls();delete f.dataset.busy;
         } });
     } WorkspaceUI.enhance();bindStaffForm(f);bindDocumentThumbnails();}
-    root.PersonnelUI = { enterTasks(){taskFocus='';taskOverdueOnly=false;MyWorkUI.enter();},openTask:async id=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id||'';}app.state.currentPage='tasks';taskFocus=id;section='tasks';await load();if(!tasks.some(t=>t.id===id)){taskFocus='';throw Error('notFound');}redraw();}, openProfile: async id => { app.state.currentPage='personnel'; await load(); selected=await api('employees/'+id); panel='profile'; await loadPhoto(selected); redraw(); }, render: () => renderUI(), renderTasks: () => renderUI(true), canEnter: () => !!root.ABCentral?.enabled && !!ABCentral.actor, bind, reset, openNotification: async () => { app.state.currentPage = 'personnel'; await load(); redraw(); } };
+    root.PersonnelUI = { enterTasks(){taskFocus='';taskOverdueOnly=false;MyWorkUI.enter();},openTask:async id=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id||'';}app.state.currentPage='tasks';taskFocus=id;section='tasks';await load();if(!tasks.some(t=>t.id===id)){taskFocus='';throw Error('notFound');}redraw();}, openProfile: async id => {
+        const page = app.state.currentPage;
+        await load(false);
+        const profile = await api('employees/' + id);
+        if (app.state.currentPage !== page) return;
+        await loadPhoto(profile);
+        if (app.state.currentPage !== page) return;
+        selected = profile;
+        section = 'employees';
+        panel = 'profile';
+        dialog = null;
+        app.state.currentPage = 'personnel';
+        redraw();
+    }, render: () => renderUI(), renderTasks: () => renderUI(true), canEnter: () => !!root.ABCentral?.enabled && !!ABCentral.actor, bind, reset, openNotification: async () => { app.state.currentPage = 'personnel'; await load(); redraw(); } };
 })(globalThis);
