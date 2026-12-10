@@ -32,6 +32,14 @@ const { objects } = supabase(
   process.env.SUPABASE_BUCKET || "ab-private-test",
 );
 try {
+  const detailedDocuments=(await pool.query("select to_regprocedure('ab.record_scan(uuid,text,text)') is not null as ready")).rows[0].ready;
+  async function record(row:any,result:string,reason:string|null){
+    if(!row.vehicle&&!row.customer&&detailedDocuments){
+      await pool.query("select ab.record_scan($1,$2,$3)",[row.id,result,reason]);
+      return;
+    }
+    await pool.query(row.vehicle?"select ab.record_vehicle_scan($1,$2)":row.customer?"select ab.record_customer_scan($1,$2)":"select ab.record_scan($1,$2)",[row.id,result]);
+  }
   const jobs=(await pool.query("select * from ab.pending_documents()")).rows.map(r=>({...r,customer:false,vehicle:false}));
   if((await pool.query("select to_regprocedure('ab.pending_customer_files()') ok")).rows[0].ok)
     jobs.push(...(await pool.query("select * from ab.pending_customer_files()")).rows.map(r=>({...r,customer:true,vehicle:false})));
@@ -40,7 +48,7 @@ try {
     const encrypted = await objects.get(row.storage_key),
       bytes = Buffer.from(cipher.open(encrypted.toString()).bytes, "base64");
     if (sha(bytes) !== row.sha256) {
-      await pool.query(row.vehicle?"select ab.record_vehicle_scan($1,$2)":row.customer?"select ab.record_customer_scan($1,$2)":"select ab.record_scan($1,$2)", [row.id, "rejected"]);
+      await record(row,"rejected","integrity_mismatch");
       continue;
     }
     const r = await fetch(endpoint, {
@@ -56,7 +64,7 @@ try {
     const result = (await r.json()) as any;
     if (!["clean", "rejected"].includes(result.status))
       throw Error("Scanner returned invalid result");
-    await pool.query(row.vehicle?"select ab.record_vehicle_scan($1,$2)":row.customer?"select ab.record_customer_scan($1,$2)":"select ab.record_scan($1,$2)", [row.id, result.status]);
+    await record(row,result.status,result.status==="rejected"?"scanner_rejected":null);
   }
 } finally {
   await pool.end();
