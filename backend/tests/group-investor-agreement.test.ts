@@ -14,6 +14,7 @@ test('An approved group agreement is available to financing requests in two comp
   await f.admin.query(await readFile('docs/proposals/group-investor-agreements.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/investor-agreement-draft-before-scan.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/staging-investor-manual-approval.review-only.sql','utf8'));
+  await f.admin.query(await readFile('docs/proposals/investor-draft-attachment.review-only.sql','utf8'));
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
    identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address',bankName:'Synthetic Bank',accountHolder:'Synthetic group investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'
@@ -45,26 +46,26 @@ test('An approved group agreement is available to financing requests in two comp
    date:investorToday(),name:'corrected.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Corrected synthetic').toString('base64')
   });
   await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[corrected.versionId]);
-  const replacement={rejectedVersionId:result.id,documentVersionId:corrected.versionId};
-  const updated=await f.req('POST',url+'/replace-rejected-document',replacement);
-  await f.req('POST',url+'/replace-rejected-document',replacement,409);
+  const replacement={previousDocumentVersionId:document.versionId,documentVersionId:corrected.versionId};
+  await f.req('PATCH','/api/investor-registry/versions/'+result.id+'/document',replacement);
   const rows=(await f.req('GET',url+'/versions')).rows;
-  assert.equal(rows[0].documentScanStatus,'rejected');
-  assert.equal(rows[1].registrationBaseFee,rows[0].registrationBaseFee);
-  assert.equal(rows[1].registrationShareAmount,rows[0].registrationShareAmount);
-  assert.equal(rows[1].effectiveOn,rows[0].effectiveOn);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].id,result.id);
+  assert.equal(rows[0].documentVersionId,corrected.versionId);
+  assert.equal(rows[0].registrationBaseFee,input.registrationBaseFee);
+  assert.equal(rows[0].registrationShareAmount,input.registrationShareAmount);
+  assert.equal(rows[0].effectiveOn,input.effectiveOn);
   const root=(await f.admin.query('select payload_cipher from ab.investor_agreements where id=$1',[result.agreementId])).rows[0];
   assert.equal(security(f.secret.key).open(root.payload_cipher).openingBalance,input.openingBalance);
-  assert.equal(rows[1].documentScanStatus,'pending');
-  const updatedApproval='/api/investor-registry/versions/'+updated.id+'/approve';
+  assert.equal(rows[0].documentScanStatus,'pending');
+  const updatedApproval=approvalPath;
   process.env.APP_ENV='local';
   await f.req('POST',updatedApproval,{confirm:true,manualUnscanned:true},409);
   process.env.APP_ENV='staging';
   process.env.SUPABASE_URL='https://gwcujfbckejzacdoobua.supabase.co';
-  await f.req('POST',approvalPath,{confirm:true,manualUnscanned:true},422);
   await f.req('POST',updatedApproval,{confirm:true},422);
   await f.req('POST',updatedApproval,{confirm:true,manualUnscanned:true});
-  const approved=(await f.req('GET',url+'/versions')).rows[1];
+  const approved=(await f.req('GET',url+'/versions')).rows[0];
   assert.equal(approved.manualApproval,true);
   assert.equal(approved.documentScanStatus,'pending');
   assert.equal((await f.admin.query('select company_id from ab.investor_agreements where id=$1',[result.agreementId])).rows[0].company_id,null);
@@ -94,7 +95,7 @@ test('An approved group agreement is available to financing requests in two comp
   });
   const route='/api/vehicle-requests/'+request.id;
   await f.req('POST',route+'/funding-decision',{decision:'approve',revision:1});
-  await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:request.id,confirm:true});
+  const firstFunding=await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:request.id,confirm:true});
   const proof=await f.proof();
   const payment=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:banks.get(f.co1),kind:'payment',
    amount:'10000',currency:'AED',effectiveOn:f.date,reason:'Synthetic group investor payment',reference:crypto.randomUUID(),
@@ -103,6 +104,18 @@ test('An approved group agreement is available to financing requests in two comp
   await f.req('POST',route+'/disburse',{receiverId:receiver.id,method:'transfer',paymentOperationId:payment.id,source:'Group investor',date:f.date,evidence:'Synthetic verified payment'});
   const next=await f.req('GET','/api/investor-registry/funding-options?'+new URLSearchParams({companyId:f.co2,investorId:p.id}));
   assert.equal(next.rows[0].available,'130000.000');
+  const amendmentDocument=await f.req('POST','/api/documents',{
+   userId:f.org.user,category:'contract',title:'Synthetic same-day amendment',description:'Test only',
+   date:investorToday(),name:'amendment.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Amendment').toString('base64')
+  });
+  await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[amendmentDocument.versionId]);
+  const amendment=await f.req('POST',url+'/versions',{
+   effectiveOn:input.effectiveOn,registrationBaseFee:input.registrationBaseFee,
+   registrationShareAmount:input.registrationShareAmount,documentVersionId:amendmentDocument.versionId
+  });
+  await f.req('POST','/api/investor-registry/versions/'+amendment.id+'/approve',{confirm:true,manualUnscanned:true});
+  const bindVersion=async(fundingId:string)=>(await f.admin.query('select version_id from ab.investor_funding_versions where funding_id=$1',[fundingId])).rows[0].version_id;
+  assert.equal(await bindVersion(firstFunding.id),result.id);
   const directRequest=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{
    companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:p.id,investorAgreementId:result.agreementId,
    approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'
@@ -110,6 +123,7 @@ test('An approved group agreement is available to financing requests in two comp
   const directRoute='/api/vehicle-requests/'+directRequest.id;
   await f.req('POST',directRoute+'/funding-decision',{decision:'approve',revision:1});
   const directFunding=await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:directRequest.id,confirm:true,directCash:true});
+  assert.equal(await bindVersion(directFunding.id),amendment.id);
   const ready=await f.req('GET',directRoute+'/disbursement-options');
   assert.equal(ready.directInvestorCash.ready,true);
   const capitalChartId=f.accounts.payable.charts[f.co1];
