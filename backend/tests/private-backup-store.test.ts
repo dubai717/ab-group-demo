@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {security} from '../src/core.js';
+import {archive,restoreArchive} from '../src/backup.js';
 import {randomBytes} from 'node:crypto';
 import {checkBackupBucket,newBackupPaths,isRetainedBackupPath,privateBackupStore} from '../deploy/private-backup-store.js';
 const endpoint='https://abcdefghijklmnopqrst.supabase.co';
@@ -40,4 +41,40 @@ test('duplicate uploads stop without replacing/deleting, and incorrect downloads
 test('public bucket prevents any upload attempt',async()=>{
  let writes=0;const store=privateBackupStore(endpoint,'test-only',async(_input,init)=>{if(init?.method==='POST')writes++;return Response.json({...bucket,public:true});});
  await assert.rejects(()=>store.upload(newBackupPaths().archive,bytes),/BACKUP_BUCKET_NOT_PRIVATE/);assert.equal(writes,0);
+});
+
+test('archive larger than 50 MiB round-trips through private create-only parts and restores',async()=>{
+ const key=randomBytes(32).toString('base64'),database=Buffer.from('synthetic dump');
+ const attachment=randomBytes(30*1024*1024);
+ const encrypted=archive(database,new Map([['storage/synthetic',attachment]]),key);
+ assert(encrypted.length>50*1024*1024);
+ const saved=new Map<string,Buffer>(),paths=newBackupPaths();
+ let publicPart:string|undefined;
+ const store=privateBackupStore(endpoint,'test-only',async(input,init)=>{
+  const url=String(input),name=url.split('/ab-private-test/')[1];
+  if(url.includes('/bucket/'))return Response.json(bucket);
+  if(url.includes('/object/public/'))return new Response('',{status:name===publicPart?200:404});
+  if(init?.method==='POST'){
+   assert.equal((init.headers as Record<string,string>)['x-upsert'],'false');
+   const payload=Buffer.from(init.body as Uint8Array);
+   assert(payload.length<=50*1024*1024);
+   if(saved.has(name))return new Response('',{status:409});
+   saved.set(name,payload);
+   return new Response('',{status:201});
+  }
+  const payload=saved.get(name);
+  return payload?new Response(new Uint8Array(payload)):new Response('',{status:404});
+ });
+ await store.upload(paths.archive,encrypted);
+ assert.equal([...saved.keys()].at(-1),paths.archive);
+ assert([...saved.keys()].every(isRetainedBackupPath));
+ const restored=restoreArchive(await store.downloadVerified(paths.archive,encrypted),key);
+ assert(restored.database.equals(database));
+ assert(restored.objects.get('storage/synthetic')?.equals(attachment));
+ const part=paths.archive+'.part-001';
+ publicPart=part;
+ await assert.rejects(store.downloadVerified(paths.archive,encrypted),/BACKUP_PUBLIC_ACCESS/);
+ publicPart=undefined;
+ saved.get(part)![0]^=1;
+ await assert.rejects(store.downloadVerified(paths.archive,encrypted),/BACKUP_DOWNLOAD_HASH/);
 });

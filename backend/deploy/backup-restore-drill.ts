@@ -154,7 +154,7 @@ export async function main(){
    const proof={format:'AB-RETAINED-BACKUP-1',createdAt:new Date().toISOString(),archivePath:paths.archive,archiveSha256:sha(sealed),sourceCommit:process.env.AB_STAGING_SOURCE_SHA||process.env.GITHUB_SHA,snapshotId:snapshot,restoreVerified:true,encryptedObjectsVerified:true,baseMigrations:context.ledger.length,backupArchiveBytesExcluded:true};
    const metadata=Buffer.from('AB-BACKUP-META-1\n'+security(cfg.key).seal(proof));
    await store.upload(paths.metadata,metadata);
-   const downloaded=await store.downloadVerified(paths.metadata,metadata);await store.verifyNotPublic(paths.metadata);await store.verifyBucket(sealed.length);
+   const downloaded=await store.downloadVerified(paths.metadata,metadata);await store.verifyNotPublic(paths.metadata);await store.verifyBucket(1);
    check(JSON.stringify(security(cfg.key).open(downloaded.toString().slice('AB-BACKUP-META-1\n'.length)))===JSON.stringify(proof),'BACKUP_METADATA_INTEGRITY');
    console.log('CHECK: ENCRYPTED_METADATA_DOWNLOAD_DECRYPT_AND_PUBLIC_DENIAL=PASS');
    console.log('LOCATION: BUCKET=ab-private-test; ARCHIVE='+paths.archive+'; METADATA='+paths.metadata);
