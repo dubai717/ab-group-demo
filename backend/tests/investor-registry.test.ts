@@ -22,7 +22,7 @@ test('Review-only investor registry preserves existing data, freezes 50/100 fixe
  const today=investorToday();
  const v={effectiveOn:today,registrationBaseFee:'300',registrationShareAmount:'50',documentVersionId:proof1,principalRecoveryMethod:'principal_first',yieldBps:0,capitalReturnFrom:'2026-01-01',returnsDueFrom:'2026-01-01'};
  const a=await f.req('POST','/api/investor-registry/agreements',{...v,investorId:p.id,companyId:f.co1,mode:'prefunded',currency:'AED',pledged:'1000',scope:'vehicle_financing'}),path='/api/investors/agreements/'+a.agreementId;
- await f.admin.query(await readFile('supabase/proposed/037_investor_draft_attachment.sql','utf8'));
+ await f.admin.query(await readFile('docs/proposals/investor-draft-attachment.review-only.sql','utf8'));
  const documentRoute='/api/investor-registry/versions/'+a.id+'/document';
  const versionsRoute='/api/investor-registry/agreements/'+a.agreementId+'/versions';
  const replacement=await f.proof();

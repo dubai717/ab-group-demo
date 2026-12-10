@@ -1,4 +1,3 @@
-BEGIN;
 
 CREATE FUNCTION ab.investor_draft_document_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, ab AS $$
@@ -61,4 +60,3 @@ BEGIN
 END;
 $$;
 
-COMMIT;
