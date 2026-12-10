@@ -36,3 +36,10 @@ async function reviewedFunctions(c:PoolClient,before:any,reviewed:readonly (read
  }
  return {...before,functions};
 }
+
+export async function reviewedManualInvestorPreservation(c:PoolClient,before:any){
+ return reviewedFunctions(c,before,[
+  ['investor_approval_requires_clean_document','01df4e18614b225deef8e317b3fbf38ee51dd5717c76ef63d8de774bdd11bddb','ea4b0e692b9760a82d507d70b6f1cb05e4c60703319a4377d51a712637d5e72b'],
+  ['investor_version_binding_guard','a7b04e34edc9cacaea87af6132d3c351cb49decb2156c28445e620ee3916f423','e83d74c09f9bc7bb3807c4182fee777b9614eb2acdb877b41ff4d56a557e4bf5'],
+ ]);
+}
