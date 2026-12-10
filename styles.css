@@ -1544,3 +1544,7 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 
 .ve-receiver-guidance {padding:.8rem 1rem;border-inline-start:4px solid var(--warning);background:var(--gold-soft);border-radius:8px;}
 .ve-receiver-guidance ul {margin-block:.45rem 0;padding-inline-start:1.4rem;}
+
+.investor-funding-overview {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.35rem 1rem;margin:.75rem 0;}
+.investor-funding-overview dd {margin:0;font-variant-numeric:tabular-nums;}
+.investor-unpaid-funding {color:var(--danger);font-weight:700;}
