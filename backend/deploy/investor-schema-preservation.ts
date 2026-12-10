@@ -43,3 +43,12 @@ export async function reviewedManualInvestorPreservation(c:PoolClient,before:any
   ['investor_version_binding_guard','a7b04e34edc9cacaea87af6132d3c351cb49decb2156c28445e620ee3916f423','e83d74c09f9bc7bb3807c4182fee777b9614eb2acdb877b41ff4d56a557e4bf5'],
  ]);
 }
+
+export async function reviewedInvestorAmendmentPreservation(c:PoolClient,before:any){
+ const after=(await c.query("select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid='ab.investor_version_binding_guard()'::regprocedure")).rows[0];
+ const prior=before.functions.find((f:any)=>f.id===after?.id);
+ const order='ORDER BY v.effective_on DESC LIMIT 1';
+ if(!prior?.def.includes(order)||JSON.stringify({...prior,def:prior.def.replace(order,'ORDER BY v.effective_on DESC, v.version DESC LIMIT 1')})!==JSON.stringify(after))
+  throw Error('INVESTOR_AMENDMENT_BINDING_GUARD_CHANGED');
+ return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
+}
