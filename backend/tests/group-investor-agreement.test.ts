@@ -34,8 +34,28 @@ test('An approved group agreement is available to financing requests in two comp
   assert.equal(draft.documentScanStatus,'pending');
   const approvalPath='/api/investor-registry/versions/'+result.id+'/approve';
   await f.req('POST',approvalPath,{confirm:true},422);
-  await f.admin.query("select ab.record_scan($1,'clean')",[document.versionId]);
-  await f.req('POST',approvalPath,{confirm:true});
+  await f.admin.query("select ab.record_scan($1,'rejected','integrity_mismatch')",[document.versionId]);
+  const url='/api/investor-registry/agreements/'+result.agreementId;
+  const rejected=(await f.req('GET',url+'/versions')).rows[0];
+  assert.equal(rejected.documentScanRejectionReason,'integrity_mismatch');
+  const corrected=await f.req('POST','/api/documents',{
+   userId:f.org.user,category:'contract',title:'Corrected synthetic group agreement',description:'Test only',
+   date:investorToday(),name:'corrected.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Corrected synthetic').toString('base64')
+  });
+  await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[corrected.versionId]);
+  const replacement={rejectedVersionId:result.id,documentVersionId:corrected.versionId};
+  const updated=await f.req('POST',url+'/replace-rejected-document',replacement);
+  await f.req('POST',url+'/replace-rejected-document',replacement,409);
+  const rows=(await f.req('GET',url+'/versions')).rows;
+  assert.equal(rows[0].documentScanStatus,'rejected');
+  assert.equal(rows[1].registrationBaseFee,rows[0].registrationBaseFee);
+  assert.equal(rows[1].registrationShareAmount,rows[0].registrationShareAmount);
+  assert.equal(rows[1].effectiveOn,rows[0].effectiveOn);
+  const root=(await f.admin.query('select payload_cipher from ab.investor_agreements where id=$1',[result.agreementId])).rows[0];
+  assert.equal(security(f.secret.key).open(root.payload_cipher).openingBalance,input.openingBalance);
+  assert.equal(rows[1].documentScanStatus,'pending');
+  await f.admin.query("select ab.record_scan($1,'clean',null)",[corrected.versionId]);
+  await f.req('POST','/api/investor-registry/versions/'+updated.id+'/approve',{confirm:true});
   assert.equal((await f.admin.query('select company_id from ab.investor_agreements where id=$1',[result.agreementId])).rows[0].company_id,null);
   let balance=0;
   const banks=new Map<string,string>();

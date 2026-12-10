@@ -29,3 +29,23 @@ REVOKE ALL ON FUNCTION ab.investor_approval_requires_clean_document() FROM PUBLI
 CREATE TRIGGER investor_approval_requires_clean_document
  BEFORE INSERT ON ab.investor_version_approvals
  FOR EACH ROW EXECUTE FUNCTION ab.investor_approval_requires_clean_document();
+
+CREATE FUNCTION ab.record_scan(target uuid,result text,reason text) RETURNS void
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,ab AS $$
+DECLARE org uuid;
+BEGIN
+ IF result IS NULL OR result NOT IN ('clean','rejected')
+  OR (result='clean' AND reason IS NOT NULL)
+  OR (result='rejected' AND (reason IS NULL OR reason NOT IN ('integrity_mismatch','scanner_rejected')))
+ THEN RAISE EXCEPTION 'invalid scan result or reason'; END IF;
+ UPDATE ab.document_versions SET scan_status=result
+ WHERE id=target AND scan_status='pending' RETURNING tenant_id INTO org;
+ IF org IS NOT NULL THEN
+  INSERT INTO ab.audit_events(id,tenant_id,actor_id,actor_type,action,entity_type,entity_id,fields,request_id)
+  VALUES(gen_random_uuid(),org,'00000000-0000-4000-8000-000000000001','service','scanned',
+   'document_version',target,array_remove(ARRAY['scan_status',result,reason],NULL),gen_random_uuid());
+ END IF;
+END
+$$;
+REVOKE ALL ON FUNCTION ab.record_scan(uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ab.record_scan(uuid,text,text) TO ab_scanner;
