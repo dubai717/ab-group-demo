@@ -19,8 +19,8 @@ test('Review-only investor registry preserves existing data, freezes 50/100 fixe
  const person={nameAr:'مستثمر مستقل',nameEn:'Independent investor',type:'individual',identityNumber:'SYN-IDENTITY-1',identityAuthority:'UAE',nationality:'AE',phone:'+971500000000',email:'synthetic@example.test',address:'Isolated test address',bankName:'Synthetic bank',accountHolder:'Independent investor',accountNumber:'SYN-ACCOUNT',iban:'ae07 0331 2345 6789 0123 456'};
  await f.req('POST','/api/investor-registry/profiles',{...person,iban:'AE080331234567890123456'},422);
  const p=await f.req('POST','/api/investor-registry/profiles',person);await f.req('POST','/api/investor-registry/profiles',person,409);await f.req('POST','/api/investor-registry/profiles/'+p.id+'/bank-approve',{revision:1,confirm:true});const pd=await f.req('GET','/api/investor-registry/profiles/'+p.id);assert.equal(pd.companyId,undefined);assert.equal(pd.userId,null);assert.equal(pd.iban,'AE070331234567890123456');
- const today=investorToday(),yesterday=new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
- const v={effectiveOn:yesterday,registrationBaseFee:'300',registrationShareAmount:'50',documentVersionId:proof1,principalRecoveryMethod:'principal_first',yieldBps:0,capitalReturnFrom:'2026-01-01',returnsDueFrom:'2026-01-01'};
+ const today=investorToday();
+ const v={effectiveOn:today,registrationBaseFee:'300',registrationShareAmount:'50',documentVersionId:proof1,principalRecoveryMethod:'principal_first',yieldBps:0,capitalReturnFrom:'2026-01-01',returnsDueFrom:'2026-01-01'};
  const a=await f.req('POST','/api/investor-registry/agreements',{...v,investorId:p.id,companyId:f.co1,mode:'prefunded',currency:'AED',pledged:'1000',scope:'vehicle_financing'}),path='/api/investors/agreements/'+a.agreementId;
  await f.admin.query(await readFile('supabase/proposed/037_investor_draft_attachment.sql','utf8'));
  const documentRoute='/api/investor-registry/versions/'+a.id+'/document';
@@ -45,7 +45,7 @@ test('Review-only investor registry preserves existing data, freezes 50/100 fixe
  const receipt=await op('receipt','1000',cap,{investorAgreementId:a.agreementId});await f.req('POST',path+'/capital',{operationId:receipt});await f.req('POST',path+'/capital',{operationId:receipt},409);
  const f1=await f.req('POST',path+'/funding-requests',{requestId:r1.id,confirm:true});
  const second=await f.req('POST','/api/investor-registry/agreements/'+a.agreementId+'/versions',{...v,effectiveOn:today,registrationShareAmount:'100',documentVersionId:proof2});await f.req('POST','/api/investor-registry/versions/'+second.id+'/approve',{confirm:true});
- const clash=await f.req('POST','/api/investor-registry/agreements/'+a.agreementId+'/versions',{...v,effectiveOn:today,registrationShareAmount:'150',documentVersionId:await f.proof()});await f.req('POST','/api/investor-registry/versions/'+clash.id+'/approve',{confirm:true},409);
+ await f.req('POST','/api/investor-registry/versions/'+a.id+'/approve',{confirm:true},409);
  const r2=await f.request({financeType:'investor',investorId:p.id,expectedFunding:'100'}),f2=await f.req('POST',path+'/funding-requests',{requestId:r2.id,confirm:true});
  const tooMuch=await f.request({financeType:'investor',investorId:p.id,expectedFunding:'900'});await f.req('POST',path+'/funding-requests',{requestId:tooMuch.id,confirm:true},409);
  const cipher=security(f.secret.key),frozen=(await f.admin.query('select * from ab.investor_funding_requests where id=any($1::uuid[])',[ [f1.id,f2.id] ])).rows;

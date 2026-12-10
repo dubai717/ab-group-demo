@@ -39,4 +39,26 @@ CREATE POLICY owner_replace_draft_document ON ab.investor_agreement_versions
 FOR UPDATE TO ab_runtime USING (ab.investor_registry_owner())
 WITH CHECK (ab.investor_registry_owner());
 
+-- Multiple approvals can share a business date. The newer edition wins for new financing.
+DO $$
+DECLARE
+  date_constraint name;
+  binding_guard text;
+BEGIN
+  SELECT conname INTO STRICT date_constraint
+  FROM pg_constraint
+  WHERE conrelid = 'ab.investor_version_approvals'::regclass
+    AND contype = 'u'
+    AND pg_get_constraintdef(oid) = 'UNIQUE (tenant_id, series_id, effective_on)';
+  EXECUTE format('ALTER TABLE ab.investor_version_approvals DROP CONSTRAINT %I', date_constraint);
+
+  binding_guard := pg_get_functiondef('ab.investor_version_binding_guard()'::regprocedure);
+  IF strpos(binding_guard, 'ORDER BY v.effective_on DESC LIMIT 1') = 0 THEN
+    RAISE EXCEPTION 'unexpected investor funding version selector';
+  END IF;
+  EXECUTE replace(binding_guard, 'ORDER BY v.effective_on DESC LIMIT 1',
+                                 'ORDER BY v.effective_on DESC, v.version DESC LIMIT 1');
+END;
+$$;
+
 COMMIT;
