@@ -65,8 +65,23 @@ CREATE OR REPLACE FUNCTION ab.investor_registry_link_guard()RETURNS trigger LANG
  END IF;RETURN NEW;
 END$$;
 
+-- Group payouts are linked to one financing. Legacy capital refunds still
+-- require their original receipt, as enforced by the source trigger.
+DO $$
+DECLARE constraint_name name;
+BEGIN
+ FOR constraint_name IN SELECT conname FROM pg_constraint
+  WHERE conrelid='ab.investor_payouts'::regclass AND contype='c'
+   AND (pg_get_constraintdef(oid) LIKE '%source_capital_operation_id%IS NOT NULL%'
+        OR pg_get_constraintdef(oid) LIKE '%OR (funding_request_id IS NULL)%')
+ LOOP
+  EXECUTE format('ALTER TABLE ab.investor_payouts DROP CONSTRAINT %I',constraint_name);
+ END LOOP;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION ab.investor_financial_source_valid()RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,ab AS $$
-DECLARE a ab.investor_agreements;op ab.finance_operations;v ab.finance_vouchers;bank_amount numeric;counter_amount numeric;BEGIN
+DECLARE a ab.investor_agreements;fund ab.investor_funding_requests;op ab.finance_operations;v ab.finance_vouchers;bank_amount numeric;counter_amount numeric;BEGIN
  SELECT * INTO a FROM ab.investor_agreements WHERE id=NEW.agreement_id AND tenant_id=NEW.tenant_id;
  IF TG_TABLE_NAME='investor_capital_links'THEN
   SELECT * INTO op FROM ab.finance_operations WHERE id=NEW.operation_id AND tenant_id=NEW.tenant_id;
@@ -76,8 +91,21 @@ DECLARE a ab.investor_agreements;op ab.finance_operations;v ab.finance_vouchers;
   IF bank_amount<>op.amount OR counter_amount<>op.amount THEN RAISE EXCEPTION 'investor receipt must be posted' USING ERRCODE='23514';END IF;
  ELSE
   SELECT * INTO v FROM ab.finance_vouchers WHERE id=NEW.voucher_id AND tenant_id=NEW.tenant_id;
-  IF v.company_id IS DISTINCT FROM a.company_id OR v.currency IS DISTINCT FROM a.currency OR v.status IS DISTINCT FROM 'Pending'OR v.source_key IS DISTINCT FROM('investor:'||NEW.kind||':'||NEW.id::text)THEN RAISE EXCEPTION 'investor payout voucher source mismatch' USING ERRCODE='23514';END IF;
-  IF NEW.kind='capital_refund'AND NOT EXISTS(SELECT 1 FROM ab.investor_capital_links x WHERE x.tenant_id=NEW.tenant_id AND x.agreement_id=NEW.agreement_id AND x.operation_id=NEW.source_capital_operation_id)THEN RAISE EXCEPTION 'original investor capital source required' USING ERRCODE='23514';END IF;
+  IF a.company_id IS NULL THEN
+   SELECT * INTO fund FROM ab.investor_funding_requests
+    WHERE tenant_id=NEW.tenant_id AND id=NEW.funding_request_id AND agreement_id=a.id;
+   IF fund.id IS NULL OR v.company_id IS DISTINCT FROM fund.company_id
+     OR NEW.source_capital_operation_id IS NOT NULL
+     OR NEW.capital_source IS DISTINCT FROM (CASE WHEN NEW.kind='capital_refund' THEN 'collected_principal' ELSE NULL END)
+     OR NOT EXISTS(SELECT 1 FROM ab.vehicles w JOIN ab.vehicle_funds vf ON vf.tenant_id=w.tenant_id AND vf.request_id=w.request_id
+      WHERE w.tenant_id=NEW.tenant_id AND w.request_id=fund.request_id AND w.company_id=fund.company_id)
+   THEN RAISE EXCEPTION 'group payout must follow the funded vehicle company' USING ERRCODE='23514';END IF;
+  ELSIF v.company_id IS DISTINCT FROM a.company_id
+    OR (NEW.kind='capital_refund') IS DISTINCT FROM (NEW.source_capital_operation_id IS NOT NULL AND NEW.capital_source IS NOT NULL)
+    OR (NEW.capital_source IS DISTINCT FROM 'collected_principal' AND NEW.funding_request_id IS NOT NULL)
+  THEN RAISE EXCEPTION 'investor payout voucher scope mismatch' USING ERRCODE='23514';END IF;
+  IF v.currency IS DISTINCT FROM a.currency OR v.status IS DISTINCT FROM 'Pending'OR v.source_key IS DISTINCT FROM('investor:'||NEW.kind||':'||NEW.id::text)THEN RAISE EXCEPTION 'investor payout voucher source mismatch' USING ERRCODE='23514';END IF;
+  IF a.company_id IS NOT NULL AND NEW.kind='capital_refund'AND NOT EXISTS(SELECT 1 FROM ab.investor_capital_links x WHERE x.tenant_id=NEW.tenant_id AND x.agreement_id=NEW.agreement_id AND x.operation_id=NEW.source_capital_operation_id)THEN RAISE EXCEPTION 'original investor capital source required' USING ERRCODE='23514';END IF;
   IF NEW.funding_request_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ab.investor_funding_requests f WHERE f.tenant_id=NEW.tenant_id AND f.id=NEW.funding_request_id AND f.agreement_id=NEW.agreement_id)THEN RAISE EXCEPTION 'investor financing source mismatch' USING ERRCODE='23514';END IF;
  END IF;RETURN NEW;
 END$$;

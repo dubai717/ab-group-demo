@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
+import {security} from '../src/core.js';
 import {investorToday} from '../src/investor-registry.js';
 
 test('An approved group agreement is available to financing requests in two companies',async()=>{
@@ -12,8 +13,9 @@ test('An approved group agreement is available to financing requests in two comp
   await f.admin.query(await readFile('docs/proposals/group-investor-agreements.review-only.sql','utf8'));
   const p=await f.req('POST','/api/investor-registry/profiles',{
    nameAr:'مستثمر مجموعة تجريبي',nameEn:'Synthetic group investor',type:'individual',
-   identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address'
+   identityNumber:'SYN-GROUP-INVESTOR',identityAuthority:'UAE',nationality:'AE',phone:'+971500000001',address:'Synthetic address',bankName:'Synthetic Bank',accountHolder:'Synthetic group investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'
   });
+  await f.req('POST','/api/investor-registry/profiles/'+p.id+'/bank-approve',{revision:1,confirm:true});
   const document=await f.req('POST','/api/documents',{
    userId:f.org.user,category:'contract',title:'Synthetic group agreement',description:'Test only',
    date:investorToday(),name:'group.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Synthetic').toString('base64')
@@ -65,7 +67,7 @@ test('An approved group agreement is available to financing requests in two comp
   });
   const directRoute='/api/vehicle-requests/'+directRequest.id;
   await f.req('POST',directRoute+'/funding-decision',{decision:'approve',revision:1});
-  await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:directRequest.id,confirm:true,directCash:true});
+  const directFunding=await f.req('POST','/api/investors/agreements/'+result.agreementId+'/funding-requests',{requestId:directRequest.id,confirm:true,directCash:true});
   const ready=await f.req('GET',directRoute+'/disbursement-options');
   assert.equal(ready.directInvestorCash.ready,true);
   const capitalChartId=f.accounts.payable.charts[f.co1];
@@ -82,5 +84,38 @@ test('An approved group agreement is available to financing requests in two comp
   await f.login();
   const balanceAfterCash=await f.req('GET','/api/investor-registry/funding-options?'+new URLSearchParams({companyId:f.co2,investorId:p.id}));
   assert.equal(balanceAfterCash.rows[0].available,'130000.000');
+  const agreementURL='/api/investors/agreements/'+result.agreementId;
+  const secondLiability=await f.req('POST','/api/ledger/accounts',{code:'group-returns',nameAr:'مستحق عوائد تجريبي',nameEn:'Synthetic returns payable',kind:'liability',companyIds:[f.co1],currency:'AED'});
+  const agreement=await f.req('GET',agreementURL);
+  await f.req('POST',agreementURL+'/accounting',{companyId:f.co1,revision:agreement.revision,
+   capitalChartId,returnsChartId:secondLiability.charts[0].id,returnsCounterpartChartId:f.accounts.expense.charts[f.co1],
+   capitalItemId:f.items.loan,returnsItemId:f.items.commission,accountingBasis:'Synthetic investor settlement accounts'});
+  const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;
+  const vehicle=await f.register(directRequest.id,{vehicleType:'Truck',emirate,insuranceExpiresOn:'2027-01-01'});
+  for(const kind of ['ownership','insurance'])await f.file(vehicle.id,kind);
+  await f.req('POST','/api/vehicles/'+vehicle.id+'/activate-registration',{revision:1,confirm:true});
+  const requestRow=(await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[directRequest.id])).rows[0];
+  const approvedTerms=security(f.secret.key).open(requestRow.payload_cipher);
+  await f.contract(vehicle.id,{principal:'10000',total:approvedTerms.installmentTotal,serviceMonthly:approvedTerms.registrationMonthlyFee||'0'});
+  const bill=(await f.read(vehicle.id)).invoices.find((row:any)=>row.kind==='finance');
+  const payout={kind:'capital_refund',fundingRequestId:directFunding.id,amount:'100',issuedOn:investorToday(),reason:'Synthetic investor settlement'};
+  await f.req('POST',agreementURL+'/payouts',payout,409);
+  const bankReceipt=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:banks.get(f.co1),kind:'receipt',
+   amount:'100',currency:'AED',effectiveOn:f.date,reason:'Synthetic banked vehicle collection',reference:crypto.randomUUID(),
+   counterpartId:f.accounts.ar.charts[f.co1],documentVersionId:proof,integrationRefs:{clientReference:f.client,vehicleReference:vehicle.id}});
+  await f.req('POST','/api/finance/operations/'+bankReceipt.id+'/approve',{revision:1});
+  await f.req('POST','/api/vehicles/'+vehicle.id+'/allocate',{invoiceId:bill.id,operationId:bankReceipt.id,amount:'100'});
+  const settlement=await f.req('POST',agreementURL+'/payouts',payout);
+  const saved=(await f.admin.query('select company_id from ab.finance_vouchers where id=$1',[settlement.voucherId])).rows[0];
+  assert.equal(saved.company_id,f.co1);
+  await f.req('POST',agreementURL+'/payouts',payout,409);
+  await f.req('POST','/api/ledger/vouchers/'+settlement.voucherId+'/prepare',{bankAccountId:banks.get(f.co2),chequeNumber:'WRONG-COMPANY',issuedOn:investorToday(),dueOn:investorToday(),documentVersionId:proof},422);
+  await f.req('POST','/api/ledger/vouchers/'+settlement.voucherId+'/prepare',{bankAccountId:banks.get(f.co1),chequeNumber:'GROUP-TEST-001',issuedOn:investorToday(),dueOn:investorToday(),documentVersionId:proof});
+  const approval=await f.req('POST','/api/ledger/vouchers/approval-preview',{ids:[settlement.voucherId],signedEvidence:true});
+  await f.req('POST','/api/ledger/vouchers/approval-confirm',{batchId:approval.id,digest:approval.digest,confirm:true});
+  await f.req('POST','/api/ledger/vouchers/'+settlement.voucherId+'/settle',{effectiveOn:investorToday(),bankConfirmation:'Synthetic actual bank clearance'});
+  const paid=await f.req('GET',agreementURL);
+  assert.equal(paid.capital.refunded,'100.000');
+  assert.equal(paid.financings.find((row:any)=>row.id===directFunding.id).capitalAvailable,'0.000');
  }finally{await f.close();}
 });
