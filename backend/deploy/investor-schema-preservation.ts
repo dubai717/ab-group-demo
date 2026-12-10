@@ -20,8 +20,14 @@ const groupFunctions=[
  ['investor_registry_link_guard','b9a351cc527da3e72a62e13ae35d3111c890f7b312fd2669b08bf8ab265f14f1','3cb26ccbe7c631a06693d94e9199b1c66734c77d855cd4b585d2080fb1010545'],
 ] as const;
 export async function reviewedGroupInvestorPreservation(c:PoolClient,before:any){
+ return reviewedFunctions(c,before,groupFunctions);
+}
+export async function reviewedInvestorDraftPreservation(c:PoolClient,before:any){
+ return reviewedFunctions(c,before,[['investor_registry_link_guard','3cb26ccbe7c631a06693d94e9199b1c66734c77d855cd4b585d2080fb1010545','337520a4752de9126d1a5d709293b09e9798de748115d95b9e193c279275827c']]);
+}
+async function reviewedFunctions(c:PoolClient,before:any,reviewed:readonly (readonly [string,string,string])[]){
  const functions=[...before.functions];
- for(const [name,oldHash,newHash] of groupFunctions){
+ for(const [name,oldHash,newHash] of reviewed){
   const after=(await c.query("select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid=to_regprocedure($1)",['ab.'+name+'()'])).rows[0];
   const index=functions.findIndex(f=>f.id===after?.id),prior=functions[index];
   if(!prior||sha(prior.def)!==oldHash||sha(after.def)!==newHash||JSON.stringify({...after,def:prior.def})!==JSON.stringify(prior))

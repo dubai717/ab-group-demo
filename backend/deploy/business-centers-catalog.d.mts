@@ -11,3 +11,5 @@ export function collectionAccountFollowupsMigration(root?:string):BusinessMigrat
 export function assignedCollectorPermissionMigration(root?:string):BusinessMigration;
 
 export function groupInvestorMigration(root?:string):BusinessMigration;
+
+export function investorDraftMigration(root?:string):BusinessMigration;
