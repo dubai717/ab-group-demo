@@ -52,10 +52,11 @@ jobs:
       scoped_permissions_selected: ${{ steps.policy.outputs.scoped_permissions_selected }}
       collection_followups_selected: ${{ steps.policy.outputs.collection_followups_selected }}
       assigned_collector_selected: ${{ steps.policy.outputs.assigned_collector_selected }}
+      group_investor_selected: ${{ steps.policy.outputs.group_investor_selected }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -118,7 +119,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -144,6 +145,7 @@ jobs:
           AB_SCOPED_PERMISSIONS_SELECTED: ${{ needs.policy.outputs.scoped_permissions_selected }}
           AB_COLLECTION_FOLLOWUPS_SELECTED: ${{ needs.policy.outputs.collection_followups_selected }}
           AB_ASSIGNED_COLLECTOR_SELECTED: ${{ needs.policy.outputs.assigned_collector_selected }}
+          AB_GROUP_INVESTOR_SELECTED: ${{ needs.policy.outputs.group_investor_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
@@ -186,7 +188,7 @@ jobs:
         run: |
           docker rm --force --volumes ab-backup-drill-postgres > /dev/null 2>&1 || true
           rm -rf -- work/backups
-    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
+    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
     env:
       AB_STAGING_SOURCE_SHA: ${{ needs.source.outputs.sha }}
       AB_SOURCE_RUN_ID: ${{ needs.source.outputs.run }}
@@ -209,7 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -254,7 +256,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -370,7 +372,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -384,6 +386,7 @@ jobs:
           AB_SCOPED_PERMISSIONS_SELECTED: ${{ needs.policy.outputs.scoped_permissions_selected }}
           AB_COLLECTION_FOLLOWUPS_SELECTED: ${{ needs.policy.outputs.collection_followups_selected }}
           AB_ASSIGNED_COLLECTOR_SELECTED: ${{ needs.policy.outputs.assigned_collector_selected }}
+          AB_GROUP_INVESTOR_SELECTED: ${{ needs.policy.outputs.group_investor_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
@@ -402,7 +405,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+          ref: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -436,4 +439,4 @@ on:
           - approval-test
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: 1bd58e7169d8b30829bad9ddf5c4aad6ff40d606
+  AB_CONTROLLER_REF: 3c4d981b3b937b9579f463fe7e26d5bd5c137197
