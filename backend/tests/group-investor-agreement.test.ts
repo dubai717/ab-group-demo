@@ -148,7 +148,7 @@ test('An approved group agreement is available to financing requests in two comp
   });
   await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[amendmentDocument.versionId]);
   const amendment=await f.req('POST',url+'/versions',{
-   effectiveOn:input.effectiveOn,registrationBaseFee:input.registrationBaseFee,
+   effectiveOn:input.effectiveOn,registrationBaseFee:'450',
    registrationShareAmount:input.registrationShareAmount,documentVersionId:amendmentDocument.versionId
   });
   await f.req('POST','/api/investor-registry/versions/'+amendment.id+'/approve',{confirm:true,manualUnscanned:true});
@@ -223,6 +223,21 @@ test('An approved group agreement is available to financing requests in two comp
   await f.req('POST',pinnedRoute+'/investor-direct-cash',{...body,capitalChartId});
   const pinnedFunding=(await f.admin.query('select id from ab.investor_funding_requests where request_id=$1',[pinnedRequest.id])).rows[0];
   assert.equal(await bindVersion(pinnedFunding.id),result.id);
+  const pinnedCash=(await f.admin.query('select id from ab.vehicle_funds where request_id=$1',[pinnedRequest.id])).rows[0];
+  await f.login(receiver.username,receiver.password);
+  await f.req('POST','/api/vehicle-funds/'+pinnedCash.id+'/receive',{confirm:true,receivedAmount:'10000'});
+  await f.login();
+  const pinnedVehicle=await f.register(pinnedRequest.id,{vehicleType:'Truck',emirate,plate:'TEST-182-PIN',vin:'TEST182PINNED00001',insuranceExpiresOn:'2027-01-01'});
+  const evidence=await f.file(pinnedVehicle.id,'ownership');
+  const link='/api/investor-registry/funding/'+pinnedFunding.id+'/registration-source';
+  for(const fee of ['450','300']){
+   const invoice=await f.req('POST','/api/vehicles/'+pinnedVehicle.id+'/invoices',{
+    kind:'admin',amount:fee,dueOn:investorToday(),reference:'synthetic-registration-'+fee,
+    reason:'Synthetic registration fee',fileId:evidence
+   });
+   await f.req('POST',link,{invoiceId:invoice.id,confirm:true},fee==='450'?422:200);
+  }
+
 
  }finally{
   if(originalEnvironment===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=originalEnvironment;
