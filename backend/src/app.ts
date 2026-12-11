@@ -280,7 +280,7 @@ export async function build(options: Options) {
   registerRecordLinks(app,call,cipher);
   registerInvestorEvidence(app,call);
   const marketing=registerMarketing(app,call,cipher);
-  registerGroupAgents(app,call,cipher,marketing.createOpportunity);
+  registerGroupAgents(app,call,cipher,marketing);
   registerContractingCompanies(app,call,cipher);
   registerInvestors(app,call,cipher);
   registerInvestorRatingPolicy(app,call,cipher);

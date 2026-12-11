@@ -53,20 +53,29 @@
     for(const task of active.tasks){
      if(task.status==='completed'&&task.result?.findings?.length){
       const findings=document.createElement('ul');
-      findings.innerHTML=task.result.findings.map(row=>'<li>'+e(row.reference)+' · '+e(row.kind)+'</li>').join('');
+      findings.innerHTML=task.result.findings.map(row=>'<li>'+e(row.reference)+' · '+e(row.kind)+' · '+e(row.reasons.join('، '))+' · '+e(row.recommendation)+'</li>').join('');
       view.append(findings);
+     }
+     if(task.result?.recommendation){
+      const measurement=document.createElement('p');
+      measurement.textContent=task.result.recommendation+(task.result.comparison||[]).map(row=>' '+row.month+' · '+row.average_hours+' h ('+row.samples+')').join('');
+      view.append(measurement);
      }
      if(task.status!=='proposed')continue;
      const execution=document.createElement('form');
      execution.innerHTML='<strong>'+e(task.agent)+'</strong> '+
-      (task.role==='collector'?'<label>'+t('معرّف المحصّل المخوّل','Authorized collector ID')+'<input name="employeeId" required></label>':'')+
-      (task.role==='marketer'?'<label>'+t('معرّف جهة التواصل','Prospect ID')+'<input name="prospectId" required></label><label>'+t('العنوان','Title')+
-       '<input name="title" required></label><label>'+t('المصدر','Source')+'<input name="source"></label>':'')+
+      (task.role==='collector'&&active.reference?.type==='invoice'?'<label>'+t('معرّف المحصّل المخوّل','Authorized collector ID')+'<input name="employeeId" required></label>':'')+
+      (task.role==='marketer'?'<label>'+t('معرّف جهة التواصل','Prospect ID')+'<input name="prospectId"></label><label>'+t('العنوان','Title')+
+       '<input name="title" required></label><label>'+t('المصدر','Source')+'<input name="source"></label>'+
+       '<label>'+t('اسم جهة جديدة بالعربية','New prospect name in Arabic')+'<input name="nameAr"></label>'+
+       '<label>'+t('اسم جهة جديدة بالإنجليزية','New prospect name in English')+'<input name="nameEn"></label>'+
+       '<label>'+t('مسودة العرض، للمراجعة','Proposal draft for review')+'<textarea name="draft">'+e(task.draft||'')+'</textarea></label>':'')+
       '<button type="submit" class="secondary-btn">'+t('تنفيذ التكليف','Run task')+'</button>';
      execution.onsubmit=event=>{
       event.preventDefault();
       const send=execution.querySelector('button');send.disabled=true;
-      const input=Object.fromEntries([...new FormData(execution)].filter(([,value])=>value));
+      const {nameAr,nameEn,...input}=Object.fromEntries([...new FormData(execution)].filter(([,value])=>value));
+      if(nameAr||nameEn)input.prospect={nameAr,nameEn};
       void run(async()=>{await api('/'+active.id+'/tasks/'+task.id,'POST',input);await show(active.id);}).finally(()=>{send.disabled=false;});
      };
      view.append(execution);

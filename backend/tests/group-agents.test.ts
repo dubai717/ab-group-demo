@@ -64,6 +64,12 @@ test('owner directives keep verified record context, survive provider failure, a
   assert.equal(marketed.tasks[0].status,'completed');
   const opportunity=(await f.admin.query('select company_id from ab.marketing_opportunities where id=$1',[marketed.tasks[0].result.recordId])).rows[0];
   assert.equal(opportunity.company_id,f.co1);
+  tasks=tasks.slice(0,1);
+  const newLead=await f.req('POST',base,{operationId:randomUUID(),text:'جهة جديدة',companyId:f.co1});
+  const newLeadTask=base+'/'+newLead.id+'/tasks/'+newLead.tasks[0].id;
+  const newOpportunity=await f.req('POST',newLeadTask,{title:'Synthetic new lead',
+   prospect:{nameAr:'جهة جديدة تجريبية',nameEn:'New fictional lead'},source:'Owner supplied synthetic data'});
+  assert.equal(newOpportunity.status,'completed');
   const employeeRecord=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:f.org.user,nameAr:'محصل تجريبي',nameEn:'Synthetic collector',jobTitle:'Collections',hiredOn:'2025-01-01'});
   tasks=[{role:'collector',description:'تابع تحصيل الفاتورة',dueOn:null,companyId:f.co1}];
   const collection=await f.req('POST',base,{operationId:randomUUID(),text:'أنشئ متابعة',reference:{type:'invoice',id:invoice.id}});
@@ -73,7 +79,7 @@ test('owner directives keep verified record context, survive provider failure, a
   const created=(await f.admin.query('select employee_id,source_type,source_id from ab.tasks where id=$1',[handled.tasks[0].result.recordId])).rows[0];
   assert.deepEqual(created,{employee_id:employeeRecord.id,source_type:'collection_invoice',source_id:invoice.id});
   const summary=await f.req('GET',base);
-  assert.equal(summary.directives.length,5);
+  assert.equal(summary.directives.length,6);
   const employee=await f.employee();
   await f.login(employee.username,employee.password);
   await f.req('GET',base+'/'+saved.id,undefined,403);

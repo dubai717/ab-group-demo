@@ -9,7 +9,7 @@ import { audit } from './data.js';
 import { customerCan } from './customers.js';
 import { financeRight } from './finance.js';
 import { invoices } from './ledger-domain.js';
-import { makeTask, task, taskEvent, taskRight, notice } from './personnel-domain.js';
+import { makeTask, task, taskEvent, taskRight, notice, scope } from './personnel-domain.js';
 import { V, today, vehicleInvoices } from './vehicle-domain.js';
 
 const uuid = z.uuid(), text = z.string().trim().min(1).max(2000);
@@ -49,11 +49,13 @@ export async function createCollectionFollowupTask(c:any,m:any,s:any,cipher:any,
  const d={...input,dueOn:input.dueOn||today()};
         const i = await bill(c, m, d.invoiceId); requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
         requireOk(taskRight(m, 'create', i.company_id));
-        const e = (await c.query('select user_id,state from ab.hr_employees where id=$1', [d.employeeId])).rows[0];
+        const e = (await c.query('select id,company_id,user_id,state from ab.hr_employees where id=$1', [d.employeeId])).rows[0];
         if(agent){
             const user=m.state.users.find((candidate:any)=>candidate.id===e?.user_id);
             const customer=(await c.query('select company_id from ab.customers where id=$1',[i.customer_id])).rows[0];
             requireOk(e&&!['Ended','Inactive'].includes(e.state)&&customer&&await eligibleCollector(c,m,user,i.company_id,customer.company_id),403,'assignmentDenied');
+            const delegated=(await assignedCollectorCompanies(c,{...m,actor:user},[i.company_id])).includes(i.company_id);
+            requireOk(delegated||(await scope(c,e)).includes(i.company_id),403,'assignmentDenied');
         }
         requireOk(e && (e.user_id === m.actor.id || taskRight(m, 'assign', i.company_id)), 403, 'assignmentDenied');
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { ...(agent?{groupAgent:agent}:{}), invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
