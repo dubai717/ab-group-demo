@@ -20,9 +20,9 @@ async function stagingManualApprovalAvailable(c:any){
  const {rows:[row]}=await c.query("select exists(select 1 from pg_attribute where attrelid='ab.investor_version_approvals'::regclass and attname='manual_unscanned' and not attisdropped) as ready");
  return row.ready===true;
 }
-export async function currentInvestorVersion(c:any,cipher:any,agreement:string,on=investorToday()){
+export async function currentInvestorVersion(c:any,cipher:any,agreement:string,on=investorToday(),pinnedVersionId?:string){
  const series=await investorSeries(c,agreement);if(!series)return null;
- const v=(await c.query(`select v.*,v.effective_on::text effective_date,to_jsonb(a)->>'manual_unscanned' manual_unscanned from ab.investor_agreement_versions v join ab.investor_version_approvals a on a.version_id=v.id where v.series_id=$1 and v.effective_on<=$2::date order by v.effective_on desc,v.version desc limit 1`,[series.id,on])).rows[0];requireOk(v,409,'approvedInvestorVersionRequired');requireOk((await c.query("select 1 from ab.document_versions v join ab.documents d on d.id=v.document_id where v.id=$1 and (v.scan_status='clean' or ($2::boolean and v.scan_status='pending')) and not exists(select 1 from ab.audit_events a where a.entity_type='document'and a.entity_id=d.id::text and a.action='attachment_withdrawn')",[v.document_version_id,stagingManualApprovalEnabled()&&v.manual_unscanned==='true'])).rowCount,409,'signedInvestorVersionUnavailable');return {series,v,terms:{...cipher.open(v.terms_cipher),documentVersionId:v.document_version_id}};
+ const v=(await c.query(`select v.*,v.effective_on::text effective_date,to_jsonb(a)->>'manual_unscanned' manual_unscanned from ab.investor_agreement_versions v join ab.investor_version_approvals a on a.version_id=v.id where v.series_id=$1 and v.effective_on<=$2::date and ($3::uuid is null or v.id=$3) order by v.effective_on desc,v.version desc limit 1`,[series.id,on,pinnedVersionId||null])).rows[0];requireOk(v,409,'approvedInvestorVersionRequired');requireOk((await c.query("select 1 from ab.document_versions v join ab.documents d on d.id=v.document_id where v.id=$1 and (v.scan_status='clean' or ($2::boolean and v.scan_status='pending')) and not exists(select 1 from ab.audit_events a where a.entity_type='document'and a.entity_id=d.id::text and a.action='attachment_withdrawn')",[v.document_version_id,stagingManualApprovalEnabled()&&v.manual_unscanned==='true'])).rowCount,409,'signedInvestorVersionUnavailable');return {series,v,terms:{...cipher.open(v.terms_cipher),documentVersionId:v.document_version_id}};
 }
 export async function investorProfileData(c:any,cipher:any,p:any){
  if(!await investorRegistryReady(c))return cipher.open(p.payload_cipher);
@@ -33,7 +33,7 @@ export async function registryInvestorReferences(c:any,m:any,cipher:any,company?
  for(const p of rows){const d=await investorProfileData(c,cipher,p);if(d.status!=='Active')continue;if(m.actor.roleId!=='owner'&&!(await c.query('select 1 from ab.investor_agreements where investor_id=$1'+(company?' and company_id=$2':''),[p.id,...(company?[company]:[])])).rowCount)continue;items.push({id:p.id,name:d.nameAr||d.nameEn,userId:p.user_id});}return items;
 }
 export async function registryFundingSnapshot(c:any,cipher:any,a:any,request:any,confirm:boolean){
- const current=await currentInvestorVersion(c,cipher,a.id);if(!current)return null;requireOk(confirm===true,422,'ownerConfirmationRequired');
+ const current=await currentInvestorVersion(c,cipher,a.id,investorToday(),request?.investor_agreement_version_id);if(!current)return null;requireOk(confirm===true,422,'ownerConfirmationRequired');
  const p=(await c.query('select * from ab.investor_profiles where id=$1',[a.investor_id])).rows[0],profile=await investorProfileData(c,cipher,p);requireOk(profile.status==='Active',409,'investorInactive');
  return {...cipher.open(a.payload_cipher),...current.terms,agreementNumber:current.series.number,agreementVersionId:current.v.id,agreementVersion:current.v.version,contractScope:current.series.scope,agreementEffectiveOn:current.v.effective_date,approvedOn:investorToday()};
 }

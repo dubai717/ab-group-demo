@@ -15,6 +15,7 @@ test('An approved group agreement is available to financing requests in two comp
   await f.admin.query(await readFile('docs/proposals/investor-agreement-draft-before-scan.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/staging-investor-manual-approval.review-only.sql','utf8'));
   await f.admin.query(await readFile('docs/proposals/investor-draft-attachment.review-only.sql','utf8'));
+  await f.admin.query(await readFile('docs/proposals/vehicle-investor-version-pin.review-only.sql','utf8'));
   const feeDefaults='/api/investor-registry/fee-defaults';
   await f.req('POST',feeDefaults,{scope:'vehicle_financing',baseFee:'350',currency:'AED',confirm:true});
   assert.deepEqual(await f.req('GET',feeDefaults),{baseFee:'350',currency:'AED'});
@@ -126,6 +127,12 @@ test('An approved group agreement is available to financing requests in two comp
   assert.deepEqual(await overview(),[{currency:'AED',balance:'130000.000',unpaid:'0.000'}]);
   const next=await f.req('GET','/api/investor-registry/funding-options?'+new URLSearchParams({companyId:f.co2,investorId:p.id}));
   assert.equal(next.rows[0].available,'130000.000');
+  const pinnedRequest=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{
+   companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:p.id,
+   approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'
+  });
+  const pinnedRoute='/api/vehicle-requests/'+pinnedRequest.id;
+  await f.req('POST',pinnedRoute+'/funding-decision',{decision:'approve',revision:1});
   const amendmentDocument=await f.req('POST','/api/documents',{
    userId:f.org.user,category:'contract',title:'Synthetic same-day amendment',description:'Test only',
    date:investorToday(),name:'amendment.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Amendment').toString('base64')
@@ -204,6 +211,10 @@ test('An approved group agreement is available to financing requests in two comp
   const paid=await f.req('GET',agreementURL);
   assert.equal(paid.capital.refunded,'100.000');
   assert.equal(paid.financings.find((row:any)=>row.id===directFunding.id).capitalAvailable,'0.000');
+  await f.req('POST',pinnedRoute+'/investor-direct-cash',{...body,capitalChartId});
+  const pinnedFunding=(await f.admin.query('select id from ab.investor_funding_requests where request_id=$1',[pinnedRequest.id])).rows[0];
+  assert.equal(await bindVersion(pinnedFunding.id),result.id);
+
  }finally{
   if(originalEnvironment===undefined)delete process.env.APP_ENV;else process.env.APP_ENV=originalEnvironment;
   if(originalEndpoint===undefined)delete process.env.SUPABASE_URL;else process.env.SUPABASE_URL=originalEndpoint;
