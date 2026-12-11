@@ -8,7 +8,7 @@
   'provider-unavailable':['تعذّر الاتصال بمزوّد الذكاء الاصطناعي','AI provider unavailable'],
   'provider-unconfigured':['إعداد مزوّد الذكاء الاصطناعي مطلوب','AI provider configuration required']};
  const status=key=>labels[key]?t(...labels[key]):key;
- let bootKey='';
+ let bootKey='',alertCache;
  function link(id){return '/?group-directives='+encodeURIComponent(id||'all');}
  function button(type,id){
   return available()?'<button type="button" class="secondary-btn" data-agent-record="'+e(type)+'" data-agent-id="'+e(id)+'">'+t('وجّه المدير','Direct the manager')+'</button>':'';
@@ -76,7 +76,7 @@
       const send=execution.querySelector('button');send.disabled=true;
       const {nameAr,nameEn,...input}=Object.fromEntries([...new FormData(execution)].filter(([,value])=>value));
       if(nameAr||nameEn)input.prospect={nameAr,nameEn};
-      void run(async()=>{await api('/'+active.id+'/tasks/'+task.id,'POST',input);await show(active.id);}).finally(()=>{send.disabled=false;});
+      void run(async()=>{await api('/'+active.id+'/tasks/'+task.id,'POST',input);alertCache=null;alerts();await show(active.id);}).finally(()=>{send.disabled=false;});
      };
      view.append(execution);
     }
@@ -113,8 +113,14 @@
   const panel=document.querySelector('[data-group-agent-alerts]');
   if(!available()||!panel||panel.dataset.loaded)return;
   panel.dataset.loaded='1';
-  void api().then(data=>{
-   if(!panel.isConnected||!available())return;
+  const actor=ABCentral.actor.id,session=ABCentral.csrf;
+  if(alertCache?.actor!==actor||alertCache?.session!==session){
+   const current={actor,session,promise:api()};
+   alertCache=current;
+   void current.promise.catch(()=>{if(alertCache===current)alertCache=null;});
+  }
+  void alertCache.promise.then(data=>{
+   if(!panel.isConnected||!available()||ABCentral.actor.id!==actor||ABCentral.csrf!==session)return;
    const notable=data.directives.filter(d=>d.tasks.some(task=>task.result?.material));
    panel.innerHTML=notable.length?'<h3>'+t('ملاحظات تدقيق جوهرية','Material audit findings')+'</h3><ul>'+
     notable.map(d=>'<li><a href="'+e(link(d.id))+'">'+e(d.understanding||d.id)+'</a></li>').join('')+'</ul>':'';
