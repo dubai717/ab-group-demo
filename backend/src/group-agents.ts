@@ -1,6 +1,8 @@
+import {marketingAllowed} from './marketing.js';
+import {canTrackCollections} from './collection-accounts.js';
 import {receivables,receivableTotals} from './receivables.js';
 import {today} from './vehicle-domain.js';
-import {makePlan,message,ProviderFailure} from './group-agent-provider.js';
+import {makePlan,message,ProviderFailure,previewAgentTask,roles} from './group-agent-provider.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
@@ -52,10 +54,10 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   await c.query(`insert into ab.settings(tenant_id,key,value) values($1,$2,$3)
    on conflict(tenant_id,key) do update set value=excluded.value`,[s.tenant_id,prefix+d.id,{encrypted:cipher.seal(d),ownerId:s.user_id,updatedAt:d.updatedAt}]);
  }
- async function note(c:any,s:any,d:any,event:string,role:keyof typeof identities,taskId?:string,companyId=d.companyId){
+ async function note(c:any,s:any,d:any,event:string,role:keyof typeof identities,taskId?:string,companyId=d.companyId,previewId?:string){
   await audit(c,s.tenant_id,s.user_id,event,'group_agent_directive',d.id,[
    'service:group-agents/'+role,'agent:'+identities[role],'owner:'+s.user_id,
-   ...(companyId?['company:'+companyId]:[]),...(taskId?['task:'+taskId]:[])
+   ...(companyId?['company:'+companyId]:[]),...(taskId?['task:'+taskId]:[]),...(previewId?['preview:'+previewId]:[])
   ]);
  }
  async function readReport(c:any,m:any,s:any,d:any){
@@ -113,6 +115,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
    return;
   }
   d.status='review';
+  delete d.preview;
   d.tasks=d.tasks.filter((item:any)=>item.status==='completed');
   for(const task of proposed.tasks){
    if(d.tasks.some((item:any)=>item.companyId===(task.companyId||d.companyIds[0])&&item.role===task.role&&item.description===task.description&&item.dueOn===task.dueOn))continue;
@@ -166,6 +169,47 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   await note(c,s,d,'group_agent_directive_created','manager');
   await progress(c,m,s,d);
   await save(c,s,d);return d;
+ }));
+ // This route can persist only directive previews and their audit events.
+ app.post('/api/group-agents/:id/preview',call(async(c:any,m:any,s:any,req:any)=>{
+  allowed(m,s);
+  const {operationId}=z.object({operationId:z.uuid()}).strict().parse(req.body);
+  const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
+  requireOk(d.mode!=='report',409,'reportReadOnly');
+  if(d.preview?.id===operationId)return d;
+  const tasks=z.array(z.object({id:z.uuid(),role:z.enum(roles),companyId:z.uuid(),description:message})).min(1).max(8)
+   .parse(d.tasks.filter((task:any)=>task.status==='proposed'));
+  const permissions={
+   marketer:(id:string)=>marketingAllowed(m,id),
+   auditor:(id:string)=>financeRight(m,'finance_view',id),
+   collector:(id:string)=>canTrackCollections(m,id)
+  };
+  for(const task of tasks){
+   requireOk(d.companyIds.includes(task.companyId)&&permissions[task.role](task.companyId),403,'denied');
+   company(m,task.companyId);
+  }
+  const previewId=operationId;
+  await note(c,s,d,'group_agent_preview_requested','manager',undefined,d.companyId,previewId);
+  const context=d.companyIds.length===1?d.messages.filter((entry:any)=>entry.author==='owner').map((entry:any)=>entry.text):[];
+  const previews=await Promise.all(tasks.map(async task=>{
+   const identity={taskId:task.id,role:task.role,agent:identities[task.role],companyId:task.companyId};
+   try{
+    const response=await previewAgentTask(task.role,task.description,context);
+    return response?{...identity,text:response.plan.text,status:'completed',diagnostic:response.diagnostic}
+     :{...identity,status:'provider-unconfigured'};
+   }catch(error){
+    if(!(error instanceof ProviderFailure))throw error;
+    return {...identity,status:'provider-unavailable',diagnostic:error.diagnostic};
+   }
+  }));
+  for(const result of previews){
+   await note(c,s,d,result.status==='completed'?'group_agent_preview_completed':'group_agent_preview_failed',
+    result.role,result.taskId,result.companyId,previewId);
+  }
+  d.preview={id:previewId,results:previews};
+  d.updatedAt=new Date().toISOString();
+  await save(c,s,d);
+  return d;
  }));
  app.post('/api/group-agents/:id/tasks/:taskId',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);

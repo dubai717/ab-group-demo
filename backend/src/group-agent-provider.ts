@@ -1,6 +1,6 @@
 import {z} from 'zod';
 
-const roles=['marketer','auditor','collector'] as const;
+export const roles=['marketer','auditor','collector'] as const;
 export const message=z.string().trim().min(1).max(4000);
 const plan=z.object({
  understanding:message,
@@ -24,6 +24,26 @@ const knownFinishReasons=['stop','length','content_filter','tool_calls','functio
 
 // Only the fixed provider host receives the credential. Diagnostics contain no prompts or response bodies.
 export async function makePlan(messages:{author:string;text:string}[],type:string|null,companies:{id:string;name:string}[],timeoutMs=providerTimeoutMs){
+ return requestTextJSON(plan,[
+   {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
+   ...messages.map(item=>({role:item.author==='owner'?'user':'assistant',content:item.text}))
+ ],timeoutMs);
+}
+
+const previewRules={
+ marketer:'Draft a proposed offer using only the supplied synthetic facts.',
+ auditor:'Explain how to verify the suspected duplicate using only the supplied synthetic facts. Do not assert a duplicate is confirmed.',
+ collector:'Rank the example invoices and explain the priorities using only the supplied synthetic facts.'
+};
+export async function previewAgentTask(role:typeof roles[number],description:string,context:string[]){
+ return requestTextJSON(z.object({text:message}).strict(),[
+  {role:'system',content:'You are the '+role+' specialist in a text-only simulation. '+previewRules[role]+
+   ' Respond in the language of the directive with JSON containing only a text field. No tools, record access, assignments, outreach, or posting. Never claim to have executed an action.'},
+  {role:'user',content:JSON.stringify({description,context})}
+ ],providerTimeoutMs);
+}
+
+async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number){
  const key=process.env.OPENAI_API_KEY,model=process.env.AB_AGENTS_OPENAI_MODEL;
  if(!key||!model)return null;
  const started=performance.now();
@@ -41,10 +61,7 @@ export async function makePlan(messages:{author:string;text:string}[],type:strin
   response=await fetch('https://api.openai.com/v1/chat/completions',{
    method:'POST',signal,
    headers:{authorization:'Bearer '+key,'content-type':'application/json'},
-   body:JSON.stringify({model,response_format:{type:'json_object'},messages:[
-   {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
-   ...messages.map(item=>({role:item.author==='owner'?'user':'assistant',content:item.text}))
-   ]})
+   body:JSON.stringify({model,response_format:{type:'json_object'},messages})
   });
  }catch{
   throw fail(signal.aborted?'timeout':'network');
@@ -66,7 +83,7 @@ export async function makePlan(messages:{author:string;text:string}[],type:strin
  let json:unknown;
  try{json=JSON.parse(choice.message.content);}
  catch{throw fail('plan_json');}
- const result=plan.safeParse(json);
+ const result=schema.safeParse(json);
  if(!result.success)throw fail('plan_schema');
  return {plan:result.data,diagnostic:timing()};
 }

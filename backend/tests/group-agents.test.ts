@@ -91,11 +91,46 @@ test('owner directives keep verified record context, survive provider failure, a
   const conversion=await f.req('POST',base+'/'+multi.id+'/reply',{operationId:randomUUID(),mode:'report'});
   assert.equal(conversion.mode,'report');
   await f.req('POST',marketUrl,{prospectId:prospect.id,title:'Must not execute'},409);
+  const previewTexts={
+   marketer:'مسودة عرض لتوفير ثلاث مركبات',
+   auditor:'قارن مرجع الإيداع ومبلغ 1000 درهم وتاريخ القيد بكشف البنك',
+   collector:'ابدأ بفاتورة 800 درهم المتأخرة 15 يومًا، ثم 300 درهم المتأخرة 3 أيام'
+  };
+  tasks=Object.keys(previewTexts).map(role=>({role,description:role,dueOn:null,companyId:f.co1}));
+  const draft=await f.req('POST',base,{operationId:randomUUID(),text:'بيانات اصطناعية: ثلاث مركبات، إيداع 1000 مكرر، فاتورتان 800 و300',companyId:f.co1});
+  const called:string[]=[];
+  globalThis.fetch=async(input,options)=>{
+   if(String(input)!=='https://api.openai.com/v1/chat/completions')return realFetch(input,options);
+   const payload=JSON.parse(String(options?.body));
+   const role=(Object.keys(previewTexts) as (keyof typeof previewTexts)[]).find(r=>payload.messages[0].content.startsWith('You are the '+r+' specialist'));
+   assert(role);
+   assert.match(payload.messages[1].content,/بيانات اصطناعية/);
+   called.push(role);
+   return Response.json({choices:[{message:{content:JSON.stringify({text:previewTexts[role]})}}]});
+  };
+  const counts=()=>f.admin.query('select (select count(*) from ab.tasks) tasks,(select count(*) from ab.marketing_opportunities) opportunities,(select count(*) from ab.finance_entries) postings').then(r=>r.rows);
+  const before=await counts(),previewUrl=base+'/'+draft.id+'/preview',previewInput={operationId:randomUUID()};
+  const preview=await f.req('POST',previewUrl,previewInput);
+  assert.deepEqual(called.sort(),Object.keys(previewTexts).sort());
+  assert.deepEqual(preview.preview.results.map((r:any)=>[r.agent,r.status,r.text]),[
+   ['مسوق','completed',previewTexts.marketer],['مدقق','completed',previewTexts.auditor],['محصل','completed',previewTexts.collector]
+  ]);
+  assert.deepEqual(preview.tasks,draft.tasks);
+  assert.deepEqual(await counts(),before);
+  assert.deepEqual(await f.req('POST',previewUrl,previewInput),preview);
+  assert.equal(called.length,3);
+  const activity=(await f.admin.query("select action,fields from ab.audit_events where entity_id=$1 and action like 'group_agent_preview_%'",[draft.id])).rows;
+  assert.equal(activity.filter(row=>row.action==='group_agent_preview_requested').length,1);
+  assert.equal(activity.filter(row=>row.action==='group_agent_preview_completed').length,3);
+  assert(activity.every(row=>row.fields.includes('preview:'+preview.preview.id)));
+  assert.deepEqual(activity.filter(row=>row.action==='group_agent_preview_completed').map(row=>row.fields.find((field:string)=>field.startsWith('agent:'))).sort(),['agent:محصل','agent:مدقق','agent:مسوق'].sort());
+  await f.req('POST',base+'/'+report.id+'/preview',{operationId:randomUUID()},409);
   const summary=await f.req('GET',base);
-  assert.equal(summary.directives.length,7);
+  assert.equal(summary.directives.length,8);
   const employee=await f.employee();
   await f.login(employee.username,employee.password);
   await f.req('GET',base+'/'+saved.id,undefined,403);
+  await f.req('POST',previewUrl,{operationId:randomUUID()},403);
   await f.req('GET',base+'/context?'+new URLSearchParams(ref),undefined,403);
  }finally{
   globalThis.fetch=realFetch;
