@@ -34,7 +34,7 @@
   async function show(selected){
    const data=await api();
    const active=selected?await api('/'+selected):null;
-   const companyName=d=>data.companies.find(co=>co.id===d.companyId)?.name||'—';
+   const companyName=d=>d.companyIds.map(id=>data.companies.find(co=>co.id===id)?.name).filter(Boolean).join('، ')||'—';
    content.innerHTML='<button class="secondary-btn" data-agent-list type="button">'+t('كل التوجيهات','All directives')+'</button> '+
     '<button class="secondary-btn" data-agent-new type="button">'+t('مدير ← توجيه جديد','Manager ← New directive')+'</button>'+
     (!active&&!context?'<ul>'+data.directives.map(d=>'<li><a href="'+e(link(d.id))+'" data-directive="'+e(d.id)+'">'+
@@ -49,7 +49,7 @@
     view.innerHTML='<h3>'+e(status(active.status))+'</h3><p>'+e(companyName(active))+'</p>'+
      (active.reference?'<a href="'+e(active.reference.url)+'">'+e(active.reference.number)+'</a>':'')+
      '<ol>'+active.messages.map(m=>'<li><strong>'+e(m.author==='owner'?t('المالك','Owner'):t('مدير','Manager'))+'</strong><p>'+e(m.text)+'</p></li>').join('')+'</ol>'+
-     '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
+     '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(companyName({companyIds:[task.companyId]}))+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
     for(const task of active.tasks){
      if(task.status==='completed'&&task.result?.findings?.length){
       const findings=document.createElement('ul');
@@ -78,10 +78,10 @@
   function form(data,directive){
    content.querySelector('[data-agent-form]')?.remove();
    const form=document.createElement('form');form.dataset.agentForm='';
-   const optional=directive?.status.startsWith('provider-')||directive&&!directive.companyId;
+   const optional=directive?.status.startsWith('provider-')||directive&&!directive.companyIds.length;
    form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):t('طلب مركبة','Vehicle request'))+
     ' · <a href="'+e(context.url)+'">'+e(context.number)+'</a> · '+e(context.company.name)+'</p>':'')+
-    (!context&&!directive?.companyId?'<label>'+t('الشركة','Company')+'<select name="companyId">'+companyOptions(data)+'</select></label>':'')+
+    (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
     '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>';
    content.append(form);
@@ -89,9 +89,9 @@
    form.onsubmit=event=>{
     event.preventDefault();
     const send=form.querySelector('button');send.disabled=true;
-    const input=new FormData(form),text=String(input.get('text')||'').trim(),companyId=input.get('companyId');
+    const input=new FormData(form),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...(text?{text}:{}),...(companyId?{companyId}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{})});
      context=null;
      await show(d.id);
