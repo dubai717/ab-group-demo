@@ -52,3 +52,19 @@ export async function reviewedInvestorAmendmentPreservation(c:PoolClient,before:
   throw Error('INVESTOR_AMENDMENT_BINDING_GUARD_CHANGED');
  return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
 }
+
+export async function reviewedVehicleInvestorPinPreservation(c:PoolClient,before:any){
+ const after=(await c.query("select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid='ab.investor_version_binding_guard()'::regprocedure")).rows[0];
+ const prior=before.functions.find((f:any)=>f.id===after?.id);
+ const declaration='DECLARE expected uuid;root uuid;BEGIN';
+ const selector='ORDER BY v.effective_on DESC, v.version DESC LIMIT 1;';
+ const replacement=selector+`
+ SELECT r.investor_agreement_version_id INTO pinned FROM ab.investor_funding_requests f
+ JOIN ab.vehicle_requests r ON r.id=f.request_id AND r.tenant_id=f.tenant_id
+ WHERE f.id=NEW.funding_id AND f.tenant_id=NEW.tenant_id;
+ IF pinned IS NOT NULL THEN expected:=pinned; END IF;`;
+ if(!prior?.def.includes(declaration)||!prior.def.includes(selector)||JSON.stringify({...prior,
+  def:prior.def.replace(declaration,'DECLARE expected uuid;root uuid;pinned uuid;BEGIN').replace(selector,replacement)})!==JSON.stringify(after))
+  throw Error('VEHICLE_INVESTOR_PIN_BINDING_GUARD_CHANGED');
+ return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
+}

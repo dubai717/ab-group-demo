@@ -40,7 +40,15 @@ export function investorAmendmentMigration(root='.'){
  need(createHash('sha256').update(sql).digest('hex')===sha256,'INVESTOR_AMENDMENT_SQL_HASH');
  return {name:investorAmendmentName,path:investorAmendmentPath,sha256,tables:[],sql};
 }
-export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName].includes(m.name));
+const vehiclePinPath='docs/proposals/vehicle-investor-version-pin.review-only.sql';
+const vehiclePinName='038_vehicle_investor_version_pin.sql';
+export function vehiclePinMigration(root='.'){
+ const sha256='780f05eb7d173949638cb508c0e4b0e3e263128e44427c53700d698a7c64053d';
+ const sql=readFileSync(root+'/'+vehiclePinPath,'utf8');
+ need(createHash('sha256').update(sql).digest('hex')===sha256,'VEHICLE_INVESTOR_PIN_SQL_HASH');
+ return {name:vehiclePinName,path:vehiclePinPath,sha256,tables:[],sql};
+}
+export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
  const body=readFileSync(root+'/'+permissionsPath,'utf8');
  need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
@@ -94,9 +102,9 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
  need(base.length===13&&base.every(m=>rows.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_BASE_LEDGER');
  const applied=rows.filter(r=>!base.some(m=>m.name===r.name));
  const special=applied.find(r=>r.name===catalogueName);
- const ordered=plan.filter(m=>![catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName].includes(m.name)),catalogue=plan.find(m=>m.name===catalogueName);
+ const ordered=plan.filter(m=>![catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName].includes(m.name)),catalogue=plan.find(m=>m.name===catalogueName);
  const permissions=plan.find(m=>m.name===permissionsName),permissionsApplied=applied.find(r=>r.name===permissionsName);
- const ordinary=applied.filter(r=>![catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName].includes(r.name));
+ const ordinary=applied.filter(r=>![catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName].includes(r.name));
  need(new Set(rows.map(r=>r.name)).size===rows.length,'BUSINESS_DUPLICATE_LEDGER_ROW');
  need(ordinary.length<=ordered.length&&ordered.slice(0,ordinary.length).every(m=>ordinary.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_LEDGER_PREFIX');
  if(special||catalogue)need(ordinary.length>=14,'CATALOGUE_REQUIRES_027');
@@ -122,7 +130,10 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
  const amendment=plan.find(m=>m.name===investorAmendmentName),amendmentApplied=applied.find(r=>r.name===investorAmendmentName);
  if(amendment)need(manualApplied,'INVESTOR_AMENDMENT_REQUIRES_APPLIED_036');
  if(amendmentApplied)need(amendment&&amendment.sha256===amendmentApplied.sha256,'INVESTOR_AMENDMENT_LEDGER_HASH');
- return [...(amendment&&!amendmentApplied?[amendment]:[]),...(manual&&!manualApplied?[manual]:[]),...(draft&&!draftApplied?[draft]:[]),...(group&&!groupApplied?[group]:[]),...(catalogue&&!special?[catalogue]:[]),...(permissions&&!permissionsApplied?[permissions]:[]),...(followups&&!followupsApplied?[followups]:[]),...(collector&&!collectorApplied?[collector]:[]),...ordered.slice(ordinary.length)];
+ const pin=plan.find(m=>m.name===vehiclePinName),pinApplied=applied.find(r=>r.name===vehiclePinName);
+ if(pin)need(amendmentApplied,'VEHICLE_INVESTOR_PIN_REQUIRES_APPLIED_037');
+ if(pinApplied)need(pin&&pin.sha256===pinApplied.sha256,'VEHICLE_INVESTOR_PIN_LEDGER_HASH');
+ return [...(pin&&!pinApplied?[pin]:[]),...(amendment&&!amendmentApplied?[amendment]:[]),...(manual&&!manualApplied?[manual]:[]),...(draft&&!draftApplied?[draft]:[]),...(group&&!groupApplied?[group]:[]),...(catalogue&&!special?[catalogue]:[]),...(permissions&&!permissionsApplied?[permissions]:[]),...(followups&&!followupsApplied?[followups]:[]),...(collector&&!collectorApplied?[collector]:[]),...ordered.slice(ordinary.length)];
 }
 export function verifyBusinessCandidate(){
  const plan=businessCatalog();businessCatalog('candidate');
@@ -157,6 +168,10 @@ export function verifyBusinessCandidate(){
  if(existsSync('candidate/'+investorAmendmentPath)){
   need(plan.some(m=>m.name===manualInvestorName),'INVESTOR_AMENDMENT_REQUIRES_036');
   const trusted=investorAmendmentMigration();investorAmendmentMigration('candidate');plan.push(trusted);
+ }
+ if(existsSync('candidate/'+vehiclePinPath)){
+  need(plan.some(m=>m.name===investorAmendmentName),'VEHICLE_INVESTOR_PIN_REQUIRES_037');
+  const trusted=vehiclePinMigration();vehiclePinMigration('candidate');plan.push(trusted);
  }
  return plan;
 }

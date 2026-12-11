@@ -16,3 +16,5 @@ export function investorDraftMigration(root?:string):BusinessMigration;
 
 export function manualInvestorMigration(root?:string):BusinessMigration;
 export function investorAmendmentMigration(root?:string):BusinessMigration;
+
+export function vehiclePinMigration(root?:string):BusinessMigration;
