@@ -23,6 +23,7 @@ import { registerCentralReports } from './central-reports.js';
 import { registerInvestors } from './investors.js';
 import {registerContractingCompanies} from './contracting-companies.js';
 import { registerMarketing } from './marketing.js';
+import {registerGroupAgents} from './group-agents.js';
 import { registerApprovalCenter } from './approval-center.js';
 import { registerDocumentCenter } from './document-center.js';
 import { documentRight } from './document-access.js';
@@ -278,7 +279,8 @@ export async function build(options: Options) {
  registerMyWork(app,call,cipher);
   registerRecordLinks(app,call,cipher);
   registerInvestorEvidence(app,call);
-  registerMarketing(app,call,cipher);
+  const marketing=registerMarketing(app,call,cipher);
+  registerGroupAgents(app,call,cipher,marketing.createOpportunity);
   registerContractingCompanies(app,call,cipher);
   registerInvestors(app,call,cipher);
   registerInvestorRatingPolicy(app,call,cipher);
@@ -1278,6 +1280,7 @@ export async function build(options: Options) {
       "view-as-ui.js",
       "collection-ui.js",
       "dashboard-ui.js",
+      "group-agents-ui.js",
       "my-work-ui.js",
       "reports-ui.js",
       "communications-ui.js",

@@ -1286,17 +1286,7 @@
                 if(action==='collection-work')return MyWorkUI.openCollections();
                 if(action==='invoice-details'){
                     const row=await api('invoices/'+key+'/details?'+new URLSearchParams({companyId:co}));
-                    const texts=[['رقم الفاتورة','Invoice number',row.invoiceNumber],['البند','Item',t(row.name_ar,row.name_en)],
-                        ['المبلغ','Amount',row.amount+' '+row.currency],['المستحق','Outstanding',row.outstanding],
-                        ['تاريخ الاستحقاق','Due date',row.dueOn],['مرجع المستند الخارجي','External document reference',row.externalReference],
-                        ['الوصف','Description',row.description]];
-                    const modal=document.createElement('dialog');
-                    modal.className='ld-invoice-details';
-                    modal.innerHTML='<form method="dialog"><button type="submit" aria-label="'+t('إغلاق','Close')+'">×</button></form>'+
-                        '<dl>'+texts.filter(([, ,value])=>value).map(([ar,en,value])=>'<dt>'+e(t(ar,en))+'</dt><dd>'+e(value)+'</dd>').join('')+'</dl>';
-                    document.querySelector('.ld-section').append(modal);
-                    modal.addEventListener('close',()=>{modal.remove();button.focus();},{once:true});
-                    modal.showModal();
+                    showAgentInvoice(row,key,button);
                     return;
                 }
                 if (action === 'tab') {
@@ -1633,5 +1623,18 @@
         };
         document.body.append(dialog);FloatingRecords.open(dialog);
     }
-    root.LedgerUI = {depositMenu,openHeldDeposits,collectionMenu,openPendingCash,openReceivables:async(customerId,sourceScroll=0)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context=null;ReceivablesUI.prepare(customerId,sourceScroll);tab='receivables';app.state.currentPage='financialManagement';await load(true);},openVouchers:async(companyId)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co=companyId;tab='vouchers';app.state.currentPage='financialManagement';await load();context=null;}, openNotification: async (companyId) => { if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co = companyId; tab = 'dashboard'; app.state.currentPage = 'financialManagement'; await load();context=null; }, render: renderPage, bind, reset, openCollection, canEnter: () => ABCentral?.enabled && (ABCentral.actor?.roleId==='owner'||ABCentral.actor?.canEnterLedger===true) };
+    function showAgentInvoice(row,id,button){
+                    const texts=[['رقم الفاتورة','Invoice number',row.invoiceNumber],['البند','Item',t(row.name_ar,row.name_en)],
+                        ['المبلغ','Amount',row.amount+' '+row.currency],['المستحق','Outstanding',row.outstanding],
+                        ['تاريخ الاستحقاق','Due date',row.dueOn],['مرجع المستند الخارجي','External document reference',row.externalReference],
+                        ['الوصف','Description',row.description]];
+                    const modal=document.createElement('dialog');
+                    modal.className='ld-invoice-details';
+                    modal.innerHTML='<form method="dialog"><button type="submit" aria-label="'+t('إغلاق','Close')+'">×</button></form>'+
+                        '<dl>'+texts.filter(([, ,value])=>value).map(([ar,en,value])=>'<dt>'+e(t(ar,en))+'</dt><dd>'+e(value)+'</dd>').join('')+'</dl>'+GroupAgentsUI.button('invoice',id);
+                    document.body.append(modal);
+                    modal.addEventListener('close',()=>{modal.remove();button?.focus();},{once:true});
+                    modal.showModal();
+    }
+    root.LedgerUI = {openAgentInvoice:async(context)=>showAgentInvoice(await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id})),context.id),depositMenu,openHeldDeposits,collectionMenu,openPendingCash,openReceivables:async(customerId,sourceScroll=0)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context=null;ReceivablesUI.prepare(customerId,sourceScroll);tab='receivables';app.state.currentPage='financialManagement';await load(true);},openVouchers:async(companyId)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co=companyId;tab='vouchers';app.state.currentPage='financialManagement';await load();context=null;}, openNotification: async (companyId) => { if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co = companyId; tab = 'dashboard'; app.state.currentPage = 'financialManagement'; await load();context=null; }, render: renderPage, bind, reset, openCollection, canEnter: () => ABCentral?.enabled && (ABCentral.actor?.roleId==='owner'||ABCentral.actor?.canEnterLedger===true) };
 })(globalThis);

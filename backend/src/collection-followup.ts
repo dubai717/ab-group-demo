@@ -44,6 +44,20 @@ async function collectionNotice(c:any,s:any,companyId:string,userId:string,taskI
       [randomUUID(),s.tenant_id,companyId,userId,'collection:'+kind,'collection:'+key,taskId]);
 }
 
+const collectionTaskInput=z.object({invoiceId:uuid,employeeId:uuid,dueOn:z.iso.date().optional()}).strict();
+export async function createCollectionFollowupTask(c:any,m:any,s:any,cipher:any,input:z.infer<typeof collectionTaskInput>,agent?:{directiveId:string;taskId:string;service:string}){
+ const d={...input,dueOn:input.dueOn||today()};
+        const i = await bill(c, m, d.invoiceId); requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
+        requireOk(taskRight(m, 'create', i.company_id));
+        const e = (await c.query('select user_id,state from ab.hr_employees where id=$1', [d.employeeId])).rows[0];
+        if(agent){
+            const user=m.state.users.find((candidate:any)=>candidate.id===e?.user_id);
+            const customer=(await c.query('select company_id from ab.customers where id=$1',[i.customer_id])).rows[0];
+            requireOk(e&&!['Ended','Inactive'].includes(e.state)&&customer&&await eligibleCollector(c,m,user,i.company_id,customer.company_id),403,'assignmentDenied');
+        }
+        requireOk(e && (e.user_id === m.actor.id || taskRight(m, 'assign', i.company_id)), 403, 'assignmentDenied');
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { ...(agent?{groupAgent:agent}:{}), invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
+}
 export function registerCollectionFollowup(app: any, call: any, cipher: any) {
     const route = (fn: any) => call(async (c: any, m: any, s: any, req: any) => {
         requireOk((await c.query("select to_regclass('ab.collection_attempts') ok")).rows[0].ok, 503, 'collectionFollowupMigrationPending');
@@ -107,14 +121,8 @@ export function registerCollectionFollowup(app: any, call: any, cipher: any) {
         return (await dueCollectionAccounts(c,m,cipher,[t.company_id],today(),t.source_id,assigned?[{companyId:t.company_id,customerId:t.source_id,currency:detail.currency}]:[]))
             .find(row=>row.key===collectionKey(t.company_id,t.source_id,detail.currency));
     }
-    app.post('/api/collections/tasks', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ invoiceId: uuid, employeeId: uuid, dueOn: z.iso.date().default(today()) }).strict().parse(req.body);
-        const i = await bill(c, m, d.invoiceId); requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
-        requireOk(taskRight(m, 'create', i.company_id));
-        const e = (await c.query('select user_id from ab.hr_employees where id=$1', [d.employeeId])).rows[0];
-        requireOk(e && (e.user_id === m.actor.id || taskRight(m, 'assign', i.company_id)), 403, 'assignmentDenied');
-        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['collection-task:'+i.id]);const prior=(await c.query("select * from ab.tasks where source_type='collection_invoice' and source_id=$1 order by created_at desc,task_number desc",[i.id])).rows,activeTask=prior.find((t:any)=>!['Completed','Closed'].includes(t.state));if(activeTask){await task(c,m,activeTask.id);return{id:activeTask.id,created:false};}const last=prior[0],lastPayload=last?cipher.open(last.payload_cipher):{};return makeTask(c, cipher, s, { companyId: i.company_id, employeeId: d.employeeId, sourceType: 'collection_invoice', sourceId: i.id, sourceKey: last?'collection:resume:'+last.id:'collection:invoice:' + i.id, dueOn: d.dueOn, title: 'متابعة تحصيل / Collection follow-up #' + i.invoiceNumber, expectedResult: 'Actual settlement or authorized closure', details: { invoiceId: i.id, customerId: i.customer_id, vehicleId: i.vehicle_id,...(last?{rootTaskId:lastPayload.rootTaskId||last.id,previousTaskId:last.id,manuallyResumed:true}:{}) } });
-    }));
+    app.post('/api/collections/tasks', route(async (c: any, m: any, s: any, req: any) =>
+        createCollectionFollowupTask(c,m,s,cipher,collectionTaskInput.parse(req.body))));
     async function transferCandidates(c:any,m:any,cipher:any,t:any){
         const result=[];
         const employees=(await c.query("select id,user_id,payload_cipher from ab.hr_employees where user_id is not null and id<>$1",[t.employee_id])).rows;
