@@ -68,6 +68,28 @@
         ' · '+e(row.outstanding)+' / '+e(row.overdue)+'</p>').join('')).join('');
      view.append(report);
     }
+    if(active.mode!=='report'&&active.tasks.some(task=>task.status==='proposed')){
+     const preview=document.createElement('button');
+     preview.type='button';
+     preview.className='secondary-btn';
+     preview.textContent=t('معاينة تكليفات الوكلاء','Preview agent assignments');
+     const operationId=crypto.randomUUID();
+     preview.onclick=()=>{
+      preview.disabled=true;
+      void run(async()=>{
+       await api('/'+active.id+'/preview','POST',{operationId});
+       await show(active.id);
+      }).finally(()=>{preview.disabled=false;});
+     };
+     view.append(preview);
+    }
+    if(active.preview){
+     const preview=document.createElement('section');
+     preview.innerHTML='<h4>'+t('نتائج معاينة تكليفات الوكلاء','Agent assignment preview results')+'</h4>'+
+      active.preview.results.map(result=>'<article><h5>'+e(result.agent)+' · '+e(companyName({companyIds:[result.companyId]}))+
+       '</h5><p>'+e(result.text||status(result.status))+'</p></article>').join('');
+     view.append(preview);
+    }
     for(const task of active.tasks){
      if(task.status==='completed'&&task.result?.findings?.length){
       const findings=document.createElement('ul');
