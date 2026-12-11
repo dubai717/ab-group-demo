@@ -58,12 +58,37 @@ export async function postDirectInvestorCash(c:any,cipher:any,s:any,r:any,p:any,
  return journalId;
 }
 
-export async function investorFundingGuard(c:any,cipher:any,request:any,disbursement?:any,preparingCashDraft=false){
+export async function bindInvestorFundingAtHandover(c:any,cipher:any,m:any,s:any,request:any,terms:any,directCash:boolean){
+ const existing=(await c.query("select id,agreement_id,direct_cash from ab.investor_funding_requests where request_id=$1 and state='Accepted' and financing_state='Active' for update",[request.id])).rows[0];
+ if(existing){
+  requireOk((!terms.investorAgreementId||terms.investorAgreementId===existing.agreement_id)&&existing.direct_cash===directCash,409,'investorAgreementScopeMismatch');
+  return existing.id;
+ }
+ requireOk(m.actor.roleId==='owner'&&terms.investorAgreementId&&terms.investorAgreementVersionId,409,'approvedInvestorVersionRequired');
+ const a=(await c.query(`select a.*,p.user_id from ab.investor_agreements a join ab.investor_profiles p on p.id=a.investor_id
+  where a.id=$1 and a.company_id is null and a.state='Active' for update of a`,[terms.investorAgreementId])).rows[0];
+ requireOk(a&&!a.user_id&&[a.investor_id,a.user_id].includes(terms.investorId)&&a.currency===terms.currency,409,'investorAgreementScopeMismatch');
+ const snapshot=await registryFundingSnapshot(c,cipher,a,request,true);
+ requireOk(snapshot?.agreementVersionId===terms.investorAgreementVersionId,409,'investorVersionChanged');
+ if(!directCash){
+  const funds=await capital(c,cipher,a.id);
+  requireOk(funds.received+funds.recycled-funds.spent-funds.withdrawn>=V.units(terms.expectedFunding),409,'investorActualFundsRequired');
+ }
+ const key=randomUUID();
+ await c.query(`insert into ab.investor_funding_requests
+  (id,tenant_id,company_id,agreement_id,request_id,amount,terms_cipher,created_by,direct_cash)
+  values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[key,s.tenant_id,request.company_id,a.id,request.id,terms.expectedFunding,
+  cipher.seal({...snapshot,agreementRevision:a.revision,requestId:request.id,amount:terms.expectedFunding}),s.user_id,directCash]);
+ await recordInvestorFundingVersion(c,s,a,key,snapshot,cipher);
+ return key;
+}
+
+export async function investorFundingGuard(c:any,cipher:any,request:any,disbursement?:any,preparingCashDraft=false,depositedInvestorCash=false){
  if(request.finance_type!=='investor'||!(await c.query("select to_regclass('ab.investor_funding_requests') ok")).rows[0].ok)return;
  const r=(await c.query('select f.*,a.state agreement_state,a.company_id agreement_company_id from ab.investor_funding_requests f join ab.investor_agreements a on a.id=f.agreement_id where f.request_id=$1 for update of f,a',[request.id])).rows[0];
  requireOk(r&&!r.direct_cash&&r.state==='Accepted'&&r.financing_state==='Active'&&r.agreement_state==='Active',409,'investorFundingAcceptanceRequired');
  const terms=cipher.open(request.payload_cipher),cashHandover=terms.serviceCycleVersion===1&&terms.reviewSchemaVersion===1&&disbursement?.method==='cash'&&disbursement.cashJournalId&&disbursement.cashFundId&&disbursement.documentVersionId&&disbursement.cashConfirmed===true;requireOk(preparingCashDraft||cashHandover||disbursement?.method!=='cash'&&disbursement?.paymentOperationId,409,'investorPostedDisbursementRequired');
- if(!r.agreement_company_id){
+ if(!r.agreement_company_id&&!depositedInvestorCash){
   requireOk(!preparingCashDraft&&disbursement?.paymentOperationId,409,'investorPostedDisbursementRequired');
   const payment=(await c.query("select 1 from ab.finance_operations where id=$1 and company_id=$2 and status='Approved' and kind='payment' and integration_refs->>'investorAgreementId'=$3",[disbursement.paymentOperationId,request.company_id,r.agreement_id])).rows[0];
   requireOk(payment,409,'investorPostedDisbursementRequired');
