@@ -81,9 +81,10 @@ test('An approved group agreement is available to financing requests in two comp
    banks.set(companyId,bank.id);
    const receipt=await f.req('POST','/api/finance/operations',{companyId,bankAccountId:bank.id,kind:'receipt',
     amount,currency:'AED',effectiveOn:f.date,reason:'Synthetic deposit',reference:crypto.randomUUID(),
-    counterpartId:f.accounts.payable.charts[companyId],documentVersionId:proof,integrationRefs:{investorAgreementId:result.agreementId}});
+    documentVersionId:proof,integrationRefs:{investorAgreementId:result.agreementId,investorDeposit:'automatic'}});
    await f.req('POST','/api/finance/operations/'+receipt.id+'/approve',{revision:1});
-   await f.req('POST','/api/investors/agreements/'+result.agreementId+'/capital',{operationId:receipt.id});
+   await f.req('POST','/api/finance/operations/'+receipt.id+'/approve',{revision:1},409);
+   assert.equal((await f.admin.query('select count(*)::int n from ab.investor_capital_links where operation_id=$1',[receipt.id])).rows[0].n,1);
    balance+=Number(amount);
   }
   for(const companyId of [f.co1,f.co2]){
