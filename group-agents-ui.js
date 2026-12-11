@@ -1,0 +1,149 @@
+(function(root){
+ 'use strict';
+ const t=(ar,en)=>getLocale()==='ar'?ar:en;
+ const e=value=>CenterForms.esc(value??'');
+ const api=(path='',...args)=>CenterForms.api('group-agents'+path,...args);
+ const available=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
+ const labels={waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
+  'provider-unavailable':['تعذّر الاتصال بمزوّد الذكاء الاصطناعي','AI provider unavailable'],
+  'provider-unconfigured':['إعداد مزوّد الذكاء الاصطناعي مطلوب','AI provider configuration required']};
+ const status=key=>labels[key]?t(...labels[key]):key;
+ let bootKey='',alertCache;
+ function link(id){return '/?group-directives='+encodeURIComponent(id||'all');}
+ function button(type,id){
+  return available()?'<button type="button" class="secondary-btn" data-agent-record="'+e(type)+'" data-agent-id="'+e(id)+'">'+t('وجّه المدير','Direct the manager')+'</button>':'';
+ }
+ function companyOptions(data){
+  return '<option value="">'+t('اختر الشركة','Select a company')+'</option>'+data.companies.map(co=>'<option value="'+e(co.id)+'">'+e(co.name)+'</option>').join('');
+ }
+ async function open(id,context){
+  if(!available())return;
+  document.getElementById('group-directives-dialog')?.close();
+  const dialog=document.createElement('dialog');
+  dialog.id='group-directives-dialog';
+  dialog.className='record-form-dialog';
+  dialog.innerHTML='<form method="dialog"><button aria-label="'+t('إغلاق','Close')+'">×</button></form><h2>'+t('وكلاء المجموعة — التوجيهات','Group agents — Directives')+'</h2><p role="alert"></p><div data-directives-content></div>';
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const content=dialog.querySelector('[data-directives-content]'),notice=dialog.querySelector('[role=alert]');
+  dialog.showModal();
+  async function run(job){
+   notice.textContent='';
+   try{await job();}catch(error){notice.textContent=status(error.message);}
+  }
+  async function show(selected){
+   const data=await api();
+   const active=selected?await api('/'+selected):null;
+   const companyName=d=>d.companyIds.map(id=>data.companies.find(co=>co.id===id)?.name).filter(Boolean).join('، ')||'—';
+   content.innerHTML='<button class="secondary-btn" data-agent-list type="button">'+t('كل التوجيهات','All directives')+'</button> '+
+    '<button class="secondary-btn" data-agent-new type="button">'+t('مدير ← توجيه جديد','Manager ← New directive')+'</button>'+
+    (!active&&!context?'<ul>'+data.directives.map(d=>'<li><a href="'+e(link(d.id))+'" data-directive="'+e(d.id)+'">'+
+     e(new Date(d.createdAt).toLocaleDateString())+' · '+e(companyName(d))+' · '+e(d.reference?.number||'—')+' · '+t('مدير','Manager')+' · '+e(status(d.status))+
+     ' · '+e(new Date(d.updatedAt).toLocaleString())+'</a></li>').join('')+'</ul>':'');
+   content.querySelector('[data-agent-list]').onclick=()=>{context=null;void run(()=>show());};
+   content.querySelector('[data-agent-new]').onclick=()=>form(data,null);
+   for(const item of content.querySelectorAll('[data-directive]'))item.onclick=event=>{event.preventDefault();void run(()=>show(item.dataset.directive));};
+   if(context&&!active)form(data,null);
+   if(active){
+    const view=document.createElement('section');
+    view.innerHTML='<h3>'+e(status(active.status))+'</h3><p>'+e(companyName(active))+'</p>'+
+     (active.reference?'<a href="'+e(active.reference.url)+'">'+e(active.reference.number)+'</a>':'')+
+     '<ol>'+active.messages.map(m=>'<li><strong>'+e(m.author==='owner'?t('المالك','Owner'):t('مدير','Manager'))+'</strong><p>'+e(m.text)+'</p></li>').join('')+'</ol>'+
+     '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(companyName({companyIds:[task.companyId]}))+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
+    for(const task of active.tasks){
+     if(task.status==='completed'&&task.result?.findings?.length){
+      const findings=document.createElement('ul');
+      findings.innerHTML=task.result.findings.map(row=>'<li>'+e(row.reference)+' · '+e(row.kind)+' · '+e(row.reasons.join('، '))+' · '+e(row.recommendation)+'</li>').join('');
+      view.append(findings);
+     }
+     if(task.result?.recommendation){
+      const measurement=document.createElement('p');
+      measurement.textContent=task.result.recommendation+(task.result.comparison||[]).map(row=>' '+row.month+' · '+row.average_hours+' h ('+row.samples+')').join('');
+      view.append(measurement);
+     }
+     if(task.status!=='proposed')continue;
+     const execution=document.createElement('form');
+     execution.innerHTML='<strong>'+e(task.agent)+'</strong> '+
+      (task.role==='collector'&&active.reference?.type==='invoice'?'<label>'+t('معرّف المحصّل المخوّل','Authorized collector ID')+'<input name="employeeId" required></label>':'')+
+      (task.role==='marketer'?'<label>'+t('معرّف جهة التواصل','Prospect ID')+'<input name="prospectId"></label><label>'+t('العنوان','Title')+
+       '<input name="title" required></label><label>'+t('المصدر','Source')+'<input name="source"></label>'+
+       '<label>'+t('اسم جهة جديدة بالعربية','New prospect name in Arabic')+'<input name="nameAr"></label>'+
+       '<label>'+t('اسم جهة جديدة بالإنجليزية','New prospect name in English')+'<input name="nameEn"></label>'+
+       '<label>'+t('مسودة العرض، للمراجعة','Proposal draft for review')+'<textarea name="draft">'+e(task.draft||'')+'</textarea></label>':'')+
+      '<button type="submit" class="secondary-btn">'+t('تنفيذ التكليف','Run task')+'</button>';
+     execution.onsubmit=event=>{
+      event.preventDefault();
+      const send=execution.querySelector('button');send.disabled=true;
+      const {nameAr,nameEn,...input}=Object.fromEntries([...new FormData(execution)].filter(([,value])=>value));
+      if(nameAr||nameEn)input.prospect={nameAr,nameEn};
+      void run(async()=>{await api('/'+active.id+'/tasks/'+task.id,'POST',input);alertCache=null;alerts();await show(active.id);}).finally(()=>{send.disabled=false;});
+     };
+     view.append(execution);
+    }
+    content.append(view);
+    form(data,active);
+   }
+  }
+  function form(data,directive){
+   content.querySelector('[data-agent-form]')?.remove();
+   const form=document.createElement('form');form.dataset.agentForm='';
+   const optional=directive?.status.startsWith('provider-')||directive&&!directive.companyIds.length;
+   form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):t('طلب مركبة','Vehicle request'))+
+    ' · <a href="'+e(context.url)+'">'+e(context.number)+'</a> · '+e(context.company.name)+'</p>':'')+
+    (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
+    '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
+    '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>';
+   content.append(form);
+   const operationId=crypto.randomUUID();
+   form.onsubmit=event=>{
+    event.preventDefault();
+    const send=form.querySelector('button');send.disabled=true;
+    const input=new FormData(form),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
+    void run(async()=>{
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{})});
+     context=null;
+     await show(d.id);
+    }).finally(()=>{send.disabled=false;});
+   };
+  }
+  await run(()=>show(id));
+ }
+ function alerts(){
+  const panel=document.querySelector('[data-group-agent-alerts]');
+  if(!available()||!panel||panel.dataset.loaded)return;
+  panel.dataset.loaded='1';
+  const actor=ABCentral.actor.id,session=ABCentral.csrf;
+  if(alertCache?.actor!==actor||alertCache?.session!==session){
+   const current={actor,session,promise:api()};
+   alertCache=current;
+   void current.promise.catch(()=>{if(alertCache===current)alertCache=null;});
+  }
+  void alertCache.promise.then(data=>{
+   if(!panel.isConnected||!available()||ABCentral.actor.id!==actor||ABCentral.csrf!==session)return;
+   const notable=data.directives.filter(d=>d.tasks.some(task=>task.result?.material));
+   panel.innerHTML=notable.length?'<h3>'+t('ملاحظات تدقيق جوهرية','Material audit findings')+'</h3><ul>'+
+    notable.map(d=>'<li><a href="'+e(link(d.id))+'">'+e(d.understanding||d.id)+'</a></li>').join('')+'</ul>':'';
+  }).catch(()=>{delete panel.dataset.loaded;});
+ }
+ function boot(){
+  if(!available())return;
+  const query=new URLSearchParams(location.search),directive=query.get('group-directives'),type=query.get('agent-record'),id=query.get('id');
+  const key=ABCentral.actor.id+location.search;
+  if(bootKey===key||(!directive&&!type))return;
+  bootKey=key;
+  if(directive){void open(directive==='all'?null:directive);return;}
+  void api('/context?'+new URLSearchParams({type,id})).then(context=>type==='vehicle-request'
+   ?VehicleUI.openNotification(context.id):LedgerUI.openAgentInvoice(context)).catch(error=>{
+    bootKey='';alert(error.message);
+   });
+ }
+ document.addEventListener('click',event=>{
+  const trigger=event.target.closest?.('[data-agent-record], [data-group-directives]');
+  if(!trigger||!available())return;
+  if(trigger.hasAttribute('data-group-directives')){void open();return;}
+  const params=new URLSearchParams({type:trigger.dataset.agentRecord,id:trigger.dataset.agentId});
+  void api('/context?'+params).then(context=>open(null,context)).catch(error=>alert(error.message));
+ });
+ root.GroupAgentsUI={available,button,boot,alerts};
+})(globalThis);

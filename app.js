@@ -1191,6 +1191,7 @@ function bindGlobalEvents() {
   BusinessCenters.bind();
   CommunicationsUI.bind();
   DashboardUI.bind();
+  GroupAgentsUI.boot();
   ReportUI.bind();
   MarketingUI.bind();
   ContractingCompaniesUI.bind();

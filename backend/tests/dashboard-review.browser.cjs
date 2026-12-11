@@ -27,9 +27,14 @@ const output=process.env.AB_DASHBOARD_SCREENSHOTS||'work';
   await sidebar.waitFor();
   const navigation=await sidebar.locator('[data-page]').evaluateAll(items=>items.map(item=>item.dataset.page));
   assert.deepEqual(navigation.slice(0,4),['dashboard','customers','vehicles','financialManagement']);
+  const scopedMovement=page.waitForResponse(response=>{
+   const url=new URL(response.url());
+   return url.pathname==='/api/central-dashboard/vehicle-movements'&&url.searchParams.get('companyId')===fixture.companyId;
+  });
   await page.locator('#dashboard-company').selectOption(fixture.companyId);
+  assert((await scopedMovement).ok());
   await page.locator('[data-board-action=overall]:enabled').waitFor();
-  await overall.locator('.ab-board-gauge').scrollIntoViewIfNeeded();
+  await overall.locator('.ab-board-gauge').evaluate(element=>element.scrollIntoView({block:'nearest'}));
   assert.equal(await page.locator('[data-board-module=counts]').count(),0);
   const summary=page.locator('[data-board-summary]');
   assert.deepEqual(await summary.locator('[data-summary-panel]').evaluateAll(panels=>panels.map(p=>p.dataset.summaryPanel)),['financial','debt','items','contracts','emirates','investors']);
