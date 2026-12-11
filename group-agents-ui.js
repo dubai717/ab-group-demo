@@ -50,6 +50,24 @@
      (active.reference?'<a href="'+e(active.reference.url)+'">'+e(active.reference.number)+'</a>':'')+
      '<ol>'+active.messages.map(m=>'<li><strong>'+e(m.author==='owner'?t('المالك','Owner'):t('مدير','Manager'))+'</strong><p>'+e(m.text)+'</p></li>').join('')+'</ol>'+
      '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(companyName({companyIds:[task.companyId]}))+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
+    if(active.providerFailure){
+     const error=document.createElement('p');
+     const reasons={timeout:['انتهت مهلة المزوّد','Provider timed out'],network:['تعذّر الاتصال الشبكي','Provider network error'],
+      http_rejected:['رفض المزوّد الطلب','Provider rejected the request'],response_json:['استجابة المزوّد ليست JSON صالحًا','Invalid provider response JSON'],
+      completion_missing:['لم يصل محتوى قابل للمعالجة','No usable completion'],completion_incomplete:['استجابة المزوّد غير مكتملة','Incomplete completion'],
+      plan_json:['محتوى الخطة ليس JSON صالحًا','Invalid plan JSON'],plan_schema:['الخطة تخالف المخطط المطلوب','Plan schema mismatch']};
+     error.textContent=reasons[active.providerFailure]?t(...reasons[active.providerFailure]):status(active.status);
+     view.append(error);
+    }
+    if(active.report){
+     const report=document.createElement('section');
+     report.innerHTML='<h4>'+t('تقرير السجلات','Records report')+' · '+e(active.report.asOf)+'</h4>'+
+      active.report.companies.map(co=>'<h5>'+e(co.name)+'</h5><p>'+
+       t('المهام المفتوحة والمتأخرة','Open and overdue tasks')+' · '+e(co.openTasks)+' / '+e(co.overdueTasks)+'</p>'+
+       co.receivables.map(row=>'<p>'+e(row.currency)+' · '+t('المستحق والمتأخر','Outstanding and overdue')+
+        ' · '+e(row.outstanding)+' / '+e(row.overdue)+'</p>').join('')).join('');
+     view.append(report);
+    }
     for(const task of active.tasks){
      if(task.status==='completed'&&task.result?.findings?.length){
       const findings=document.createElement('ul');
@@ -61,7 +79,7 @@
       measurement.textContent=task.result.recommendation+(task.result.comparison||[]).map(row=>' '+row.month+' · '+row.average_hours+' h ('+row.samples+')').join('');
       view.append(measurement);
      }
-     if(task.status!=='proposed')continue;
+     if(task.status!=='proposed'||active.mode==='report')continue;
      const execution=document.createElement('form');
      execution.innerHTML='<strong>'+e(task.agent)+'</strong> '+
       (task.role==='collector'&&active.reference?.type==='invoice'?'<label>'+t('معرّف المحصّل المخوّل','Authorized collector ID')+'<input name="employeeId" required></label>':'')+
@@ -87,24 +105,27 @@
   function form(data,directive){
    content.querySelector('[data-agent-form]')?.remove();
    const form=document.createElement('form');form.dataset.agentForm='';
-   const optional=directive?.status.startsWith('provider-')||directive&&!directive.companyIds.length;
+   const optional=Boolean(directive);
    form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):t('طلب مركبة','Vehicle request'))+
     ' · <a href="'+e(context.url)+'">'+e(context.number)+'</a> · '+e(context.company.name)+'</p>':'')+
     (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
+    (!directive?'<label><input name="report" type="checkbox">'+t('تقرير فقط','Report only')+'</label>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
-    '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>';
+    '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>'+
+    (directive?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
    content.append(form);
    const operationId=crypto.randomUUID();
    form.onsubmit=event=>{
     event.preventDefault();
-    const send=form.querySelector('button');send.disabled=true;
-    const input=new FormData(form),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
+    const input=new FormData(form,event.submitter),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
+    const buttons=[...form.querySelectorAll('button')];
+    buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||directive?.mode==='report')?{mode:'report'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{})});
      context=null;
      await show(d.id);
-    }).finally(()=>{send.disabled=false;});
+    }).finally(()=>buttons.forEach(button=>button.disabled=false));
    };
   }
   await run(()=>show(id));

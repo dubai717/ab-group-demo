@@ -1,3 +1,6 @@
+import {receivables,receivableTotals} from './receivables.js';
+import {today} from './vehicle-domain.js';
+import {makePlan,message,ProviderFailure} from './group-agent-provider.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
@@ -9,15 +12,8 @@ import {financeRight} from './finance.js';
 import {contractingRight} from './contracting-access.js';
 
 const prefix='group-agent-directive:';
-const roles=['marketer','auditor','collector'] as const;
 const reference=z.object({type:z.enum(['vehicle-request','invoice']),id:z.uuid()}).strict();
 const companiesInput=z.array(z.uuid()).min(1).max(20).optional();
-const message=z.string().trim().min(1).max(4000);
-const plan=z.object({
- understanding:message,
- question:message.nullable(),
- tasks:z.array(z.object({role:z.enum(roles),description:message,dueOn:z.iso.date().nullable(),companyId:z.uuid().nullable().optional(),draft:message.nullable().optional()})).max(8)
-});
 const identities={manager:'مدير',marketer:'مسوق',auditor:'مدقق',collector:'محصل'};
 
 function allowed(m:any,s:any){
@@ -40,21 +36,6 @@ async function resolve(c:any,m:any,input:z.infer<typeof reference>){
  return {...input,number:row.number,company:scope,url:'/?agent-record='+input.type+'&id='+input.id};
 }
 
-async function makePlan(messages:any[],type:string|null,companies:{id:string;name:string}[]){
- const key=process.env.OPENAI_API_KEY,model=process.env.AB_AGENTS_OPENAI_MODEL;
- if(!key||!model)return null;
- const response=await fetch('https://api.openai.com/v1/chat/completions',{
-  method:'POST',signal:AbortSignal.timeout(12000),
-  headers:{authorization:'Bearer '+key,'content-type':'application/json'},
-  body:JSON.stringify({model,response_format:{type:'json_object'},messages:[
-   {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
-   ...messages.map(item=>({role:item.author==='owner'?'user':'assistant',content:item.text}))
-  ]})
- });
- if(!response.ok)throw Error('providerUnavailable');
- const result=await response.json() as any;
- return plan.parse(JSON.parse(result.choices[0].message.content));
-}
 
 export function registerGroupAgents(app:any,call:any,cipher:any,marketing:ReturnType<typeof import("./marketing.js").registerMarketing>){
  async function record(c:any,m:any,s:any,id:string,lock=false){
@@ -77,13 +58,51 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
    ...(companyId?['company:'+companyId]:[]),...(taskId?['task:'+taskId]:[])
   ]);
  }
+ async function readReport(c:any,m:any,s:any,d:any){
+  const asOf=today();
+  const ids=d.companyIds as string[];
+  const scope=ids.map(id=>company(m,id));
+  requireOk(ids.every(id=>financeRight(m,'ledger_view',id)),403,'denied');
+  const {rows}=await receivables(c,m,cipher,{companies:ids.join(','),level:'invoice',asOf});
+  const tasks=(await c.query(`select company_id,count(*)::int as open,
+   count(*) filter(where due_on<$3::date)::int as overdue
+   from ab.tasks where tenant_id=$1 and company_id=any($2::uuid[])
+   and state not in ('Completed','Closed') group by company_id`,[s.tenant_id,ids,asOf])).rows;
+  return {asOf,companies:scope.map(co=>{
+   const invoices=rows.filter((row:any)=>row.companyId===co.id);
+   const work=tasks.find((row:any)=>row.company_id===co.id);
+   return {...co,openTasks:work?.open??0,overdueTasks:work?.overdue??0,
+    receivables:[...new Set(invoices.map((row:any)=>row.currency))].sort().map(currency=>{
+     const totals=receivableTotals(invoices.filter((row:any)=>row.currency===currency),asOf);
+     return {currency,outstanding:totals.outstanding,overdue:totals.overdue};
+    })};
+  })};
+ }
  async function progress(c:any,m:any,s:any,d:any){
   if(!d.companyIds.length){
    d.status='waiting';d.messages.push({author:'manager',text:'حدد الشركة المعنية لإكمال التوجيه.'});return;
   }
+  if(d.mode==='report'){
+   d.report=await readReport(c,m,s,d);
+   d.understanding='تقرير للمالك عن المهام ومستحقات العملاء والمتأخرات ضمن الشركات المحددة.';
+   d.result='تم تجهيز التقرير من السجلات الحالية.';
+   d.status='completed';
+   return;
+  }
   let proposed;
-  try{proposed=await makePlan(d.messages,d.reference?.type||null,d.companyIds.map((id:string)=>company(m,id)));}
-  catch{d.status='provider-unavailable';return;}
+  delete d.providerFailure;
+  const contextSize={messageCount:d.messages.length,companyCount:d.companyIds.length};
+  try{
+   const result=await makePlan(d.messages,d.reference?.type||null,d.companyIds.map((id:string)=>company(m,id)));
+   proposed=result?.plan;
+   if(result)console.info(JSON.stringify({event:'group_agent_provider_success',directiveId:d.id,...contextSize,...result.diagnostic}));
+  }
+  catch(error){
+   if(!(error instanceof ProviderFailure))throw error;
+   console.warn(JSON.stringify({event:'group_agent_provider_failure',directiveId:d.id,...contextSize,...error.diagnostic}));
+   d.providerFailure=error.diagnostic.kind;
+   d.status='provider-unavailable';return;
+  }
   if(!proposed){d.status='provider-unconfigured';return;}
   d.understanding=proposed.understanding;
   d.messages.push({author:'manager',text:proposed.question||proposed.understanding});
@@ -129,7 +148,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  }));
  app.post('/api/group-agents',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
-  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),reference:reference.optional()}).strict().parse(req.body);
+  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan']).optional(),reference:reference.optional()}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+input.operationId]);
   const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,prefix+input.operationId])).rows[0];
   if(prior){
@@ -142,7 +161,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   for(const id of companyIds)company(m,id);
   const companyId=companyIds.length===1?companyIds[0]:null;
   const now=new Date().toISOString();
-  const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,ownerId:s.user_id,
+  const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,mode:input.mode||'plan',ownerId:s.user_id,
    reference:linked,createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
   await note(c,s,d,'group_agent_directive_created','manager');
   await progress(c,m,s,d);
@@ -151,6 +170,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  app.post('/api/group-agents/:id/tasks/:taskId',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
   const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
+  requireOk(d.mode!=='report',409,'reportReadOnly');
   const task=d.tasks.find((item:any)=>item.id===z.uuid().parse(req.params.taskId));
   requireOk(task&&d.companyIds.includes(task.companyId),404,'notFound');
   if(task.status==='completed')return d;
@@ -239,14 +259,15 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  }));
  app.post('/api/group-agents/:id/reply',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
-  const input=z.object({operationId:z.uuid(),text:message.optional(),companyIds:companiesInput,companyId:z.uuid().optional()}).strict().parse(req.body);
+  const input=z.object({operationId:z.uuid(),text:message.optional(),companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.literal('report').optional()}).strict().parse(req.body);
   const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
   const fingerprint=cipher.digest(JSON.stringify(input));
   if(d.replies[input.operationId]){
    requireOk(d.replies[input.operationId]===fingerprint,409,'idempotencyConflict');return d;
   }
   requireOk(d.messages.length<40,409,'directiveMessageLimit');
-  requireOk(input.text||input.companyId||input.companyIds||d.status.startsWith('provider-'),422,'replyRequired');
+  if(input.mode==='report'){d.mode='report';d.tasks=d.tasks.filter((task:any)=>task.status==='completed');delete d.providerFailure;}
+  requireOk(input.mode||input.text||input.companyId||input.companyIds||d.status.startsWith('provider-'),422,'replyRequired');
   const requested=input.companyIds||(input.companyId?[input.companyId]:[]);
   if(requested.length){
    for(const id of requested)company(m,id);
