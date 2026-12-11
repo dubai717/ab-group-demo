@@ -79,10 +79,18 @@ test('An approved group agreement is available to financing requests in two comp
   for(const [companyId,amount] of [[f.co1,'100000'],[f.co2,'40000']] as const){
    const bank=await f.bank(companyId),proof=await f.proof(companyId);
    banks.set(companyId,bank.id);
-   const receipt=await f.req('POST','/api/finance/operations',{companyId,bankAccountId:bank.id,kind:'receipt',
+   const input={companyId,bankAccountId:bank.id,kind:'receipt',
     amount,currency:'AED',effectiveOn:f.date,reason:'Synthetic deposit',reference:crypto.randomUUID(),
-    documentVersionId:proof,integrationRefs:{investorAgreementId:result.agreementId,investorDeposit:'automatic'}});
-   await f.req('POST','/api/finance/operations/'+receipt.id+'/approve',{revision:1});
+    documentVersionId:proof,integrationRefs:{investorAgreementId:result.agreementId,investorDeposit:'automatic'}};
+   const receipt=companyId===f.co1
+    ?await f.req('POST','/api/finance/operations',input)
+    :await f.req('POST','/api/finance/operations',{...input,confirmInvestorDeposit:true});
+   if(companyId===f.co1)await f.req('POST','/api/finance/operations/'+receipt.id+'/approve',{revision:1});
+   else {
+    const retry=await f.req('POST','/api/finance/operations',{...input,confirmInvestorDeposit:true});
+    assert.equal(retry.id,receipt.id);
+    await f.req('POST','/api/finance/operations',{...input,amount:'1',confirmInvestorDeposit:true},409);
+   }
    await f.req('POST','/api/finance/operations/'+receipt.id+'/approve',{revision:1},409);
    assert.equal((await f.admin.query('select count(*)::int n from ab.investor_capital_links where operation_id=$1',[receipt.id])).rows[0].n,1);
    balance+=Number(amount);
