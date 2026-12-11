@@ -203,12 +203,21 @@ test('An approved group agreement is available to financing requests in two comp
   const bill=(await f.read(vehicle.id)).invoices.find((row:any)=>row.kind==='finance');
   const payout={kind:'capital_refund',fundingRequestId:directFunding.id,amount:'100',issuedOn:investorToday(),reason:'Synthetic investor settlement'};
   await f.req('POST',agreementURL+'/payouts',payout,409);
+  const monthStart=new Date(investorToday().slice(0,7)+'-01T00:00:00Z');
+  const previousMonthEnd=new Date(monthStart.getTime()-86400000).toISOString().slice(0,10);
+  const month=previousMonthEnd.slice(0,7);
+  const monthlyURL=agreementURL+'/monthly-payouts';
+  assert.deepEqual((await f.req('POST',monthlyURL,{companyId:f.co1,month,confirm:true})).vouchers,[]);
   const bankReceipt=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:banks.get(f.co1),kind:'receipt',
-   amount:'100',currency:'AED',effectiveOn:f.date,reason:'Synthetic banked vehicle collection',reference:crypto.randomUUID(),
+   amount:'100',currency:'AED',effectiveOn:previousMonthEnd,reason:'Synthetic banked vehicle collection',reference:crypto.randomUUID(),
    counterpartId:f.accounts.ar.charts[f.co1],documentVersionId:proof,integrationRefs:{clientReference:f.client,vehicleReference:vehicle.id}});
   await f.req('POST','/api/finance/operations/'+bankReceipt.id+'/approve',{revision:1});
   await f.req('POST','/api/vehicles/'+vehicle.id+'/allocate',{invoiceId:bill.id,operationId:bankReceipt.id,amount:'100'});
-  const settlement=await f.req('POST',agreementURL+'/payouts',payout);
+  assert.deepEqual((await f.req('POST',monthlyURL,{companyId:f.co2,month,confirm:true})).vouchers,[]);
+  const monthly=await f.req('POST',monthlyURL,{companyId:f.co1,month,confirm:true});
+  assert.equal(monthly.vouchers.length,1);
+  const [settlement]=monthly.vouchers;
+  assert.deepEqual((await f.req('POST',monthlyURL,{companyId:f.co1,month,confirm:true})).vouchers,[]);
   const saved=(await f.admin.query('select company_id from ab.finance_vouchers where id=$1',[settlement.voucherId])).rows[0];
   assert.equal(saved.company_id,f.co1);
   await f.req('POST',agreementURL+'/payouts',payout,409);
@@ -230,13 +239,20 @@ test('An approved group agreement is available to financing requests in two comp
   const pinnedVehicle=await f.register(pinnedRequest.id,{vehicleType:'Truck',emirate,plate:'TEST-182-PIN',vin:'TEST182PINNED00001',insuranceExpiresOn:'2027-01-01'});
   const evidence=await f.file(pinnedVehicle.id,'ownership');
   const link='/api/investor-registry/funding/'+pinnedFunding.id+'/registration-source';
-  for(const fee of ['450','300']){
-   const invoice=await f.req('POST','/api/vehicles/'+pinnedVehicle.id+'/invoices',{
-    kind:'admin',amount:fee,dueOn:investorToday(),reference:'synthetic-registration-'+fee,
-    reason:'Synthetic registration fee',fileId:evidence
-   });
-   await f.req('POST',link,{invoiceId:invoice.id,confirm:true},fee==='450'?422:200);
-  }
+  const wrongInvoice=await f.req('POST','/api/vehicles/'+pinnedVehicle.id+'/invoices',{
+   kind:'admin',amount:'450',dueOn:investorToday(),reference:'synthetic-registration-450',
+   reason:'Synthetic registration fee',fileId:evidence
+  });
+  await f.req('POST',link,{invoiceId:wrongInvoice.id,confirm:true},422);
+  await f.file(pinnedVehicle.id,'insurance');
+  const activate='/api/vehicles/'+pinnedVehicle.id+'/activate-registration';
+  const activation=await f.req('POST',activate,{revision:1,confirm:true});
+  await f.req('POST',activate,{revision:1,confirm:true},409);
+  const issued=(await f.admin.query('select id,amount::text from ab.vehicle_invoices where vehicle_id=$1 and source_key=$2',
+   [pinnedVehicle.id,'investor-registration:'+pinnedFunding.id])).rows;
+  assert.deepEqual(issued,[{id:activation.registrationFeeInvoiceId,amount:'300.000'}]);
+  const pinnedStatement=await f.req('GET',agreementURL);
+  assert.equal(pinnedStatement.financings.find((row:any)=>row.id===pinnedFunding.id).plateInvoiceId,issued[0].id);
 
 
  }finally{
