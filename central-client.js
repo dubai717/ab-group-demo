@@ -76,6 +76,7 @@
     }catch(error){if(controller?.signal.aborted)throw Object.assign(Error("requestTimeout"),{reference:"client-"+crypto.randomUUID()});if(options.timeoutMs&&error instanceof TypeError)throw Object.assign(Error("requestUnavailable"),{reference:"client-"+crypto.randomUUID()});throw error;}finally{clearTimeout(timeout);finish?.();}
   }
   C.api=api;
+  C.selectUserScreen=selection=>{activeUser=selection;C.notice='';};
   C.openUser=async id=>{if(!await WorkspaceUI.leave())return;activeUser=id;app.state.currentPage='users';await readDocuments({userId:id}).catch(()=>[]);await load();};
   C.bankClosed=()=>{activeBank=null;};
   C.openBank=async id=>{if(!await WorkspaceUI.leave())return;await api('bank-accounts/'+id);activeBank=id;await readDocuments({bankAccountId:id}).catch(()=>[]);BankAccounts.centralSelect(id);FinanceWorkbench.select('accounts',false);app.state.currentPage='bankAccounts';await load();};
@@ -661,13 +662,10 @@
       if(cd==="edit"&&C.companyStatusBusy){event.preventDefault();event.stopImmediatePropagation();return;}
       if (bk === "new") activeBank = null;
       if (bk === "close") activeBank = null;
-      if (um === "new") activeUser = null;
-      if (um === "close") activeUser = null;
       if(cd==='close'){if(!CompanyDocuments.leave()){event.preventDefault();event.stopImmediatePropagation();return;}CompanyDocuments.cancelEdit(false);activeCompany=null;}
       if (
         action === "open-company-form" ||
         bk === "new" ||
-        um === "new" ||
         bk === "close" ||
         um === "close" ||
         cd === "close"

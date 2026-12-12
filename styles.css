@@ -828,6 +828,7 @@ th {
 .sidebar {width:auto;position:sticky;top:0;height:100svh;box-sizing:border-box;overflow-y:auto;}
 .main {min-width:0;overflow-wrap:anywhere;}
 .workspace-toolbar {display:flex;gap:.6rem;align-items:center;overflow-x:auto;max-width:100%;padding:.8rem 0;margin-bottom:1rem;border-bottom:1px solid var(--line);scrollbar-width:thin;}
+.workspace-toolbar .ghost-btn[aria-current="page"] {background:var(--primary);color:#fff;border-color:var(--primary);font-weight:700;}
 .workspace-toolbar>* {flex:0 0 auto;white-space:nowrap;}
 .workspace-pending {font-size:.85rem;padding:.45rem .7rem;border:1px dashed var(--line);border-radius:.6rem;opacity:.8;}
 .workspace-pending small {display:block;font-size:.7rem;}

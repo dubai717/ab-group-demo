@@ -1215,6 +1215,7 @@ function bindGlobalEvents() {
       BankAccounts.cleanup();
       CompanyDocuments.cleanupPreview();
       const page = button.dataset.page;
+      if(page==='users')UserManagement.selectScreen('users');
       if(page==='bankAccounts'){BankAccounts.enterRegister();FinanceWorkbench.select('accounts',false);}
       if(page==='companies'){CompanyDocuments.centralSelect(null);app.state.companyFormOpen=false;}
       if(page==='tasks'&&globalThis.ABCentral?.enabled)PersonnelUI.enterTasks();
