@@ -13,6 +13,7 @@
   },
   "include": [
     "src/**/*.ts",
+    "simulation/**/*.ts",
     "tests/**/*.ts",
     "review/**/*.ts",
     "actions/**/*.ts",
