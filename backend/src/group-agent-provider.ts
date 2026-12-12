@@ -25,21 +25,21 @@ const knownFinishReasons=['stop','length','content_filter','tool_calls','functio
 // Only the fixed provider host receives the credential. Diagnostics contain no prompts or response bodies.
 export async function makePlan(messages:{author:string;text:string}[],type:string|null,companies:{id:string;name:string}[],timeoutMs=providerTimeoutMs){
  return requestTextJSON(plan,[
-   {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
+   {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Write each task description as a self-contained assignment with only the facts and language needed by its specialist. Keep other assignments out of that description. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
    ...messages.map(item=>({role:item.author==='owner'?'user':'assistant',content:item.text}))
  ],timeoutMs);
 }
 
 const previewRules={
- marketer:'Draft a proposed offer using only the supplied synthetic facts.',
+ marketer:'Return only the requested offer draft using the supplied synthetic facts. Leave unspecified offer details as placeholders.',
  auditor:'Explain how to verify the suspected duplicate using only the supplied synthetic facts. Do not assert a duplicate is confirmed.',
  collector:'Rank the example invoices and explain the priorities using only the supplied synthetic facts.'
 };
-export async function previewAgentTask(role:typeof roles[number],description:string,context:string[]){
+export async function previewAgentTask(role:typeof roles[number],description:string){
  return requestTextJSON(z.object({text:message}).strict(),[
   {role:'system',content:'You are the '+role+' specialist in a text-only simulation. '+previewRules[role]+
-   ' Respond in the language of the directive with JSON containing only a text field. No tools, record access, assignments, outreach, or posting. Never claim to have executed an action.'},
-  {role:'user',content:JSON.stringify({description,context})}
+   ' Address only your own assignment. Omit other specialists’ work, combined summaries, and commentary outside the requested deliverable. Respond in the language of the assignment with JSON containing only a text field. No tools, record access, assignments, outreach, or posting. Never claim to have executed an action.'},
+  {role:'user',content:JSON.stringify({description})}
  ],providerTimeoutMs);
 }
 

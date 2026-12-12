@@ -96,7 +96,14 @@ test('owner directives keep verified record context, survive provider failure, a
    auditor:'قارن مرجع الإيداع ومبلغ 1000 درهم وتاريخ القيد بكشف البنك',
    collector:'ابدأ بفاتورة 800 درهم المتأخرة 15 يومًا، ثم 300 درهم المتأخرة 3 أيام'
   };
-  tasks=Object.keys(previewTexts).map(role=>({role,description:role,dueOn:null,companyId:f.co1}));
+  const previewAssignments={
+   marketer:'اكتب مسودة عرض لتوفير ثلاث مركبات لعميل تجريبي',
+   auditor:'اشرح التحقق من ظهور إيداع تجريبي بقيمة 1000 درهم مرتين بالمرجع نفسه',
+   collector:'رتّب أولوية فاتورة 800 درهم متأخرة 15 يومًا وفاتورة 300 درهم متأخرة 3 أيام'
+  };
+  tasks=(Object.keys(previewAssignments) as (keyof typeof previewAssignments)[]).map(role=>({
+   role,description:previewAssignments[role],dueOn:null,companyId:f.co1
+  }));
   const draft=await f.req('POST',base,{operationId:randomUUID(),text:'بيانات اصطناعية: ثلاث مركبات، إيداع 1000 مكرر، فاتورتان 800 و300',companyId:f.co1});
   const called:string[]=[];
   globalThis.fetch=async(input,options)=>{
@@ -104,7 +111,7 @@ test('owner directives keep verified record context, survive provider failure, a
    const payload=JSON.parse(String(options?.body));
    const role=(Object.keys(previewTexts) as (keyof typeof previewTexts)[]).find(r=>payload.messages[0].content.startsWith('You are the '+r+' specialist'));
    assert(role);
-   assert.match(payload.messages[1].content,/بيانات اصطناعية/);
+   assert.deepEqual(JSON.parse(payload.messages[1].content),{description:previewAssignments[role]});
    called.push(role);
    return Response.json({choices:[{message:{content:JSON.stringify({text:previewTexts[role]})}}]});
   };
@@ -116,6 +123,7 @@ test('owner directives keep verified record context, survive provider failure, a
    ['مسوق','completed',previewTexts.marketer],['مدقق','completed',previewTexts.auditor],['محصل','completed',previewTexts.collector]
   ]);
   assert.deepEqual(preview.tasks,draft.tasks);
+  assert(preview.tasks.every((task:any)=>task.status==='proposed'));
   assert.deepEqual(await counts(),before);
   assert.deepEqual(await f.req('POST',previewUrl,previewInput),preview);
   assert.equal(called.length,3);
