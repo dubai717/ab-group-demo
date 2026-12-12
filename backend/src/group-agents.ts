@@ -190,11 +190,10 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   }
   const previewId=operationId;
   await note(c,s,d,'group_agent_preview_requested','manager',undefined,d.companyId,previewId);
-  const context=d.companyIds.length===1?d.messages.filter((entry:any)=>entry.author==='owner').map((entry:any)=>entry.text):[];
   const previews=await Promise.all(tasks.map(async task=>{
    const identity={taskId:task.id,role:task.role,agent:identities[task.role],companyId:task.companyId};
    try{
-    const response=await previewAgentTask(task.role,task.description,context);
+    const response=await previewAgentTask(task.role,task.description);
     return response?{...identity,text:response.plan.text,status:'completed',diagnostic:response.diagnostic}
      :{...identity,status:'provider-unconfigured'};
    }catch(error){
