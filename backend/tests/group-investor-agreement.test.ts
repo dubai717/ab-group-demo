@@ -124,6 +124,11 @@ test('An approved group agreement is available to financing requests in two comp
   assert(cashOptions.investorDepositedCashFunds.some((x:any)=>x.id===fund.id));
   const proof=await f.proof();
   const cashBody={receiverId:receiver.id,cashFundId:fund.id,date:f.date,documentVersionId:proof,evidence:'Synthetic deposited capital handover',confirmCashHandover:true};
+  await f.req('POST',route+'/investor-deposited-cash',{...cashBody,confirmCashHandover:false},422);
+  const {documentVersionId: _proof, ...withoutProof}=cashBody;
+  await f.req('POST',route+'/investor-deposited-cash',withoutProof,422);
+  assert.equal((await f.admin.query('select 1 from ab.vehicle_funds where request_id=$1',[request.id])).rowCount,0);
+  assert.equal((await overview())[0].balance,'140000.000');
   const delivery=await f.req('POST',route+'/investor-deposited-cash',cashBody);
   await f.req('POST',route+'/investor-deposited-cash',cashBody,409);
   const firstFunding=(await f.admin.query('select id from ab.investor_funding_requests where request_id=$1',[request.id])).rows[0];
