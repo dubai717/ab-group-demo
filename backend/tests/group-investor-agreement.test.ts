@@ -132,7 +132,9 @@ test('An approved group agreement is available to financing requests in two comp
   const proof=await f.proof();
   const cashBody={receiverId:receiver.id,cashFundId:fund.id,date:f.date,evidence:'Synthetic deposited capital handover'};
   const pay=route+'/investor-deposited-cash';
-  await f.req('POST',pay,{...cashBody,evidence:' '},422);
+  for(const field of ['receiverId','cashFundId','date']){
+   await f.req('POST',pay,{...cashBody,[field]:undefined},422);
+  }
   const empty=await f.req('POST','/api/ledger/funds',{companyId:f.co1,name:'Empty synthetic fund',kind:'cash',holderId:f.org.user,
    chartId:f.accounts.ar.charts[f.co1],currency:'AED',effectiveOn:f.date});
   assert.equal((await f.req('POST',pay,{...cashBody,cashFundId:empty.id},422)).error,'insufficientFund');
@@ -168,11 +170,36 @@ test('An approved group agreement is available to financing requests in two comp
   assert.equal(delivered.length,1);
   assert.equal(delivered[0].reference,'PAY-'+delivery.id);
   assert.ok(delivered[0].journalNumber);
+  assert.equal(delivered[0].note,cashBody.evidence);
   const receiptKey=crypto.randomUUID();
   const receipt=await f.req('POST',receive,confirmation,200,receiptKey);
   assert.deepEqual(await f.req('POST',receive,confirmation,200,receiptKey),receipt);
   await f.req('POST',receive,confirmation,403);
   await f.login();
+  assert.equal((await f.req('GET',route)).funds[0].note,cashBody.evidence);
+  async function verifyAudit(requestId:string,deliveryId:string){
+   const reference='PAY-'+deliveryId;
+   const log=await f.admin.query(`select action,actor_id,created_at,fields from ab.audit_events
+    where entity_id=$1 and action in ('funds_disbursed','funds_received') order by action`,[requestId]);
+   assert.deepEqual(log.rows.map(r=>[r.action,r.actor_id]),[
+    ['funds_disbursed',f.org.user],['funds_received',receiver.id]
+   ]);
+   for(const row of log.rows){
+    assert.ok(row.created_at instanceof Date);
+    assert.ok(row.fields.includes('paymentReference:'+reference));
+    assert.ok(!row.fields.includes(cashBody.evidence));
+   }
+   assert.ok(log.rows[0].created_at<=log.rows[1].created_at);
+   const events=await f.admin.query(`select payload_cipher from ab.vehicle_events
+    where request_id=$1 and kind in ('funds_disbursed','funds_received')`,[requestId]);
+   assert.equal(events.rowCount,2);
+   for(const row of events.rows){
+    const {after}=security(f.secret.key).open(row.payload_cipher);
+    assert.equal(after.fundsId,deliveryId);
+    assert.equal(after.paymentReference,reference);
+   }
+  }
+  await verifyAudit(request.id,delivery.id);
   const assigned=(await f.admin.query("select e.user_id from ab.tasks t join ab.hr_employees e on e.id=t.employee_id where t.source_id=$1 and t.source_type='vehicle_registration'",[request.id])).rows;
   assert.deepEqual(assigned.map(row=>row.user_id),[receiver.id]);
   assert.deepEqual(await overview(),[{currency:'AED',balance:'130000.000',unpaid:'0.000'}]);
@@ -303,6 +330,26 @@ test('An approved group agreement is available to financing requests in two comp
   assert.deepEqual(issued,[{id:activation.registrationFeeInvoiceId,amount:'300.000'}]);
   const pinnedStatement=await f.req('GET',agreementURL);
   assert.equal(pinnedStatement.financings.find((row:any)=>row.id===pinnedFunding.id).plateInvoiceId,issued[0].id);
+
+  // Spend the remaining cash with an empty note and repeat both confirmations.
+  const blank=await f.req('POST',create,proposal);
+  const blankRoute='/api/vehicle-requests/'+blank.id;
+  await f.req('POST',blankRoute+'/funding-decision',{decision:'approve',revision:1});
+  const blankBody={...cashBody,evidence:''};
+  const blankDelivery=await f.req('POST',blankRoute+'/investor-deposited-cash',blankBody);
+  await f.req('POST',blankRoute+'/investor-deposited-cash',blankBody,409);
+  assert.equal((await f.admin.query("select id from ab.finance_journals where source_key=$1 and status='Posted'",['vehicle-cash-draft:'+blank.id])).rowCount,1);
+  await f.login(receiver.username,receiver.password);
+  const notification=(await f.req('GET','/api/notifications')).rows.find((n:any)=>n.entityId===blank.id&&n.action==='vehicle:funds_assignment');
+  assert.ok(notification);
+  const details=await f.req('GET','/api/vehicle-requests/'+notification.entityId);
+  assert.equal(details.funds.length,1);
+  assert.equal(details.funds[0].note,undefined);
+  const confirmPath='/api/vehicle-funds/'+blankDelivery.id+'/receive';
+  await f.req('POST',confirmPath,confirmation);
+  await f.req('POST',confirmPath,confirmation,403);
+  await verifyAudit(blank.id,blankDelivery.id);
+  await f.login();
 
   // Both company and group agreements qualify. Supplying an ID cannot override ambiguity.
   const other=await f.req('POST','/api/investor-registry/agreements',{
