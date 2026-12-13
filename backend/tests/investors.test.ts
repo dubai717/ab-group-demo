@@ -135,7 +135,10 @@ test('Direct investor cash creates the custody liability and receipt task withou
   const agreement=await f.req('POST','/api/investors/agreements',{companyId:f.co1,investorId:profile.id,mode:'committed',currency:'AED',pledged:'10000',registrationBps:0,serviceBps:0,feeBasis:'collected_gross',legalBasis:'Synthetic signed agreement',documentVersionId:proof});
   const staff=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:receiver.id,nameAr:'مستلم اختبار',nameEn:'Cash test recipient',jobTitle:'Operations',hiredOn:'2024-01-01'});
   for(const action of ['view','receive_funds','create'])await f.grant(receiver.id,action);
-  const created=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:investor.id,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+  // Existing pre-registry commitments can still use direct cash. New requests must have a version.
+  const terms={companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:investor.id,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'};
+  await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',terms,503);
+  const created=await f.request({...terms,totalObligation:'10000',installmentPolicy:'first_balance',registrationMonthlyFee:'300',workflowVersion:3,reviewSchemaVersion:1,serviceCycleVersion:1},{historical:true});
   const request='/api/vehicle-requests/'+created.id;
   await f.req('POST',request+'/funding-decision',{decision:'approve',revision:1});
   const funding=await f.req('POST','/api/investors/agreements/'+agreement.id+'/funding-requests',{requestId:created.id,confirm:true});
