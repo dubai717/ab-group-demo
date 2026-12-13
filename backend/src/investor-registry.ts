@@ -72,14 +72,7 @@ export async function investorFixedRegistrationShare(c:any,f:any,terms:any,bills
    and not exists(select 1 from ab.investor_registration_sources linked where linked.funding_id=$1)`,[f.id,f.request_id])).rows[0];if(!source)return {share:0n,sourcePending:bills.some(b=>b.kind==='admin'&&V.units(b.paid)>0n)};
  const bill=bills.find(b=>b.id===source.invoice_id);requireOk(bill,409,'registrationSourceUnavailable');const base=BigInt(V.units(terms.registrationBaseFee)),paid=BigInt(V.units(bill.paid));return {share:(paid>base?base:paid)*BigInt(V.units(terms.registrationShareAmount))/base,sourcePending:false,invoiceId:bill.id,plateCollections:V.money(paid)};
 }
-async function investorFundingOverview(c:any,cipher:any,profile:any,agreements:any[]){
- const totals=new Map<string,{balance:bigint;unpaid:bigint}>();
- const forCurrency=(currency:string)=>{
-  let total=totals.get(currency);
-  if(!total){total={balance:0n,unpaid:0n};totals.set(currency,total);}
-  return total;
- };
- for(const a of agreements)forCurrency(a.currency).balance+=V.units(a.statement.capital.unused);
+export async function pendingInvestorAmounts(c:any,cipher:any,tenantId:string){
  // The vehicle form stores investor selection in the encrypted request payload.
  // Existing financing links take precedence so a request is counted only once.
  const requests=(await c.query(`select r.payload_cipher,link.id linked_funding,link.investor_id,link.currency,link.amount,link.state,link.financing_state
@@ -91,16 +84,36 @@ async function investorFundingOverview(c:any,cipher:any,profile:any,agreements:a
    order by (f.financing_state<>'Terminated' and f.state in ('Requested','Accepted')) desc,f.created_at desc,f.id desc limit 1
   ) link on true
   where r.tenant_id=$1 and r.finance_type='investor' and r.funding_state in ('Requested','Approved')
-   and not exists(select 1 from ab.vehicle_funds x where x.tenant_id=r.tenant_id and x.request_id=r.id)`,[profile.tenant_id])).rows;
+   and not exists(select 1 from ab.vehicle_funds x where x.tenant_id=r.tenant_id and x.request_id=r.id)`,[tenantId])).rows;
+ const amounts=new Map<string,Map<string,bigint>>();
+ function add(id:string,currency:string,amount:string){
+  if(!id||!currency||!amount)return;
+  const group=amounts.get(id)??new Map<string,bigint>();
+  group.set(currency,(group.get(currency)||0n)+V.units(amount));
+  amounts.set(id,group);
+ }
  for(const row of requests){
   if(row.linked_funding){
-   if(row.investor_id===profile.id&&row.financing_state!=='Terminated'&&['Requested','Accepted'].includes(row.state))
-    forCurrency(row.currency).unpaid+=V.units(row.amount);
+   if(row.financing_state!=='Terminated'&&['Requested','Accepted'].includes(row.state))
+    add(row.investor_id,row.currency,row.amount);
    continue;
   }
   const request=cipher.open(row.payload_cipher);
-  if(request.investorId!==profile.id&&!(profile.user_id&&request.investorId===profile.user_id))continue;
-  if(request.currency&&request.expectedFunding)forCurrency(request.currency).unpaid+=V.units(request.expectedFunding);
+  add(request.investorId,request.currency,request.expectedFunding);
+ }
+ return amounts;
+}
+export async function investorFundingOverview(c:any,cipher:any,profile:any,agreements:any[],pending?:Awaited<ReturnType<typeof pendingInvestorAmounts>>){
+ const totals=new Map<string,{balance:bigint;unpaid:bigint}>();
+ const forCurrency=(currency:string)=>{
+  let total=totals.get(currency);
+  if(!total){total={balance:0n,unpaid:0n};totals.set(currency,total);}
+  return total;
+ };
+ for(const a of agreements)forCurrency(a.currency).balance+=V.units(a.statement.capital.unused);
+ const amounts=pending??await pendingInvestorAmounts(c,cipher,profile.tenant_id);
+ for(const id of new Set([profile.id,profile.user_id].filter(Boolean))){
+  for(const [currency,amount] of amounts.get(id)||[])forCurrency(currency).unpaid+=amount;
  }
  return [...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,total])=>({
   currency,balance:V.money(total.balance),unpaid:V.money(total.unpaid)

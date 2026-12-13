@@ -1,3 +1,4 @@
+import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
 import {centralCashDeposit,centralCashFund,designateCentralCashFund,postCentralCashDeposit} from './central-cash-fund.js';
 import {applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
 import {collectionTaskGrant} from './collector-access.js';
@@ -1474,6 +1475,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await c.query('insert into ab.finance_work_amounts(id,tenant_id,company_id,customer_id,batch_id,invoice_id,voucher_id,created_by)values($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), s.tenant_id, d.collection.companyId, d.collection.customerId, receipts.id, bill.id, v.id, s.user_id]);
         return { invoiceId: bill.id, collection: receipts, voucher: v, bankCleared: false };
     }));
+    app.get('/api/ledger/funding-balances',route(async(c:any,m:any)=>fundingBalances(c,cipher,m)));
+    app.post('/api/ledger/funds/investor',route(async(c:any,m:any,s:any,req:any)=>{
+        const d=z.object({fundId:id,investorId:id.nullable()}).strict().parse(req.body);
+        return assignInvestorFund(c,cipher,m,s,d.fundId,d.investorId);
+    }));
     app.get('/api/ledger/funds/group-defaults',route(async(c:any,m:any)=>{
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
         return {...await groupCashFundView(c,cipher,m),centralFundId:(await centralCashFund(c))?.id??null};
@@ -1485,6 +1491,8 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.post('/api/ledger/funds/central',route(async(c:any,m:any,s:any,req:any)=>{
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
         const d=z.object({companyId:id,fundId:id}).strict().parse(req.body);
+        await c.query('select id from ab.finance_funds where id=$1 for update',[d.fundId]);
+        requireOk(!(await fundAssignments(c)).has(d.fundId),409,'centralFundDedicated');
         await designateCentralCashFund(c,s,d.companyId,d.fundId);
         await event(c,cipher,s,d.companyId,d.fundId,'central_cash_fund_designated',null,d);
         return {saved:true};
