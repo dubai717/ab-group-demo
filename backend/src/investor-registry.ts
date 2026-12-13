@@ -34,7 +34,8 @@ export async function registryInvestorReferences(c:any,m:any,cipher:any,company?
  for(const p of rows){const d=await investorProfileData(c,cipher,p);if(d.status!=='Active')continue;if(m.actor.roleId!=='owner'&&!(await c.query('select 1 from ab.investor_agreements where investor_id=$1'+(company?' and company_id=$2':''),[p.id,...(company?[company]:[])])).rowCount)continue;items.push({id:p.id,name:d.nameAr||d.nameEn,userId:p.user_id});}return items;
 }
 export async function registryFundingSnapshot(c:any,cipher:any,a:any,request:any,confirm:boolean){
- const current=await currentInvestorVersion(c,cipher,a.id,investorToday(),request?.investor_agreement_version_id);if(!current)return null;requireOk(confirm===true,422,'ownerConfirmationRequired');
+ const pinned=request?.investor_agreement_version_id??(request?.payload_cipher?cipher.open(request.payload_cipher).investorAgreementVersionId:undefined);
+ const current=await currentInvestorVersion(c,cipher,a.id,investorToday(),pinned);if(!current)return null;requireOk(confirm===true,422,'ownerConfirmationRequired');
  const p=(await c.query('select * from ab.investor_profiles where id=$1',[a.investor_id])).rows[0],profile=await investorProfileData(c,cipher,p);requireOk(profile.status==='Active',409,'investorInactive');
  return {...cipher.open(a.payload_cipher),...current.terms,agreementNumber:current.series.number,agreementVersionId:current.v.id,agreementVersion:current.v.version,contractScope:current.series.scope,agreementEffectiveOn:current.v.effective_date,approvedOn:investorToday()};
 }
@@ -44,13 +45,16 @@ export async function recordInvestorFundingVersion(c:any,s:any,a:any,funding:str
  if(!a.user_id){requireOk((await c.query("select 1 from ab.users where id=$1 and role_id='owner'",[s.user_id])).rowCount,403,'ownerOnly');await c.query("update ab.investor_funding_requests set state='Accepted',response_cipher=$2 where id=$1",[funding,cipher.seal({reason:'Owner-confirmed allocation under independently signed version',agreementVersionId:terms.agreementVersionId,documentVersionId:terms.documentVersionId})]);}
 }
 export async function investorCurrentVersionInfo(c:any,cipher:any,agreement:string){try{const v=await currentInvestorVersion(c,cipher,agreement);return v?{id:v.v.id,number:v.series.number,version:v.v.version,effectiveOn:v.v.effective_date,registrationBaseFee:v.terms.registrationBaseFee,registrationShareAmount:v.terms.registrationShareAmount}:null;}catch(error:any){if(['approvedInvestorVersionRequired','signedInvestorVersionUnavailable'].includes(error.code))return null;throw error;}}
-export async function effectiveInvestorAgreements(c:any,cipher:any,investorId:string,companyId:string,currency?:string){
+export async function effectiveInvestorAgreements(c:any,cipher:any,investorId:string,companyId:string,currency?:string,vehicleRequest?:'preview'|'save'){
  if(!await investorRegistryReady(c))return [];
  const profile=(await c.query('select * from ab.investor_profiles where id=$1 or user_id=$1',[investorId])).rows[0];
  if(!profile||(await investorProfileData(c,cipher,profile)).status!=='Active')return [];
  const agreements=(await c.query(`select * from ab.investor_agreements
   where investor_id=$1 and (company_id=$2 or company_id is null) and state='Active'
-  and ($3::text is null or currency=$3) order by created_at,id`,[profile.id,companyId,currency||null])).rows;
+  and ($3::text is null or currency=$3)
+  and (not $4::boolean or exists(select 1 from ab.investor_agreement_series s where s.agreement_id=investor_agreements.id
+   and s.scope in ('vehicle_financing','legacy_vehicle_financing'))) order by created_at,id
+  ${vehicleRequest==='save'?'for share':''}`,[profile.id,companyId,currency||null,!!vehicleRequest])).rows;
  const options=[];
  for(const agreement of agreements){
   const current=await investorCurrentVersionInfo(c,cipher,agreement.id);

@@ -1636,7 +1636,23 @@
                     modal.addEventListener('close',()=>{modal.remove();button?.focus();},{once:true});
                     modal.showModal();
     }
-    root.LedgerUI = {openAgentInvoice:async(context)=>{
+    async function openCashFund(companyId,receiverId,currency){
+        if(ABCentral.actor?.roleId!=='owner')return;
+        if(actor!==ABCentral.actor.id){reset();actor=ABCentral.actor.id;}
+        context=null;
+        co=companyId;
+        tab='funds';
+        app.state.currentPage='financialManagement';
+        await load(true);
+        const setup=document.querySelector('[data-ld-form="fund"]');
+        if(!setup||co!==companyId)return;
+        setup.closest('details').open=true;
+        setup.elements.kind.value='cash';
+        setup.elements.currency.value=currency;
+        if(receiverId)setup.elements.holderId.value=receiverId;
+        setup.elements.namedItem('name').focus();
+    }
+    root.LedgerUI = {openCashFund,openAgentInvoice:async(context)=>{
         let row;
         try{row=await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id}));}
         catch(error){if(error.message!=='notFound'||!context.invoice)throw error;row=context.invoice;}
