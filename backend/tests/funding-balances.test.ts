@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {personnelFixture} from './personnel-fixture.js';
+import {investorToday} from '../src/investor-registry.js';
+
+test('Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+ const f=await personnelFixture();
+ try{
+  for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
+   await f.admin.query(await readFile('supabase/additive/'+file,'utf8'));
+  for(const name of ['group-investor-agreements','investor-agreement-draft-before-scan','staging-investor-manual-approval','investor-draft-attachment','vehicle-investor-version-pin'])
+   await f.admin.query(await readFile('docs/proposals/'+name+'.review-only.sql','utf8'));
+  const ledger='/api/ledger/',view=ledger+'funding-balances',snapshot=()=>f.req('GET',view);
+  const bank=await f.bank(),date=f.date;
+  const agreements=new Map<string,string>();
+  async function seed(n:number,amount:string){
+   const person=await f.req('POST','/api/investor-registry/profiles',{
+    nameAr:'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
+    identityAuthority:'UAE',nationality:'AE',phone:'+97150000000'+n,address:'Synthetic'
+   });
+   const doc=await f.req('POST','/api/documents',{userId:f.org.user,category:'contract',title:'Test agreement '+n,
+    description:'Synthetic',date:investorToday(),name:'contract.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 test '+n).toString('base64')});
+   const agreement=await f.req('POST','/api/investor-registry/agreements',{investorId:person.id,mode:'prefunded',
+    currency:'AED',openingBalance:'0',effectiveOn:investorToday(),registrationBaseFee:'300',registrationShareAmount:'0',documentVersionId:doc.versionId});
+   await f.req('POST','/api/investor-registry/versions/'+agreement.id+'/approve',{confirm:true});
+   await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:bank.id,kind:'receipt',
+    amount,currency:'AED',effectiveOn:date,reason:'Synthetic deposit',reference:crypto.randomUUID(),documentVersionId:await f.proof(),
+    integrationRefs:{investorAgreementId:agreement.agreementId,investorDeposit:'automatic'},confirmInvestorDeposit:true});
+   agreements.set(person.id,agreement.agreementId);
+   return person.id;
+  }
+  const first=await seed(1,'50000'),second=await seed(2,'3000');
+  async function staff(companyId:string){
+   const username='staff_'+crypto.randomUUID().slice(0,8),password='Synthetic-Staff@2026';
+   const {id}=await f.req('POST','/api/users',{nameAr:'موظف تجريبي',nameEn:'Synthetic employee',username,
+    email:username+'@example.test',phone:'',status:'Active',jobTitle:'Operations',hireDate:'2025-01-01',
+    managerId:f.org.user,companyIds:[companyId],departmentIds:[],password,baseRole:'employee'});
+   await f.req('POST','/api/personnel/employees',{companyId,userId:id,nameAr:'موظف استلام',nameEn:'Synthetic recipient',jobTitle:'Operations',hiredOn:'2025-01-01'});
+   for(const action of ['view','receive_funds','create'])await f.req('POST','/api/users/'+id+'/grants',
+    {action:'vehicle_'+action,scope:{type:'company',id:companyId},delegable:false});
+   return {id,username,password};
+  }
+  const a=await staff(f.co1),b=await staff(f.co2);
+  const fund=async(companyId:string,openingBalance:string)=>f.req('POST',ledger+'funds',{companyId,name:'Synthetic cash',kind:'cash',
+   holderId:f.org.user,chartId:f.accounts.cash.charts[companyId],currency:'AED',ceiling:'60000',threshold:'100',
+   openingBalance,openingEquityId:f.accounts.equity.charts[companyId],effectiveOn:date});
+  const central=await fund(f.co1,'20000'),local=await fund(f.co2,'0');
+  await f.req('POST',ledger+'funds/central',{companyId:f.co1,fundId:central.id});
+  async function request(companyId:string,investorId:string){
+   const client=companyId===f.co1?f.client:f.client2;
+   const {id}=await f.req('POST','/api/customers/'+client+'/vehicle-requests',{companyId,vehicleType:'Truck',
+    financeType:'investor',investorId,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+   const path='/api/vehicle-requests/'+id;
+   await f.req('POST',path+'/funding-decision',{decision:'approve',revision:1});
+   return {path,id,pay:path+'/investor-deposited-cash'};
+  }
+  const one=await request(f.co1,first),two=await request(f.co2,first),short=await request(f.co2,second);
+  const options=()=>f.req('GET',two.path+'/disbursement-options');
+  const assign=(investorId:string|null)=>f.req('POST',ledger+'funds/investor',{fundId:local.id,investorId});
+  await assign(second);
+  assert.deepEqual((await options()).investorDepositedCashFunds.map((x:any)=>x.id),[central.id]);
+  const body={date,receiverId:b.id,cashFundId:central.id,evidence:'Synthetic delivery'};
+  await f.req('POST',two.pay,{...body,cashFundId:local.id},403);
+  await assign(null);
+  const before=await snapshot();
+  assert.equal(before.investors.find((i:any)=>i.id===first).unpaid,'20000.000');
+  assert.equal(before.investors.find((i:any)=>i.id===first).reserved,'0.000');
+  assert.equal((await options()).investorAvailable,'50000.000');
+  assert.equal((await f.req('POST',short.pay,body,409)).error,'investorActualFundsRequired');
+  assert.equal((await f.req('POST',two.pay,{...body,cashFundId:local.id},422)).error,'insufficientFund');
+  await f.req('POST','/api/investors/agreements/'+agreements.get(first)+'/funding-requests',{requestId:one.id,confirm:true});
+  const reserved=(await snapshot()).investors.find((i:any)=>i.id===first);
+  assert.equal(reserved.unpaid,'20000.000');
+  assert.equal(reserved.reserved,'10000.000');
+  assert.equal(reserved.available,'40000.000');
+  assert.equal((await options()).investorAvailable,'40000.000');
+  assert.equal((await f.req('GET',one.path+'/disbursement-options')).investorAvailable,'50000.000');
+  await f.req('POST',one.pay,{...body,receiverId:a.id});
+  await f.admin.query(`create function ab.fail_cash_delivery() returns trigger language plpgsql as $$
+   begin raise exception 'synthetic failure' using errcode='23514'; end $$;
+   create trigger fail_delivery before insert on ab.vehicle_funds for each row execute function ab.fail_cash_delivery()`);
+  await f.req('POST',two.pay,body,422);
+  await f.admin.query('drop trigger fail_delivery on ab.vehicle_funds');
+  const keys=['vehicle-cash-draft:'+two.id,'vehicle-cash-draft:'+two.id+':central'];
+  const journals=async()=> (await f.admin.query('select id from ab.finance_journals where source_key=any($1)',[keys])).rows;
+  assert.equal((await journals()).length,0);
+  const pending=await f.req('GET',two.path);
+  assert.equal(pending.fundingState,'Approved');
+  assert.equal(pending.funds.length,0);
+  assert.equal((await options()).investorAvailable,'40000.000');
+  const token=crypto.randomUUID(),paid=await f.req('POST',two.pay,body,200,token);
+  assert.deepEqual(await f.req('POST',two.pay,body,200,token),paid);
+  await f.req('POST',two.pay,body,409);
+  assert.equal((await journals()).length,2);
+  const entries=(await f.admin.query(`select j.company_id,e.chart_id,e.debit-e.credit net from ab.finance_journals j
+   join ab.finance_entries e on e.journal_id=j.id where j.status='Posted' and j.source_key=any($1)`,[keys])).rows;
+  assert.deepEqual(entries.map(x=>[x.company_id,x.chart_id,Number(x.net)]).sort(),[
+   [f.co2,f.accounts.custody.charts[f.co2],10000],[f.co2,f.accounts.dueto.charts[f.co2],-10000],
+   [f.co1,f.accounts.duefrom.charts[f.co1],10000],[f.co1,f.accounts.cash.charts[f.co1],-10000]
+  ].sort());
+  const after=await snapshot(),row=after.investors.find((i:any)=>i.id===first);
+  assert.equal(row.available,'30000.000');
+  assert.equal(row.spent,'20000.000');
+  assert.equal(row.unpaid,'0.000');
+  assert.equal(after.investors.find((i:any)=>i.id===second).available,'3000.000');
+  assert.equal(after.funds.find((x:any)=>x.central).posted,'0.000');
+  const payments=row.activity.filter((x:any)=>x.kind==='payment');
+  assert.equal(row.activity.filter((x:any)=>x.kind==='deposit').length,1);
+  assert.deepEqual(payments.map((x:any)=>x.companyId).sort(),[f.co1,f.co2].sort());
+  assert.ok(payments.every((x:any)=>x.journal&&x.reference.startsWith('PAY-')&&x.request&&x.version===1));
+  assert.ok(payments.find((x:any)=>x.companyId===f.co2).centralJournal);
+  await f.login(b.username,b.password);
+  await f.req('GET',view,undefined,403);
+  const receive='/api/vehicle-funds/'+paid.id+'/receive',confirmation={confirm:true,receivedAmount:'10000'};
+  await f.req('POST',receive,confirmation);
+  await f.req('POST',receive,confirmation,403);
+  assert.equal((await f.admin.query("select id from ab.tasks where source_id=$1 and source_type='vehicle_registration'",[two.id])).rowCount,1);
+ }finally{await f.close();}
+});
