@@ -778,6 +778,8 @@ function renderRoles() {
 }
 
 function renderDepartments() {
+  const owner=globalThis.ABCentral?.enabled&&ABCentral.actor?.roleId==='owner';
+  const esc=CompanyDocuments.escape;
   return `
     <section class="content-panel">
       <div class="section-head"><h2>${localeText('departments')}</h2></div>
@@ -788,16 +790,19 @@ function renderDepartments() {
               <th>${localeText('department')}</th>
               <th>${localeText('companies')}</th>
               <th>Manager</th>
+              ${owner?'<th>'+localeText('status')+'</th><th>'+(getLocale()==='ar'?'الإجراء':'Action')+'</th>':''}
             </tr>
           </thead>
           <tbody>
             ${app.state.departments.map(dept => {
               const manager = getUserById(dept.managerId);
+              const company=app.state.companies.find(c=>c.id===dept.companyId);
               return `
                 <tr>
-                  <td>${dept.name}</td>
-                  <td>${CompanyDocuments.escape(app.state.companies[0].name || app.state.companies[0].englishName)}</td>
-                  <td>${manager ? manager.fullName : 'Unassigned'}</td>
+                  <td>${esc((getLocale()==='ar'?dept.nameAr:dept.nameEn)||dept.name)}</td>
+                  <td>${esc(company?.name||company?.englishName||'—')}</td>
+                  <td>${esc(manager ? manager.fullName : 'Unassigned')}</td>
+                  ${owner?`<td>${localeText(dept.status==='Active'?'active':'inactive')}</td><td>${PersonnelUI.departmentButton(dept)}</td>`:''}
                 </tr>
               `;
             }).join('')}
@@ -1215,6 +1220,7 @@ function bindGlobalEvents() {
       BankAccounts.cleanup();
       CompanyDocuments.cleanupPreview();
       const page = button.dataset.page;
+      if(page==='users')UserManagement.selectScreen('users');
       if(page==='bankAccounts'){BankAccounts.enterRegister();FinanceWorkbench.select('accounts',false);}
       if(page==='companies'){CompanyDocuments.centralSelect(null);app.state.companyFormOpen=false;}
       if(page==='tasks'&&globalThis.ABCentral?.enabled)PersonnelUI.enterTasks();
