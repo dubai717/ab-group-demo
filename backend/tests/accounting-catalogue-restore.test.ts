@@ -8,7 +8,7 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {cashRefundMigration,cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
@@ -235,6 +235,35 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.deepEqual(await snapshot(target),before);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:cashPlan})).applied,0);
             assert.deepEqual(await ledger(),final039);
+            // Take a fresh encrypted backup at 039, then rehearse 040 on its isolated restore.
+            const before040=await context(),refund=cashRefundMigration(),refundPlan=[...cashPlan,refund];
+            const dump039=docker([localTestContainer,'pg_dump','-U','postgres','-d',name,'-Fc','--no-owner']);
+            const restored039=restoreArchive(archive(dump039,new Map(f.objects.rows),key),key);
+            assert.deepEqual(restored039.objects,new Map(f.objects.rows));
+            await runtime.end();runtime=undefined;
+            await target.end();target=undefined;
+            docker([localTestContainer,'dropdb','-U','postgres',name]);created=false;
+            docker([localTestContainer,'createdb','-U','postgres',name]);created=true;
+            docker(['-i',localTestContainer,'pg_restore','-U','postgres','-d',name,'--no-owner','--exit-on-error'],restored039.database);
+            target=new Pool({...connection,user:'postgres',password:f.secret.admin});
+            runtime=new Pool({...connection,user:'ab_runtime',password:f.secret.runtime});
+            const ready040=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true);
+            assert.deepEqual(await ledger(),final039);
+            assert.throws(()=>validateBusinessLedger(before039.ledger,base,refundPlan),/REQUIRES_APPLIED_039/);
+            assert.equal((await ready040()).pending,1);
+            assert.equal((await applyBusinessCenters(target,before040,{dryRun:true,plan:refundPlan})).applied,1);
+            assert.deepEqual(await ledger(),final039);
+            assert.equal((await target.query("select to_regclass('ab.investor_cash_refunds') as t")).rows[0].t,null);
+            assert.equal((await applyBusinessCenters(target,before040,{rehearsed:true,plan:refundPlan})).applied,1);
+            const final040=await ledger();
+            assert.deepEqual(final040.find(r=>r.name===refund.name),{name:refund.name,sha256:refund.sha256});
+            assert.throws(()=>validateBusinessLedger(final040.map(r=>r.name===refund.name?{...r,sha256:'bad'}:r),base,refundPlan),/REFUND_LEDGER_HASH/);
+            assert.equal((await ready040()).pending,0);
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:refundPlan})).applied,0);
+            assert.deepEqual(await ledger(),final040);
+            await target.query('alter table ab.investor_cash_refunds disable trigger check_posting');
+            await assert.rejects(ready040,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
             return;
         }
         if(testLater){
@@ -295,4 +324,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–039 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–040 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));

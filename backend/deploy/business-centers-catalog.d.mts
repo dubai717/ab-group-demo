@@ -19,3 +19,4 @@ export function investorAmendmentMigration(root?:string):BusinessMigration;
 
 export function vehiclePinMigration(root?:string):BusinessMigration;
 export function cashReceiptMigration(root?:string):BusinessMigration;
+export function cashRefundMigration(root?:string):BusinessMigration;

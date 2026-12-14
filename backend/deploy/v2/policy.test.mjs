@@ -32,6 +32,10 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   const api=async p=>{if(/^\/environments\/[^/]+$/.test(p)){const name=p.split('/')[2];return {name,can_admins_bypass:false,deployment_branch_policy:{custom_branch_policies:true,protected_branches:false},protection_rules:[{type:'required_reviewers',reviewers:[{type:'User',reviewer:{login:'dubai717'}}]}]};}if(p.endsWith('/deployment-branch-policies'))return {branch_policies:[{name:'main',type:'branch'}]};if(p==='/rules/branches/main')return ['update','deletion','non_fast_forward'].map(type=>({type,ruleset_id:1}));if(p==='/rulesets/1')return {id:1,enforcement:'active',bypass_actors:[]};if(p.startsWith('/git/ref/'))return {object:{sha:source}};if(p.startsWith('/actions/runs/'))return {head_sha:source,head_branch:'staging/ab-group-test',event:'push',conclusion,path:'.github/workflows/staging-ci.yml',repository:{full_name:base.GITHUB_REPOSITORY}};if(p.startsWith('/deployments?'))return [{id:1,sha:previous,production_environment:false,payload:{abGroupStaging:true}}];if(p==='/deployments/1/statuses')return [{state:'success'}];throw Error('UNEXPECTED_API');};
   const request=async()=>({ok:true,json:async()=>({environment:'staging',commit:previous,projectOriginSha256:'9ea1a5dcb06a135b7c29d99699651b34d11f795d525b7861865c0c842fff954f'})});
   const path030='supabase/proposed/030_accounting_item_catalogue.sql',sql030=readFileSync(path030,'utf8');
+  const path038='docs/proposals/vehicle-investor-version-pin.review-only.sql';
+  const path039='docs/proposals/investor-cash-receipts.review-only.sql';
+  const path040='docs/proposals/investor-cash-refunds.review-only.sql';
+  const sql038=readFileSync(path038,'utf8'),sql039=readFileSync(path039,'utf8'),sql040=readFileSync(path040,'utf8');
   const path037='docs/proposals/investor-draft-attachment.review-only.sql',sql037=readFileSync(path037,'utf8');
   const path036='docs/proposals/staging-investor-manual-approval.review-only.sql',sql036=readFileSync(path036,'utf8');
   const path035='docs/proposals/investor-agreement-draft-before-scan.review-only.sql',sql035=readFileSync(path035,'utf8');
@@ -92,6 +96,15 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   put('candidate/'+path037,sql037+'-- changed');source=commit();
   await assert.rejects(preflight(env(),api,request),/INVESTOR_AMENDMENT_SQL_HASH/);
   put('candidate/'+path037,sql037);
+  put(path040,sql040);put('candidate/'+path040,sql040);source=commit();
+  await assert.rejects(preflight(env(),api,request),/INVESTOR_REFUND_REQUIRES_039/);
+  put(path038,sql038);put('candidate/'+path038,sql038);
+  put(path039,sql039);put('candidate/'+path039,sql039);source=commit();
+  assert.equal((await preflight(env(),api,request)).requiresOwner,true);
+  assert.match(readFileSync(join(dir,'outputs'),'utf8'),/cash_refunds_selected=true/);
+  put('candidate/'+path040,sql040+'-- changed');source=commit();
+  await assert.rejects(preflight(env(),api,request),/INVESTOR_CASH_REFUND_SQL_HASH/);
+  put('candidate/'+path040,sql040);
   put('candidate/supabase/additive/014_fixture.sql','-- unexpected SQL');source=commit();await assert.rejects(preflight(env(),api,request),/BUSINESS_SQL_HASH/);put('candidate/supabase/additive/014_fixture.sql','-- synthetic reviewed business schema 14');
   put('candidate/supabase/migrations/001_fixture.sql','-- changed');source=commit();await assert.rejects(preflight(env(),api,request),/IMMUTABLE_APPROVED_SQL_REQUIRED/);
  }finally{process.chdir(original);rmSync(dir,{recursive:true,force:true});}

@@ -79,3 +79,14 @@ export async function reviewedCashBudgetPreservation(c:PoolClient,before:any){
   throw Error('INVESTOR_CASH_BUDGET_GUARD_CHANGED');
  return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
 }
+
+export async function reviewedRefundBudgetPreservation(c:PoolClient,before:any){
+ const after=(await c.query("select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid='ab.investor_binding_budget()'::regprocedure")).rows[0];
+ const prior=before.functions.find((f:any)=>f.id===after?.id);
+ const anchor="AND v.status<>'Cancelled';";
+ const addition=anchor+`
+ SELECT withdrawn+coalesce(sum(amount),0) INTO withdrawn FROM ab.investor_cash_refunds WHERE tenant_id=NEW.tenant_id AND agreement_id=root;`;
+ if(!prior?.def.includes(anchor)||JSON.stringify({...prior,def:prior.def.replace(anchor,addition)})!==JSON.stringify(after))
+  throw Error('INVESTOR_REFUND_BUDGET_GUARD_CHANGED');
+ return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
+}
