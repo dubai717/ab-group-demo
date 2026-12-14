@@ -8,7 +8,7 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
@@ -220,6 +220,21 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.deepEqual(await snapshot(target),before);
             assert.equal((await schemaReadiness(target,runtime,true,true,true,true,true,true,true,true,true)).pending,0);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:pinPlan})).applied,0);
+            const cash=cashReceiptMigration(),cashPlan=[...pinPlan,cash],before039=await context();
+            const readiness=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true);
+            assert.throws(()=>validateBusinessLedger(before038.ledger,base,cashPlan),/REQUIRES_APPLIED_038/);
+            assert.equal((await readiness()).pending,1);
+            assert.equal((await applyBusinessCenters(target,before039,{dryRun:true,plan:cashPlan})).applied,1);
+            assert.deepEqual(await ledger(),before039.ledger);
+            assert.equal((await target.query("select to_regclass('ab.investor_cash_receipts') as t")).rows[0].t,null);
+            assert.equal((await applyBusinessCenters(target,before039,{rehearsed:true,plan:cashPlan})).applied,1);
+            const final039=await ledger();
+            assert.deepEqual(final039.find(r=>r.name===cash.name),{name:cash.name,sha256:cash.sha256});
+            assert.throws(()=>validateBusinessLedger(final039.map(r=>r.name===cash.name?{...r,sha256:'bad'}:r),base,cashPlan),/CASH_LEDGER_HASH/);
+            assert.equal((await readiness()).pending,0);
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:cashPlan})).applied,0);
+            assert.deepEqual(await ledger(),final039);
             return;
         }
         if(testLater){
@@ -280,4 +295,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–038 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–039 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
