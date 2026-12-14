@@ -1,4 +1,4 @@
-import {investorCashView,receiveCapital} from './investor-cash-receipts.js';
+import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
 import {centralCashDeposit,centralCashFund,designateCentralCashFund,postCentralCashDeposit} from './central-cash-fund.js';
 import {applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
@@ -1478,11 +1478,14 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     app.get('/api/ledger/investors/:id/cash-receipts',route(async(c:any,m:any,s:any,req:any)=>
         investorCashView(c,cipher,m,id.parse(req.params.id))));
-    app.post('/api/ledger/investors/:id/cash-receipts',route(async(c:any,m:any,s:any,req:any)=>{
-        const d=z.object({fundId:id,versionId:id,amount:positive,currency,date:day,
-            reference:text.max(150),note:z.string().trim().max(2000).default(''),confirm:z.literal(true)}).strict().parse(req.body);
-        return receiveCapital(c,cipher,m,s,id.parse(req.params.id),d);
-    }));
+    for(const refund of [false,true]){
+        const endpoint='/api/ledger/investors/:id/'+(refund?'cash-refunds':'cash-receipts');
+        app.post(endpoint,route(async(c:any,m:any,s:any,req:any)=>{
+            const d=z.object({amount:positive,date:day,actionId:id,confirm:z.literal(true),
+                note:z.string().trim().max(refund?0:2000).default('')}).strict().parse(req.body);
+            return postInvestorCash(c,cipher,m,s,id.parse(req.params.id),d,refund);
+        }));
+    }
     app.get('/api/ledger/funding-balances',route(async(c:any,m:any)=>fundingBalances(c,cipher,m)));
     app.post('/api/ledger/funds/investor',route(async(c:any,m:any,s:any,req:any)=>{
         const d=z.object({fundId:id,investorId:id.nullable()}).strict().parse(req.body);
