@@ -66,8 +66,8 @@
  const missing=()=>t('لا توجد بيانات','No data');
  const zeroPercent=()=>new Intl.NumberFormat(getLocale(),{style:'percent'}).format(0);
  const scoreHTML=value=>value==null?e(zeroPercent())+' <small>'+e(missing())+'</small>':e(new Intl.NumberFormat(getLocale(),{style:'percent',maximumFractionDigits:1}).format(value/10000));
- const number=value=>value==null?'—':new Intl.NumberFormat(getLocale()).format(value);
- const money=(value,currency)=>value==null?'—':new Intl.NumberFormat(getLocale(),currency?{style:'currency',currency,maximumFractionDigits:3}:{minimumFractionDigits:2,maximumFractionDigits:3}).format(value);
+ const number=value=>value==null?'—':WorkspaceUI.formatNumber(value);
+ const money=(value,currency)=>value==null?'—':WorkspaceUI.formatNumber(value)+(currency?' '+currency:'');
  const todayDubai=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
  const moduleTitle=id=>t(...moduleLabels[id]);
  const tableView=(headers,rows)=>rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th scope="col">'+e(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(value=>'<td>'+value+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p>'+missing()+'</p>';
@@ -166,7 +166,7 @@
     ${collection?`<div>${gauge(t('متابعات التحصيل في الموعد','Collection appointments on time'),collection.onTime,collection.scheduled,
       t('لا توجد مواعيد متابعة خلال الفترة','No collection appointments during the period'),onTime(collection.onTime,collection.scheduled))}
      <small>${t('العملاء المستلمون','Customers received')} ${e(number(collection.received))} · ${t('محاولات التواصل','Contact attempts')} ${e(number(collection.attempts))} · ${t('ردّ العميل','Answered')} ${e(number(collection.answered))} · ${t('المواعيد الفائتة','Missed appointments')} ${e(number(collection.missed))}</small>
-     <small>${t('المحصّل فعليًا','Confirmed collections')} ${collection.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small></div>`:''}
+     <small>${t('المحصّل فعليًا','Confirmed collections')} ${collection.collected.map(amount=>e(WorkspaceUI.formatNumber(amount.amount)+' '+amount.currency)).join(' · ')||'—'}</small></div>`:''}
    </article>`;
   }).join('');
   const companies=performance.team?.companies||[];
@@ -183,7 +183,7 @@
     ${gauge(t('بدء المتابعة في الموعد','Follow-ups started on time'),row.startedOnTime,row.eligible,
      t('لا توجد حالات مستحقة للمتابعة خلال الفترة','No follow-ups due during the period'),onTime(row.startedOnTime,row.eligible))}
     <small>${t('لم تبدأ المتابعة','Not started')} ${e(number(row.unstarted))} · ${t('تأخّر بدء المتابعة','Late starts pending')} ${e(number(row.lateUnstarted))}</small>
-    <small>${t('المحصّل فعليًا','Confirmed collections')} ${row.collected.map(amount=>e(amount.amount+' '+amount.currency)).join(' · ')||'—'}</small>
+    <small>${t('المحصّل فعليًا','Confirmed collections')} ${row.collected.map(amount=>e(WorkspaceUI.formatNumber(amount.amount)+' '+amount.currency)).join(' · ')||'—'}</small>
    </article>`;
   }).join('');
   const title=ABCentral.actor?.roleId==='owner'?t('أداء الموظفين خلال الفترة','Employee performance for the period'):t('أدائي خلال الفترة','My performance for the period');

@@ -300,7 +300,7 @@
                 const dialog=detail(t('معاينة إقفال الشهر','Month close preview'),[
                     [t('تاريخ الإقفال','Close date'),plan.closeOn],
                     ...plan.rows.map(row=>[itemName(ctx.book.finance_items.find(i=>i.id===row.itemId)||{}),
-                        row.customerId+' · '+row.amount+' AED']),
+                        row.customerId+' · '+WorkspaceUI.formatNumber(row.amount)+' AED']),
                 ]);
                 if(can('invoice_create')&&ABCentral.actor.roleId==='owner'&&ctx.book.package.approved['monthly-followup']&&plan.rows.length){
                     const apply=document.createElement('button');
@@ -357,7 +357,7 @@
             }
             if (action === 'relation-preview') {
                 const result = await call('recurring/preview', 'POST', { companyId: ctx.co,...(key?{itemId:key}:{}) }, crypto.randomUUID());
-                detail(t('معاينة فقط — لا فواتير جديدة', 'Preview only — no invoices created'), result.rows.map(r => [r.dueOn, r.amount + ' ' + r.currency]));
+                detail(t('معاينة فقط — لا فواتير جديدة', 'Preview only — no invoices created'), result.rows.map(r => [r.dueOn, WorkspaceUI.formatNumber(r.amount) + ' ' + r.currency]));
                 return;
             }
             if (action === 'relation-new') {
