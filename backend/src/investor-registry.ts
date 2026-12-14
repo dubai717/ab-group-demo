@@ -1,3 +1,4 @@
+import {fundingPayments} from './investor-payments.js';
 import {ensureInvestorCapitalAccount} from './investor-capital-account.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -140,11 +141,13 @@ export async function investorRegistryDocumentRead(c:any,m:any,document:string){
  if(profile.some((p:any)=>m.actor.roleId==='owner'||p.user_id===m.actor.id))return true;
  return !!(await c.query('select 1 from ab.investor_agreement_versions v join ab.document_versions d on d.id=v.document_version_id join ab.investor_agreement_series s on s.id=v.series_id join ab.investor_profiles p on p.id=s.investor_id where d.document_id=$1 and p.user_id=$2',[document,m.actor.id])).rowCount;
 }
-export async function investorCapitalMovements(c:any,a:any,view:any){
+export async function investorCapitalMovements(c:any,a:any,view:any,ownerCipher?:any){
  if(!await investorSeries(c,a.id))return null;
- const items:any[]=view.receipts.map((r:any)=>({id:'deposit:'+r.operationId,kind:'capital_deposit',amount:r.amount,date:r.date,state:'Approved',source:r.operationId,currency:a.currency}));
+ const items:any[]=view.receipts.map((r:any)=>({id:'deposit:'+(r.cashReceiptId||r.operationId),kind:'capital_deposit',amount:r.amount,date:r.date,state:'Approved',source:r.cashReceiptId||r.operationId,currency:a.currency}));
  const funding=(await c.query('select f.id,f.amount::text,f.state,f.financing_state,f.created_at,v.id funds_id,v.created_at funded_at from ab.investor_funding_requests f left join ab.vehicle_funds v on v.request_id=f.request_id where f.agreement_id=$1',[a.id])).rows;
- for(const f of funding)items.push({id:'funding:'+f.id,kind:f.funds_id?'vehicle_funding':'funding_reservation',amount:f.amount,date:f.funded_at||f.created_at,state:f.financing_state!=='Active'?f.financing_state:f.funds_id?'Funded':f.state,source:f.id,currency:a.currency});
+ const payments=new Map(ownerCipher&&funding.some((f:any)=>f.funds_id)
+  ?(await fundingPayments(c,ownerCipher,a.investor_id)).map(p=>[p.fundingId,p]):[]);
+ for(const f of funding)items.push({details:payments.get(f.id),id:'funding:'+f.id,kind:f.funds_id?'vehicle_funding':'funding_reservation',amount:f.amount,date:f.funded_at||f.created_at,state:f.financing_state!=='Active'?f.financing_state:f.funds_id?'Funded':f.state,source:f.id,currency:a.currency});
  const collections=(await c.query("select x.id,x.amount::text,x.created_at,x.invoice_id,exists(select 1 from ab.finance_allocation_reversals rev where rev.allocation_id=x.id) reversed from ab.vehicle_allocations x join ab.vehicle_invoices i on i.id=x.invoice_id join ab.vehicles v on v.id=i.vehicle_id join ab.investor_funding_requests f on f.request_id=v.request_id where f.agreement_id=$1 and i.kind='finance'",[a.id])).rows;
  for(const r of collections)items.push({id:'collection:'+r.id,kind:'installment_collection',amount:r.amount,date:r.created_at,state:r.reversed?'Reversed':'Collected',source:r.invoice_id,currency:a.currency});
  const releases=(await c.query('select p.*,x.id reversal_id,x.created_at reversed_at from ab.investor_principal_releases p join ab.investor_funding_requests f on f.id=p.funding_id left join ab.investor_principal_release_reversals x on x.release_id=p.id where f.agreement_id=$1',[a.id])).rows;

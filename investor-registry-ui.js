@@ -119,7 +119,7 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
   if(code==='scanner_rejected')return t('خدمة الفحص رفضت الملف ولم تذكر سببًا تفصيليًا.','The scanning service rejected the file without providing a detailed reason.');
   return t('لم يُسجل سبب الرفض لهذا الملف.','No rejection reason was recorded for this file.');
  }
- const p=selected;return list+`<dialog id="investor-profile-window" class="investor-profile-window"><section class="content-panel" data-investor-profile><h2>${e(p.nameAr)} — ${e(p.nameEn)}</h2><p role="alert">${e(error)}</p>${btn('refresh',t('تحديث الملف','Refresh profile'))}${p.canEdit?btn('edit',t('تعديل البيانات / الحالة','Edit details / status'))+btn('attach',t('إضافة مستند','Add document'))+btn('agreement',t('اتفاقية استثمار جديدة','New investment agreement'))+btn('defaults',t('تهيئة رسوم التسجيل المرجعية','Configure registration fee defaults')):''}<dl class="record-details">${profileFields(p).map(f=>`<div class="record-detail-field"><dt>${e(t(f.ar,f.en))}</dt><dd>${e(f.value||'—')}</dd></div>`).join('')}<dt>${t('الحالة','Status')}</dt><dd>${e(stateName(p.status))}</dd></dl>${p.canEdit?`<section class="record-section"><h3>${t('اعتماد البنك للصرف','Payout bank approval')}</h3><p>${p.bankApproval?t('معتمد؛ يعاد التحقق عند الصرف','Approved; rechecked at payout'):t('غير معتمد؛ أكمل البيانات ثم اعتمدها قبل الصرف','Unapproved; complete and approve before payout')}</p>${!p.bankApproval?btn('bank-approve',t('اعتماد بيانات البنك','Approve bank details')):''}</section><section class="record-section"><h3>${t('الوصول الإلكتروني','Electronic access')}</h3><p>${p.userId?e(p.loginOptions?.find(u=>u.id===p.userId)?.name||p.userId):t('لا يوجد حساب دخول مرتبط','No linked login')}</p>${!p.userId&&p.electronicAccessAvailable?btn('link-login',t('ربط حساب مستثمر قائم','Link existing investor login')):''}<p>${t('الربط إجراء صريح للمالك؛ لا ينشئ حساباً أو يغير صلاحياته.','Owner-confirmed link only; no account creation or permission changes.')}</p></section>`:''}<h3>${t('الهوية والمستندات','Identity and documents')}</h3>${btn('history',showArchived?t('إخفاء المؤرشف','Hide archived'):t('عرض المؤرشف','Show archived'))}${documentCards(p)}<h3>${t('الاتفاقيات وإصداراتها','Agreements and versions')}</h3>${p.agreements.map(a=>`<section class="record-section"><h4>${e(a.series?.number||a.id)} — ${e(cap.companies.find(c=>c.id===a.companyId)?.name||'')} — ${e(a.currency)} — ${e(stateName(a.series&&!a.versions.some(v=>v.status==='Approved')?'Draft':a.state))}</h4>${btn('financial',t('التمويلات ورأس المال والسحب','Funding, capital and withdrawals'),a.id)}${p.canEdit?btn(a.series?'version':'adopt',a.series?t('إصدار معدل جديد','New amended version'):t('إصدارات مستقبلية للاتفاقية القديمة','Future versions for legacy agreement'),a.id):''}${CenterForms.table('investor-versions:'+a.id,a.versions.map(v=>({...v,status:v.manualApproval?t('معتمد يدويًا','Manually approved'):v.status==='Withdrawn'?t('مستبعد','Withdrawn'):v.status,scanAllowsApproval:v.documentScanStatus==='clean',canReplaceDraft:v.canReplaceDraft,canReplace:v.canReplaceDraft||v.status==='Draft'&&v.documentScanStatus==='rejected'&&v.id===a.versions.at(-1)?.id,scanReason:v.documentScanStatus==='rejected'?scanRejectionLabel(v.documentScanRejectionReason):'',documentScanStatus:({pending:t('قيد الفحص','Pending scan'),clean:t('اجتاز الفحص','Passed scan'),rejected:t('مرفوض','Rejected')})[v.documentScanStatus]||'—'})),[['version',t('الإصدار','Version')],['effectiveOn',t('السريان','Effective')],['status',t('الحالة','State')],['documentScanStatus',t('فحص المرفق','Attachment scan')],['scanReason',t('سبب الرفض','Rejection reason')],['registrationBaseFee',t('رسوم التسجيل','Registration fee')],['registrationShareAmount',t('حصة المستثمر','Investor share')]],'',v=>btn('document',t('مستند الإصدار','Version document'),v.documentVersionId)+(p.canEdit&&v.status==='Draft'&&v.scanAllowsApproval?btn('approve',t('اعتماد الإصدار','Approve version'),v.id):'')+(p.canEdit&&v.canApproveManually?btn('approve-manual',t('اعتماد يدوي دون فحص','Approve manually without scan'),v.id):'')+(p.canEdit&&v.canReplace?btn('replace-rejected',(v.canReplaceDraft?t('رفع المرفق','Upload attachment'):t('رفع نسخة مصححة','Upload corrected copy')),v.id):'')+(p.canEdit&&v.status==='Draft'?btn('withdraw-draft',t('استبعاد المسودة','Withdraw draft'),v.id):''),{effectiveOn:'date',registrationBaseFee:'number',registrationShareAmount:'number'})}${RecordLayout.values([...[['received','رأس المال المودع','Deposited capital'],['activeAllocated','رأس المال المخصص حالياً','Currently allocated principal'],['activeFinancings','التمويلات النشطة','Active financings'],['closedFinancings','التمويلات المنتهية','Closed financings'],['recoveredFromInstallments','الأصل المسترد','Recovered principal'],['unusedAfterReservations','المتاح غير المخصص','Available unallocated'],['refunded','رأس المال المصروف','Principal paid']].map(([key,ar,en])=>[t(ar,en),['activeFinancings','closedFinancings'].includes(key)?a.statement.capital[key]:RecordFields.withUnit(a.statement.capital[key],a.currency)]),[t('العوائد المستحقة','Returns due'),RecordFields.withUnit(a.statement.entitlement.available,a.currency)],[t('العوائد المصروفة','Returns paid'),RecordFields.withUnit(a.statement.entitlement.paid,a.currency)]])}<p>${t('الأرصدة منفصلة حسب الشركة والعملة؛ لا تُجمع العملات المختلفة.','Balances stay separate by company and currency; currencies are not combined.')}</p></section>`).join('')}${p.fundingOverview?.length?`<section class="record-section"><h3>${t('الملخص المالي للمستثمر','Investor financial summary')}</h3>${fundingOverview(p.fundingOverview)}</section>`:''}<h3>${t('سجل الحركات والاعتمادات','Activity and approvals')}</h3>${CenterForms.table('investor-events:'+p.id,p.history||[],[['kind',t('الحركة','Event')],['created_at',t('التاريخ','Date')]],'',()=>'',{created_at:'date'})}</section></dialog>`;}
+ const p=selected;return list+`<dialog id="investor-profile-window" class="investor-profile-window"><section class="content-panel" data-investor-profile><h2>${e(p.nameAr)} — ${e(p.nameEn)}</h2><p role="alert">${e(error)}</p>${btn('refresh',t('تحديث الملف','Refresh profile'))}${ABCentral.actor.roleId==='owner'&&!ABCentral.viewAs?btn('cash',t('استلام رأس مال نقدًا','Receive capital in cash'))+btn('cash-history',t('سندات القبض النقدي','Cash receipts')):''}${p.canEdit?btn('edit',t('تعديل البيانات / الحالة','Edit details / status'))+btn('attach',t('إضافة مستند','Add document'))+btn('agreement',t('اتفاقية استثمار جديدة','New investment agreement'))+btn('defaults',t('تهيئة رسوم التسجيل المرجعية','Configure registration fee defaults')):''}<dl class="record-details">${profileFields(p).map(f=>`<div class="record-detail-field"><dt>${e(t(f.ar,f.en))}</dt><dd>${e(f.value||'—')}</dd></div>`).join('')}<dt>${t('الحالة','Status')}</dt><dd>${e(stateName(p.status))}</dd></dl>${p.canEdit?`<section class="record-section"><h3>${t('اعتماد البنك للصرف','Payout bank approval')}</h3><p>${p.bankApproval?t('معتمد؛ يعاد التحقق عند الصرف','Approved; rechecked at payout'):t('غير معتمد؛ أكمل البيانات ثم اعتمدها قبل الصرف','Unapproved; complete and approve before payout')}</p>${!p.bankApproval?btn('bank-approve',t('اعتماد بيانات البنك','Approve bank details')):''}</section><section class="record-section"><h3>${t('الوصول الإلكتروني','Electronic access')}</h3><p>${p.userId?e(p.loginOptions?.find(u=>u.id===p.userId)?.name||p.userId):t('لا يوجد حساب دخول مرتبط','No linked login')}</p>${!p.userId&&p.electronicAccessAvailable?btn('link-login',t('ربط حساب مستثمر قائم','Link existing investor login')):''}<p>${t('الربط إجراء صريح للمالك؛ لا ينشئ حساباً أو يغير صلاحياته.','Owner-confirmed link only; no account creation or permission changes.')}</p></section>`:''}<h3>${t('الهوية والمستندات','Identity and documents')}</h3>${btn('history',showArchived?t('إخفاء المؤرشف','Hide archived'):t('عرض المؤرشف','Show archived'))}${documentCards(p)}<h3>${t('الاتفاقيات وإصداراتها','Agreements and versions')}</h3>${p.agreements.map(a=>`<section class="record-section"><h4>${e(a.series?.number||a.id)} — ${e(cap.companies.find(c=>c.id===a.companyId)?.name||'')} — ${e(a.currency)} — ${e(stateName(a.series&&!a.versions.some(v=>v.status==='Approved')?'Draft':a.state))}</h4>${btn('financial',t('التمويلات ورأس المال والسحب','Funding, capital and withdrawals'),a.id)}${p.canEdit?btn(a.series?'version':'adopt',a.series?t('إصدار معدل جديد','New amended version'):t('إصدارات مستقبلية للاتفاقية القديمة','Future versions for legacy agreement'),a.id):''}${CenterForms.table('investor-versions:'+a.id,a.versions.map(v=>({...v,status:v.manualApproval?t('معتمد يدويًا','Manually approved'):v.status==='Withdrawn'?t('مستبعد','Withdrawn'):v.status,scanAllowsApproval:v.documentScanStatus==='clean',canReplaceDraft:v.canReplaceDraft,canReplace:v.canReplaceDraft||v.status==='Draft'&&v.documentScanStatus==='rejected'&&v.id===a.versions.at(-1)?.id,scanReason:v.documentScanStatus==='rejected'?scanRejectionLabel(v.documentScanRejectionReason):'',documentScanStatus:({pending:t('قيد الفحص','Pending scan'),clean:t('اجتاز الفحص','Passed scan'),rejected:t('مرفوض','Rejected')})[v.documentScanStatus]||'—'})),[['version',t('الإصدار','Version')],['effectiveOn',t('السريان','Effective')],['status',t('الحالة','State')],['documentScanStatus',t('فحص المرفق','Attachment scan')],['scanReason',t('سبب الرفض','Rejection reason')],['registrationBaseFee',t('رسوم التسجيل','Registration fee')],['registrationShareAmount',t('حصة المستثمر','Investor share')]],'',v=>btn('document',t('مستند الإصدار','Version document'),v.documentVersionId)+(p.canEdit&&v.status==='Draft'&&v.scanAllowsApproval?btn('approve',t('اعتماد الإصدار','Approve version'),v.id):'')+(p.canEdit&&v.canApproveManually?btn('approve-manual',t('اعتماد يدوي دون فحص','Approve manually without scan'),v.id):'')+(p.canEdit&&v.canReplace?btn('replace-rejected',(v.canReplaceDraft?t('رفع المرفق','Upload attachment'):t('رفع نسخة مصححة','Upload corrected copy')),v.id):'')+(p.canEdit&&v.status==='Draft'?btn('withdraw-draft',t('استبعاد المسودة','Withdraw draft'),v.id):''),{effectiveOn:'date',registrationBaseFee:'number',registrationShareAmount:'number'})}${RecordLayout.values([...[['received','رأس المال المودع','Deposited capital'],['activeAllocated','رأس المال المخصص حالياً','Currently allocated principal'],['activeFinancings','التمويلات النشطة','Active financings'],['closedFinancings','التمويلات المنتهية','Closed financings'],['recoveredFromInstallments','الأصل المسترد','Recovered principal'],['unusedAfterReservations','المتاح غير المخصص','Available unallocated'],['refunded','رأس المال المصروف','Principal paid']].map(([key,ar,en])=>[t(ar,en),['activeFinancings','closedFinancings'].includes(key)?a.statement.capital[key]:RecordFields.withUnit(a.statement.capital[key],a.currency)]),[t('العوائد المستحقة','Returns due'),RecordFields.withUnit(a.statement.entitlement.available,a.currency)],[t('العوائد المصروفة','Returns paid'),RecordFields.withUnit(a.statement.entitlement.paid,a.currency)]])}<p>${t('الأرصدة منفصلة حسب الشركة والعملة؛ لا تُجمع العملات المختلفة.','Balances stay separate by company and currency; currencies are not combined.')}</p></section>`).join('')}${p.fundingOverview?.length?`<section class="record-section"><h3>${t('الملخص المالي للمستثمر','Investor financial summary')}</h3>${fundingOverview(p.fundingOverview)}</section>`:''}<h3>${t('سجل الحركات والاعتمادات','Activity and approvals')}</h3>${CenterForms.table('investor-events:'+p.id,p.history||[],[['kind',t('الحركة','Event')],['created_at',t('التاريخ','Date')]],'',()=>'',{created_at:'date'})}</section></dialog>`;}
  async function documentFile(id){
   const doc=selected?.documents.find(d=>d.version_id===id);
   const version=selected?.agreements.flatMap(agreement=>agreement.versions||[]).find(row=>row.documentVersionId===id);
@@ -131,7 +131,90 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
     :null;
   return AttachmentViewer.show([{name:doc?.original_name||t('مستند المستثمر','Investor document'),load:()=>blobFile(id),quarantineMessage:unavailable}]);
  }
- async function handle(a,id){if(a==='register-details'){showRegisterFinancialDetails=!showRegisterFinancialDetails;render();return;}if(a==='refresh')return load();if(a==='new')return createProfile();if(a==='resume-draft')return createProfile(false,await api('drafts/'+id));if(a==='open'||a==='vehicles'){
+ const cashPath=id=>'ledger/investors/'+id+'/cash-receipts';
+ const cashName=u=>t(u.nameAr,u.nameEn)||u.nameAr||u.nameEn||'—';
+ function receiptBody(r){
+  const lines=[
+   [t('المستثمر','Investor'),cashName(r.investor)],[t('المبلغ','Amount'),r.amount+' '+r.currency],
+   [t('تاريخ الاستلام','Received on'),r.date],[t('المرجع','Reference'),r.reference],
+   [t('الشركة','Company'),cashName(r.company)],[t('الصندوق','Cash fund'),r.fund],
+   [t('صاحب العهدة','Custodian'),cashName(r.holder)],[t('تأكيد الاستلام','Confirmed by'),cashName(r.confirmedBy)],
+   [t('وقت التأكيد','Confirmed at'),WorkspaceUI.dateTime(r.createdAt)],
+   [t('الاتفاقية / الإصدار','Agreement / version'),r.agreement+' / '+r.version],
+   [t('رقم القيد','Journal'),r.journal],[t('ملاحظة','Note'),r.note||'—']
+  ];
+  return '<h2>'+t('سند قبض رأس مال نقدًا','Investor cash receipt')+' · '+e(r.receipt)+'</h2><dl>'+
+   lines.map(([label,value])=>'<dt>'+e(label)+'</dt><dd><strong>'+e(value)+'</strong></dd>').join('')+'</dl>';
+ }
+ function receiptHistory(receipts,focus){
+  const dialog=document.createElement('dialog');
+  dialog.dataset.centerOwned='1';
+  dialog.className='record-form-dialog investor-profile-form';
+  dialog.innerHTML='<h2>'+t('سندات القبض النقدي','Cash receipts')+'</h2>'+
+   (receipts.length?'':'<p>'+t('لا توجد سندات قبض نقدي.','No cash receipts yet.')+'</p>')+
+   receipts.map((r,i)=>`<details ${r.id===focus?'open':''}><summary>${e(r.receipt+' · '+r.date+' · '+r.amount+' '+r.currency)}</summary>
+    ${receiptBody(r)}<button type="button" class="secondary-btn" data-print="${i}">${t('طباعة السند','Print receipt')}</button></details>`).join('')+
+   '<button type="button" class="secondary-btn" data-dismiss>'+t('إغلاق','Close')+'</button>';
+  dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  for(const button of dialog.querySelectorAll('[data-print]'))button.onclick=()=>{
+   const win=window.open('','_blank');
+   if(!win)return;
+   win.opener=null;
+   win.document.documentElement.dir=t('rtl','ltr');
+   win.document.title=receipts[button.dataset.print].receipt;
+   win.document.body.innerHTML=receiptBody(receipts[button.dataset.print]);
+   win.focus();win.print();
+  };
+  document.body.append(dialog);
+  FloatingRecords.open(dialog);
+ }
+ async function cashReceipt(history){
+  const profile=selected,path=cashPath(profile.id);
+  const {funds,receipts,enabled}=await CenterForms.api(path);
+  if(!enabled)throw Error(t('لم يُفعّل سجل القبض النقدي بعد.','Cash receipt register is not enabled yet.'));
+  if(history)return receiptHistory(receipts);
+  if(!funds.length)throw Error(t('تحقق من وجود صندوق نشط بعهدة واتفاقية مجموعة سارية واحدة بالعملة نفسها.','Check for an active cash fund with a custodian and one effective group agreement in the same currency.'));
+  let saved;
+  const dialog=investorForm(t('استلام رأس مال نقدًا','Receive capital in cash')+' · '+cashName(profile),[
+   field('fundId','الصندوق النقدي','Cash fund','','text',true,funds.map(f=>({id:f.id,name:[f.name,cashName(f.company),f.currency].join(' · ')}))),
+   field('currency','العملة','Currency'),field('amount','المبلغ','Amount','','number'),
+   field('date','تاريخ الاستلام الفعلي','Actual receipt date',today(),'date'),
+   field('reference','مرجع القبض','Receipt reference'),field('note','ملاحظة (اختياري)','Note (optional)','','textarea',false)
+  ],async(d,key)=>{
+   const fund=funds.find(f=>f.id===d.fundId);
+   try{
+    saved=await CenterForms.api(path,'POST',{...d,versionId:fund.versionId,confirm:true},key);
+   }catch(err){
+    const messages={
+     receiptReferenceUsed:t('سبق تسجيل هذا المرجع ببيانات مختلفة.','Reference already used with different details.'),
+     cashFundChanged:t('تغيّر الصندوق أو الاتفاقية. أعد فتح النموذج.','Fund or agreement changed. Reopen the form.'),
+     fundCeiling:t('يتجاوز المبلغ سقف الصندوق.','This amount exceeds the fund ceiling.'),
+     futureReceipt:t('لا يمكن تسجيل قبض بتاريخ مستقبلي.','The receipt date cannot be in the future.')
+    };
+    throw Error(messages[err.code]||messages[err.message]||err.message);
+   }
+  });
+  const form=dialog.querySelector('form'),fields=form.elements;
+  fields.currency.readOnly=true;fields.date.max=today();fields.amount.min='0.001';
+  fields.reference.maxLength=150;fields.note.maxLength=2000;
+  const info=document.createElement('p');
+  info.setAttribute('aria-live','polite');
+  fields.fundId.closest('label').after(info);
+  fields.fundId.onchange=()=>{
+   const fund=funds.find(f=>f.id===fields.fundId.value);
+   fields.currency.value=fund?.currency||'';
+   info.textContent=fund?[t('صاحب العهدة','Custodian'),cashName(fund.holder),t('الاتفاقية / الإصدار','Agreement / version'),fund.agreement+' / '+fund.version].join(' · '):'';
+  };
+  form.querySelector('[type=submit]').textContent=t('تأكيد الاستلام وترحيل القيد','Confirm receipt and post journal');
+  dialog.addEventListener('close',async()=>{
+   if(!saved)return;
+   await load();
+   try{receiptHistory((await CenterForms.api(path)).receipts,saved.id);}
+   catch{error=t('تم القبض. افتح سندات القبض لعرض السند.','Receipt posted. Reopen cash receipts to view it.');render();}
+  },{once:true});
+ }
+ async function handle(a,id){if(a==='cash'||a==='cash-history')return cashReceipt(a==='cash-history');if(a==='register-details'){showRegisterFinancialDetails=!showRegisterFinancialDetails;render();return;}if(a==='refresh')return load();if(a==='new')return createProfile();if(a==='resume-draft')return createProfile(false,await api('drafts/'+id));if(a==='open'||a==='vehicles'){
  selected=await api('profiles/'+id);render();
  if(a==='vehicles'){
   const vehicles=selected.agreements.flatMap(agreement=>agreement.statement.financings.filter(row=>row.vehicle&&LedgerPolicy.units(row.actualSpent)>0n)
