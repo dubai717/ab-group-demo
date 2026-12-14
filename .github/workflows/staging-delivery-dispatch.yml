@@ -59,10 +59,11 @@ jobs:
       vehicle_pin_selected: ${{ steps.policy.outputs.vehicle_pin_selected }}
       cash_receipts_selected: ${{ steps.policy.outputs.cash_receipts_selected }}
       cash_refunds_selected: ${{ steps.policy.outputs.cash_refunds_selected }}
+      principal_settlement_selected: ${{ steps.policy.outputs.principal_settlement_selected }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -125,7 +126,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -158,6 +159,7 @@ jobs:
           AB_VEHICLE_PIN_SELECTED: ${{ needs.policy.outputs.vehicle_pin_selected }}
           AB_CASH_RECEIPTS_SELECTED: ${{ needs.policy.outputs.cash_receipts_selected }}
           AB_CASH_REFUNDS_SELECTED: ${{ needs.policy.outputs.cash_refunds_selected }}
+          AB_PRINCIPAL_SETTLEMENT_SELECTED: ${{ needs.policy.outputs.principal_settlement_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
@@ -200,7 +202,7 @@ jobs:
         run: |
           docker rm --force --volumes ab-backup-drill-postgres > /dev/null 2>&1 || true
           rm -rf -- work/backups
-    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
+    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true' && needs.policy.outputs.principal_settlement_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
     env:
       AB_STAGING_SOURCE_SHA: ${{ needs.source.outputs.sha }}
       AB_SOURCE_RUN_ID: ${{ needs.source.outputs.run }}
@@ -223,7 +225,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -268,7 +270,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -384,7 +386,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -405,6 +407,7 @@ jobs:
           AB_VEHICLE_PIN_SELECTED: ${{ needs.policy.outputs.vehicle_pin_selected }}
           AB_CASH_RECEIPTS_SELECTED: ${{ needs.policy.outputs.cash_receipts_selected }}
           AB_CASH_REFUNDS_SELECTED: ${{ needs.policy.outputs.cash_refunds_selected }}
+          AB_PRINCIPAL_SETTLEMENT_SELECTED: ${{ needs.policy.outputs.principal_settlement_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
@@ -423,7 +426,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -457,4 +460,4 @@ on:
           - approval-test
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: 0bdbc3e02d09d780c7e9368912cd0b09f88fc06e
+  AB_CONTROLLER_REF: 4393ab036b710bdf070bf925551f0cc828541938
