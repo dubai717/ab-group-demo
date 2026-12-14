@@ -92,8 +92,16 @@ export async function reviewedRefundBudgetPreservation(c:PoolClient,before:any){
 }
 
 const priorSettlement='3f0b468eeb9853b333be867f7bec263b549c0d322089298292a2296bdd501439';
-const reviewedSettlement='619966d633e87559c1015ba766860977c718b626bbeb05105135f04ff14df5be';
+const reviewedSettlement='57ed9bfe45cbbf4bca4fc108eaf3087715a6094a5a5febd80844d9f928784975';
 
+const priorBudget='601934e797aa4176002214104398842d251801d0ff96cb164b2af22fc05546fb';
+const custodyBudget='e818a71d56f0a07e812409676de20759e5a447b5a3d0e454fd1af0c0bb254a61';
+async function verifyBudget(c:PoolClient,applied:boolean){
+ const row=(await c.query(`select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,
+  p.prosecdef sec,p.proowner::text owner from pg_proc p where p.oid='ab.investor_binding_budget()'::regprocedure`)).rows[0];
+ if(!row||row.sec||sha(row.def)!==(applied?custodyBudget:priorBudget))throw Error('CUSTODY_BUDGET_MISMATCH');
+ return row;
+}
 export async function assertPrincipalSettlementGuard(c:PoolClient,applied:boolean){
  const row=(await c.query(`select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,
   p.prosecdef sec,p.proowner::text owner,t.relrowsecurity and g.tgenabled='O' and g.tgtype=7
@@ -105,6 +113,14 @@ export async function assertPrincipalSettlementGuard(c:PoolClient,applied:boolea
    and t.oid='ab.investor_principal_releases'::regclass and g.tgname='investor_principal_release_guard'`)).rows[0];
  if(!row?.ready||row.sec||sha(row.def)!==(applied?reviewedSettlement:priorSettlement))
   throw Error('PRINCIPAL_SETTLEMENT_GUARD_MISMATCH');
+ await verifyBudget(c,applied);
+ if(applied){
+  const r=await c.query(`select 1 from pg_class t where t.oid=to_regclass('ab.investor_custody')
+   and t.relrowsecurity and has_table_privilege('ab_runtime',t.oid,'SELECT')
+   and has_table_privilege('ab_runtime',t.oid,'INSERT') and not has_table_privilege('ab_runtime',t.oid,'UPDATE,DELETE,TRUNCATE')
+   and (select count(*) from pg_trigger where tgrelid=t.oid and tgenabled='O' and tgname in ('immutable_history','check_posting'))=2`);
+  if(!r.rowCount)throw Error('CUSTODY_SCHEMA_NOT_READY');
+ }
  const {ready,...guard}=row;
  return guard;
 }
@@ -114,5 +130,9 @@ export async function reviewedSettlementPreservation(c:PoolClient,before:any){
  const prior=before.functions.find((f:any)=>f.id===after.id);
  if(!prior||sha(prior.def)!==priorSettlement||JSON.stringify({...prior,def:after.def})!==JSON.stringify(after))
   throw Error('PRINCIPAL_SETTLEMENT_PRIVILEGES_CHANGED');
- return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
+ const budget=await verifyBudget(c,true);
+ const old=before.functions.find((f:any)=>f.id===budget.id);
+ if(!old||sha(old.def)!==priorBudget||JSON.stringify({...old,def:budget.def})!==JSON.stringify(budget))
+  throw Error('CUSTODY_BUDGET_PRIVILEGES_CHANGED');
+ return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f.id===budget.id?budget:f)};
 }

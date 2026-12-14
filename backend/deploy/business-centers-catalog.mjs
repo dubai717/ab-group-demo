@@ -67,10 +67,10 @@ export function cashRefundMigration(root='.'){
 const settlementPath='docs/proposals/investor-principal-settlement.review-only.sql';
 const settlementName='041_investor_principal_settlement.sql';
 export function principalSettlementMigration(root='.'){
- const sha256='4afb041643f34d3e8e89b8391e7dcb71233bbd4f58595cc4d40177574ac1d3f1';
+ const sha256='cdf01e75bbd3833dc20a37713ac2284c859094d1328019e4ece823e04ec25d0b';
  const sql=readFileSync(root+'/'+settlementPath,'utf8');
  need(createHash('sha256').update(sql).digest('hex')===sha256,'PRINCIPAL_SETTLEMENT_SQL_HASH');
- return {name:settlementName,path:settlementPath,sha256,tables:[],sql};
+ return {name:settlementName,path:settlementPath,sha256,tables:['investor_custody'],sql};
 }
 export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
