@@ -306,9 +306,9 @@
             };
             const investorRow=p=>{
                 const kinds={payment:t('صرف','Disbursement'),deposit:t('إيداع','Deposit'),release:t('إعادة تمويل الأصل','Principal released')};
-                const rows=p.activity.map(x=>[x.date,kinds[x.kind],company(x.companyId),x.request,x.agreement,x.version,x.amount,x.reference,x.journal,x.centralJournal].map(value));
+                const rows=p.activity.map(x=>[x.date,kinds[x.kind],company(x.companyId),x.request,x.customerFile,x.vehicleType,x.vehicleFile,x.plate,x.agreement,x.version,x.amount,x.reference,x.journal,x.centralJournal].map(value));
                 const details=rows.length?'<details><summary>'+t('الحركات','Movements')+' ('+rows.length+')</summary>'+
-                    table([t('التاريخ','Date'),t('الحركة','Movement'),t('الشركة','Company'),t('الطلب','Request'),t('الاتفاقية','Agreement'),t('الإصدار','Version'),
+                    table([t('التاريخ','Date'),t('الحركة','Movement'),t('الشركة','Company'),t('الطلب','Request'),t('ملف العميل','Customer file'),t('نوع المركبة','Vehicle type'),t('رقم المركبة','Vehicle file'),t('اللوحة','Plate'),t('الاتفاقية','Agreement'),t('الإصدار','Version'),
                     t('المبلغ','Amount'),t('المرجع','Reference'),t('قيد المستفيدة','Beneficiary journal'),t('قيد صندوق المجموعة','Group fund journal')],rows)+'</details>':'—';
                 return [t('مستثمر','Investor'),e(name(p)),...[p.deposited,p.spent,p.recovered,p.recycled,p.reserved,p.available,p.unpaid].map(value),details];
             };

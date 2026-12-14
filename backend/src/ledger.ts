@@ -1,3 +1,4 @@
+import {investorCashView,receiveCapital} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
 import {centralCashDeposit,centralCashFund,designateCentralCashFund,postCentralCashDeposit} from './central-cash-fund.js';
 import {applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
@@ -1474,6 +1475,13 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const receipts = await collect(c, m, s, d.collection,true), v = await voucher(c, m, s, { companyId: d.collection.companyId, itemId: d.workItemId, customerId: d.collection.customerId, amount: d.workAmount, currency: d.collection.currency, issuedOn: d.collection.receivedOn, sourceKey: source, reason: d.payoutReason, beneficiary: 'Customer ' + d.collection.customerId }, { alreadyAccrued: true, workInvoiceId: bill.id, receiptBatchId: receipts.id });
         await c.query('insert into ab.finance_work_amounts(id,tenant_id,company_id,customer_id,batch_id,invoice_id,voucher_id,created_by)values($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), s.tenant_id, d.collection.companyId, d.collection.customerId, receipts.id, bill.id, v.id, s.user_id]);
         return { invoiceId: bill.id, collection: receipts, voucher: v, bankCleared: false };
+    }));
+    app.get('/api/ledger/investors/:id/cash-receipts',route(async(c:any,m:any,s:any,req:any)=>
+        investorCashView(c,cipher,m,id.parse(req.params.id))));
+    app.post('/api/ledger/investors/:id/cash-receipts',route(async(c:any,m:any,s:any,req:any)=>{
+        const d=z.object({fundId:id,versionId:id,amount:positive,currency,date:day,
+            reference:text.max(150),note:z.string().trim().max(2000).default(''),confirm:z.literal(true)}).strict().parse(req.body);
+        return receiveCapital(c,cipher,m,s,id.parse(req.params.id),d);
     }));
     app.get('/api/ledger/funding-balances',route(async(c:any,m:any)=>fundingBalances(c,cipher,m)));
     app.post('/api/ledger/funds/investor',route(async(c:any,m:any,s:any,req:any)=>{

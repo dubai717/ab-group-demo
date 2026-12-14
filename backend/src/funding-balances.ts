@@ -1,3 +1,4 @@
+import {fundingPayments} from './investor-payments.js';
 import {requireOk} from './core.js';
 import {financeRight} from './finance.js';
 import {balance,event} from './ledger-domain.js';
@@ -42,26 +43,7 @@ export async function availableForRequest(c:any,cipher:any,r:any,p:any,lock=fals
 }
 
 async function movements(c:any,cipher:any,investor:string){
- const rows=(await c.query(`select r.company_id,r.request_number,v.currency,v.amount::text,v.payload_cipher,
-  s.number agreement_number,av.version,central.number central_number,op.reference
-  from ab.investor_funding_requests f join ab.investor_agreements a on a.id=f.agreement_id
-  join ab.vehicle_requests r on r.id=f.request_id join ab.vehicle_funds v on v.request_id=r.id
-  left join ab.investor_funding_versions fv on fv.funding_id=f.id
-  left join ab.investor_agreement_versions av on av.id=fv.version_id
-  left join ab.investor_agreement_series s on s.id=av.series_id
-  left join ab.finance_operations op on op.id=v.payment_operation_id
-  left join ab.finance_journals central on central.source_key='vehicle-cash-draft:'||r.id::text||':central' and central.status='Posted'
-  where a.investor_id=$1 order by v.created_at desc`,[investor])).rows;
- const payments=rows.map((row:any)=>({row,d:cipher.open(row.payload_cipher)}));
- const ids=payments.map(({d}:any)=>d.cashJournalId).filter(Boolean);
- const journals=new Map((await c.query('select id,number from ab.finance_journals where id=any($1::uuid[]) and status=$2',[ids,'Posted'])).rows.map((j:any)=>[j.id,j.number]));
- const result=[];
- for(const {row,d} of payments){
-  const journal=journals.get(d.cashJournalId);
-  result.push({kind:'payment',companyId:row.company_id,currency:row.currency,amount:row.amount,date:d.date,request:row.request_number,
-   agreement:row.agreement_number,version:row.version,reference:d.paymentReference||row.reference||(journal?'JRN-'+journal:null),
-   journal,centralJournal:row.central_number});
- }
+ const result:any[]=await fundingPayments(c,cipher,investor);
  const deposits=await c.query(`select o.company_id,o.currency,o.amount::text,o.effective_on::text,o.reference,s.number
   from ab.investor_capital_links l join ab.finance_operations o on o.id=l.operation_id
   join ab.investor_agreements a on a.id=l.agreement_id
@@ -69,6 +51,14 @@ async function movements(c:any,cipher:any,investor:string){
   where a.investor_id=$1 and o.kind='receipt' and o.status='Approved'`,[investor]);
  for(const row of deposits.rows)result.push({kind:'deposit',companyId:row.company_id,currency:row.currency,amount:row.amount,
   date:row.effective_on,reference:row.reference,agreement:row.number});
+ if((await c.query("select to_regclass('ab.investor_cash_receipts') ok")).rows[0].ok){
+  const cash=await c.query(`select r.*,r.received_on::text as day,j.number,s.number agreement,v.version
+   from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id
+   join ab.investor_agreement_versions v on v.id=r.version_id join ab.investor_agreement_series s on s.id=v.series_id
+   where r.investor_id=$1`,[investor]);
+  for(const r of cash.rows)result.push({kind:'deposit',companyId:r.company_id,currency:r.currency,amount:r.amount,
+   date:r.day,reference:cipher.open(r.payload_cipher).reference,journal:r.number,agreement:r.agreement,version:r.version});
+ }
  const releases=await c.query(`select p.amount::text,p.effective_on::text,r.company_id,r.request_number,a.currency,s.number,v.version
   from ab.investor_principal_releases p join ab.investor_funding_requests f on f.id=p.funding_id
   join ab.vehicle_requests r on r.id=f.request_id join ab.investor_agreements a on a.id=f.agreement_id
