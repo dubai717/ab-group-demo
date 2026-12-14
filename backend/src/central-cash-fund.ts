@@ -5,11 +5,11 @@ import {balance,chart,config,evidence,journal,L,line} from './ledger-domain.js';
 
 const key='ledger:central-cash-fund';
 
-export async function centralCashFund(c:any){
+export async function centralCashFund(c:any,lockSelection=false){
  return (await c.query(`select f.* from ab.settings s join ab.finance_funds f
  on f.tenant_id=s.tenant_id and f.id::text=s.value->>'fundId'
  join ab.companies co on co.id=f.company_id and co.tenant_id=f.tenant_id
- where s.key=$1 and f.active and f.kind='cash' and co.data->>'status'='Active'`,[key])).rows[0];
+ where s.key=$1 and f.active and f.kind='cash' and co.data->>'status'='Active' ${lockSelection?'for share of s':''}`,[key])).rows[0];
 }
 
 export async function designateCentralCashFund(c:any,s:any,companyId:string,fundId:string){

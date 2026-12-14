@@ -20,6 +20,8 @@ export async function fundingPayments(c:any,cipher:any,investor:string){
   const journal=journals.get(d.cashJournalId);
   result.push({kind:'payment',companyId:row.company_id,currency:row.currency,amount:row.amount,date:d.date,request:row.request_number,
    agreement:row.agreement_number,version:row.version,reference:d.paymentReference||row.reference||(journal?'JRN-'+journal:null),
+   investorId:investor,fundId:d.cashFundId,fundName:d.fundingSource?.fundName,
+   fundCompanyId:d.fundingSource?.fundCompanyId,groupFund:d.fundingSource?.groupFund,
    fundingId:row.funding_id,requestId:row.request_id,customerFile:row.customer_file,vehicleType:cipher.open(row.request_data).vehicleType,
    vehicleId:row.vehicle_id,vehicleFile:row.vehicle_file,plate:row.vehicle_data?cipher.open(row.vehicle_data).plate:null,
    journal,centralJournal:row.central_number});

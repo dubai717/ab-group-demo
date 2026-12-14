@@ -131,6 +131,7 @@ function officeCashDraftForm(r){
   ],t('تجهيز مسودة القيد','Prepare journal draft'))+'</section>';
 }
 function fundingFundLabel(x){
+ if(x.groupFund)return t('صندوق التمويل النقدي — المجموعة — ','Cash financing fund — Group — ')+x.currency;
  const kind=x.groupFund?t('صندوق المجموعة','Group fund'):x.dedicated?t('صندوق مستثمر','Investor fund'):t('صندوق الشركة','Company fund');
  return x.name+' — '+co(x.companyId)+' · '+kind;
 }
@@ -260,7 +261,7 @@ function bind(){
    const choices=request.disbursement.investorDepositedCashFunds.filter(x=>x.groupFund||[ABCentral.actor.id,receiverId.value].includes(x.holderId));
    const selected=cashFundId.value;
    cashFundId.replaceChildren(new Option('—',''),...choices.map(x=>new Option(fundingFundLabel(x),x.id)));
-   cashFundId.value=choices.some(x=>x.id===selected)?selected:choices.length===1?choices[0].id:'';
+   cashFundId.value=choices.some(x=>x.id===selected)?selected:choices.find(x=>x.groupFund)?.id||(choices.length===1?choices[0].id:'');
    fundingPreview(deposited,request);
   };
   cashFundId.addEventListener('change',()=>fundingPreview(deposited,request));
