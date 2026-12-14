@@ -34,6 +34,7 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   const path030='supabase/proposed/030_accounting_item_catalogue.sql',sql030=readFileSync(path030,'utf8');
   const path038='docs/proposals/vehicle-investor-version-pin.review-only.sql';
   const path039='docs/proposals/investor-cash-receipts.review-only.sql';
+  const path041='docs/proposals/investor-principal-settlement.review-only.sql',sql041=readFileSync(path041,'utf8');
   const path040='docs/proposals/investor-cash-refunds.review-only.sql';
   const sql038=readFileSync(path038,'utf8'),sql039=readFileSync(path039,'utf8'),sql040=readFileSync(path040,'utf8');
   const path037='docs/proposals/investor-draft-attachment.review-only.sql',sql037=readFileSync(path037,'utf8');
@@ -105,6 +106,12 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   put('candidate/'+path040,sql040+'-- changed');source=commit();
   await assert.rejects(preflight(env(),api,request),/INVESTOR_CASH_REFUND_SQL_HASH/);
   put('candidate/'+path040,sql040);
+  put(path041,sql041);put('candidate/'+path041,sql041);source=commit();
+  assert.equal((await preflight(env(),api,request)).requiresOwner,true);
+  assert.match(readFileSync(join(dir,'outputs'),'utf8'),/principal_settlement_selected=true/);
+  put('candidate/'+path041,sql041+'-- changed');source=commit();
+  await assert.rejects(preflight(env(),api,request),/PRINCIPAL_SETTLEMENT_SQL_HASH/);
+  put('candidate/'+path041,sql041);
   put('candidate/supabase/additive/014_fixture.sql','-- unexpected SQL');source=commit();await assert.rejects(preflight(env(),api,request),/BUSINESS_SQL_HASH/);put('candidate/supabase/additive/014_fixture.sql','-- synthetic reviewed business schema 14');
   put('candidate/supabase/migrations/001_fixture.sql','-- changed');source=commit();await assert.rejects(preflight(env(),api,request),/IMMUTABLE_APPROVED_SQL_REQUIRED/);
  }finally{process.chdir(original);rmSync(dir,{recursive:true,force:true});}

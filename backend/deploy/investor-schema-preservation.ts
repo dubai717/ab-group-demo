@@ -90,3 +90,29 @@ export async function reviewedRefundBudgetPreservation(c:PoolClient,before:any){
   throw Error('INVESTOR_REFUND_BUDGET_GUARD_CHANGED');
  return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
 }
+
+const priorSettlement='3f0b468eeb9853b333be867f7bec263b549c0d322089298292a2296bdd501439';
+const reviewedSettlement='619966d633e87559c1015ba766860977c718b626bbeb05105135f04ff14df5be';
+
+export async function assertPrincipalSettlementGuard(c:PoolClient,applied:boolean){
+ const row=(await c.query(`select p.oid::text id,pg_get_functiondef(p.oid) def,p.proacl::text acl,
+  p.prosecdef sec,p.proowner::text owner,t.relrowsecurity and g.tgenabled='O' and g.tgtype=7
+  and not has_function_privilege('ab_runtime',p.oid,'EXECUTE')
+  and has_table_privilege('ab_runtime',t.oid,'INSERT')
+  and not has_table_privilege('ab_runtime',t.oid,'UPDATE,DELETE,TRUNCATE') as ready
+  from pg_proc p join pg_trigger g on g.tgfoid=p.oid join pg_class t on g.tgrelid=t.oid
+  where p.oid='ab.investor_principal_release_guard()'::regprocedure
+   and t.oid='ab.investor_principal_releases'::regclass and g.tgname='investor_principal_release_guard'`)).rows[0];
+ if(!row?.ready||row.sec||sha(row.def)!==(applied?reviewedSettlement:priorSettlement))
+  throw Error('PRINCIPAL_SETTLEMENT_GUARD_MISMATCH');
+ const {ready,...guard}=row;
+ return guard;
+}
+
+export async function reviewedSettlementPreservation(c:PoolClient,before:any){
+ const after=await assertPrincipalSettlementGuard(c,true);
+ const prior=before.functions.find((f:any)=>f.id===after.id);
+ if(!prior||sha(prior.def)!==priorSettlement||JSON.stringify({...prior,def:after.def})!==JSON.stringify(after))
+  throw Error('PRINCIPAL_SETTLEMENT_PRIVILEGES_CHANGED');
+ return {...before,functions:before.functions.map((f:any)=>f.id===after.id?after:f)};
+}

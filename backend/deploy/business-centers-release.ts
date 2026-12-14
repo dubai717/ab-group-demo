@@ -1,7 +1,7 @@
 import {accessWitness,assertAccessContinuity} from './access-continuity.js';
 import {sourceTableFingerprints,sourceDifference} from './source-fingerprint.js';
 // Exact reviewed SQL only. Every change is transactional; original rows and grants are compared.
-import {reviewedRefundBudgetPreservation,reviewedCashBudgetPreservation,reviewedVehicleInvestorPinPreservation,reviewedInvestorAmendmentPreservation,reviewedManualInvestorPreservation,reviewedInvestorDraftPreservation,reviewedGroupInvestorPreservation,reviewedInvestorPreservation} from './investor-schema-preservation.js';
+import {assertPrincipalSettlementGuard,reviewedSettlementPreservation,reviewedRefundBudgetPreservation,reviewedCashBudgetPreservation,reviewedVehicleInvestorPinPreservation,reviewedInvestorAmendmentPreservation,reviewedManualInvestorPreservation,reviewedInvestorDraftPreservation,reviewedGroupInvestorPreservation,reviewedInvestorPreservation} from './investor-schema-preservation.js';
 import type {Pool,PoolClient} from 'pg';
 import {manifest} from './backup-restore-drill.js';
 import {preserveSnapshot,assertPreserved} from './preserved-staging-release.js';
@@ -176,6 +176,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
  if(!pending.length){
+  if(ledger.some(r=>r.name==='041_investor_principal_settlement.sql'))await assertPrincipalSettlementGuard(c,true);
   if(ledger.some(r=>r.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
   if(ledger.some(r=>r.name==='039_investor_cash_receipts.sql'))await assertInvestorCashSchema(c);if(ledger.some(r=>r.name==='038_vehicle_investor_version_pin.sql'))await assertVehicleInvestorPinSchema(c);if(ledger.some(r=>r.name==='037_investor_draft_attachment.sql'))await assertInvestorAmendmentSchema(c);if(ledger.some(r=>r.name==='036_staging_investor_manual_approval.sql'))await assertManualInvestorSchema(c);if(ledger.some(r=>r.name==='035_investor_agreement_draft_before_scan.sql'))await assertInvestorDraftSchema(c);if(ledger.some(r=>r.name==='034_group_investor_agreements.sql'))await assertGroupInvestorSchema(c);if(ledger.some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);if(ledger.some(r=>r.name==='032_collection_account_followups.sql'))await assertCollectionFollowups(c);if(ledger.some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if(ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);await integrity(c);if(options.runtimePool)await actualRuntimeReads(options.runtimePool,await runtimeOwner(c),plan.flatMap(m=>m.tables));else await runtimeReads(c,plan.flatMap(m=>m.tables));await c.query('ROLLBACK');return {applied:0};}
  need(options.dryRun===true||options.rehearsed===true,'BUSINESS_REHEARSAL_REQUIRED');
@@ -187,6 +188,8 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const followupsChanged=pending.some(m=>m.name==='032_collection_account_followups.sql');
  if(followupsChanged)await collectionSourceDefinition(c,businessCatalog().find(m=>m.name==='014_followup_and_eos.sql')!.sql);
  const owner=await runtimeOwner(c);if(options.runtimePool){phase='REAL_RUNTIME_BEFORE_MIGRATION';await actualRuntimeReads(options.runtimePool,owner,[]);}
+ const settlementChanged=pending.some(m=>m.name==='041_investor_principal_settlement.sql');
+ if(settlementChanged)await assertPrincipalSettlementGuard(c,false);
  for(const m of pending){phase='APPLY_'+m.name.slice(0,3);await c.query(m.sql);await c.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);}
  phase='VERIFY_MIGRATED_STATE';if([...pending,...ledger].some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);if([...pending,...ledger].some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if([...pending,...ledger].some(r=>r.name==='032_collection_account_followups.sql')){
   const expected=await assertCollectionFollowups(c);
@@ -217,7 +220,8 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const afterCash=cashChanged?await reviewedCashBudgetPreservation(c,afterPin):afterPin;
  const refundChanged=pending.some(m=>m.name==='040_investor_cash_refunds.sql');
  if([...pending,...ledger].some(m=>m.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
- await assertPreserved(c,refundChanged?await reviewedRefundBudgetPreservation(c,afterCash):afterCash,{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
+ const afterRefund=refundChanged?await reviewedRefundBudgetPreservation(c,afterCash):afterCash;
+ await assertPreserved(c,settlementChanged?await reviewedSettlementPreservation(c,afterRefund):afterRefund,{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
  if(options.runtimePool){need(!options.dryRun&&options.rehearsed===true,'BUSINESS_ISOLATED_RUNTIME_REHEARSAL_REQUIRED');const rights=(await c.query("select bool_and(has_table_privilege('ab_runtime','ab.'||t,'SELECT')) ok from unnest($1::text[])t",[plan.flatMap(m=>m.tables)])).rows[0];need(rights?.ok,'BUSINESS_RUNTIME_NEW_TABLE_ACCESS');}else{phase='ISOLATED_RUNTIME_IMPERSONATION';await runtimeReads(c,plan.flatMap(m=>m.tables));}
  phase='COMMIT_VERIFIED_SCHEMA';await c.query(options.dryRun?'ROLLBACK':'COMMIT');committed=!options.dryRun;
  // Hosted operator is NOT granted SET ROLE. New schema cannot be read by a

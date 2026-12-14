@@ -8,7 +8,7 @@ import {archive,restoreArchive} from '../src/backup.js';
 import {transaction} from '../src/core.js';
 import {businessCentersFixture} from './business-centers-fixture.js';
 import {applyBusinessCenters} from '../deploy/business-centers-release.js';
-import {cashRefundMigration,cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
+import {principalSettlementMigration,cashRefundMigration,cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
 import {manifest} from '../deploy/backup-restore-drill.js';
@@ -262,8 +262,37 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.deepEqual(await snapshot(target),before);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:refundPlan})).applied,0);
             assert.deepEqual(await ledger(),final040);
+            const settlement=principalSettlementMigration(),settlementPlan=[...refundPlan,settlement],before041=await context();
+            const dump040=docker([localTestContainer,'pg_dump','-U','postgres','-d',name,'-Fc','--no-owner']);
+            const restored040=restoreArchive(archive(dump040,new Map(f.objects.rows),key),key);
+            assert.deepEqual(restored040.objects,new Map(f.objects.rows));
+            await runtime.end();runtime=undefined;
+            await target.end();target=undefined;
+            docker([localTestContainer,'dropdb','-U','postgres',name]);created=false;
+            docker([localTestContainer,'createdb','-U','postgres',name]);created=true;
+            docker(['-i',localTestContainer,'pg_restore','-U','postgres','-d',name,'--no-owner','--exit-on-error'],restored040.database);
+            target=new Pool({...connection,user:'postgres',password:f.secret.admin});
+            runtime=new Pool({...connection,user:'ab_runtime',password:f.secret.runtime});
+            const ready041=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true,true);
+            assert.deepEqual(await ledger(),final040);
+            assert.throws(()=>validateBusinessLedger(final039,base,settlementPlan),/REQUIRES_APPLIED_040/);
+            assert.equal((await ready041()).pending,1);
+            assert.equal((await applyBusinessCenters(target,before041,{dryRun:true,plan:settlementPlan})).applied,1);
+            assert.deepEqual(await ledger(),final040);
+            assert.equal((await ready041()).pending,1);
+            assert.equal((await applyBusinessCenters(target,before041,{rehearsed:true,plan:settlementPlan})).applied,1);
+            const final041=await ledger();
+            assert.deepEqual(final041.find(r=>r.name===settlement.name),{name:settlement.name,sha256:settlement.sha256});
+            assert.throws(()=>validateBusinessLedger(final041.map(r=>r.name===settlement.name?{...r,sha256:'bad'}:r),base,settlementPlan),/SETTLEMENT_LEDGER_HASH/);
+            assert.equal((await ready041()).pending,0);
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:settlementPlan})).applied,0);
+            assert.deepEqual(await ledger(),final041);
+            await target.query('alter table ab.investor_principal_releases disable trigger investor_principal_release_guard');
+            await assert.rejects(ready041,/PRINCIPAL_SETTLEMENT_GUARD_MISMATCH/);
+            await target.query('alter table ab.investor_principal_releases enable trigger investor_principal_release_guard');
             await target.query('alter table ab.investor_cash_refunds disable trigger check_posting');
-            await assert.rejects(ready040,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
+            await assert.rejects(ready041,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
             return;
         }
         if(testLater){
@@ -324,4 +353,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–040 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–041 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
