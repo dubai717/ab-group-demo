@@ -307,6 +307,21 @@ for(const cash of [true,false])test((cash?'AED 100000 investor receipts above in
     from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id where r.id=$1`,[posted.id])).rows[0];
    assert.deepEqual(record,{journal_id:entry.journalId,investor_id:second,fund_id:central.id,status:'Posted',
     created_by:f.org.user,debit:'100000.000',credit:'100000.000'});
+   // Return only unused cash from the same investor after the above-ceiling receipt.
+   const back=pathFor(second).replace('cash-receipts','cash-refunds');
+   const partial={...refund,actionId:crypto.randomUUID(),amount:'10000'},retry=crypto.randomUUID();
+   const returned=await f.req('POST',back,partial,200,retry);
+   assert.deepEqual(await f.req('POST',back,partial,200,retry),returned);
+   assert.deepEqual(await f.req('POST',back,partial),returned);
+   const closing=await f.req('GET',pathFor(second));
+   assert.deepEqual(closing.statement.totals,[{currency:'AED',received:'103000.000',returned:'10000.000',
+    spent:'0.000',available:'93000.000',reserved:'0.000',refundable:'93000.000'}]);
+   assert.equal(closing.funds[0].posted,'121500.000');
+   assert.equal(closing.statement.rows.filter((r:any)=>r.kind==='refund').length,1);
+   assert.equal((await snapshot()).investors.find((i:any)=>i.id===first).available,'28500.000');
+   assert.deepEqual(await counts(),{receipts:3,journals:3});
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%' and status='Posted'")).rowCount,2);
+   assert.equal((await f.admin.query('select id from ab.investor_cash_refunds where investor_id=$1',[second])).rowCount,1);
   }
   await f.login(b.username,b.password);
   await f.req('GET',view,undefined,403);
