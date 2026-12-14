@@ -1,3 +1,4 @@
+import {custodyReady,custodyBalance} from './investor-custody.js';
 import {fundingPayments} from './investor-payments.js';
 import {requireOk} from './core.js';
 import {financeRight} from './finance.js';
@@ -55,9 +56,18 @@ async function movements(c:any,cipher:any,investor:string){
   const cash=await c.query(`select r.*,r.received_on::text as day,j.number,s.number agreement,v.version
    from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id
    join ab.investor_agreement_versions v on v.id=r.version_id join ab.investor_agreement_series s on s.id=v.series_id
-   where r.investor_id=$1`,[investor]);
+   where r.investor_id=$1 and not exists(select 1 from ab.finance_journals rev where rev.reversal_of=j.id and rev.status='Posted')`,[investor]);
   for(const r of cash.rows)result.push({kind:'deposit',companyId:r.company_id,currency:r.currency,amount:r.amount,
    date:r.day,reference:cipher.open(r.payload_cipher).reference,journal:r.number,agreement:r.agreement,version:r.version});
+ }
+ if(await custodyReady(c)){
+  const history=await c.query(`select h.*,effective_on::text as day from ab.investor_custody h
+   where investor_id=$1 and kind in ('receipt','refund')`,[investor]);
+  for(const row of history.rows){
+   const data=cipher.open(row.payload_cipher);
+   result.push({kind:row.kind==='refund'?'refund':'deposit',currency:row.currency,amount:row.amount,groupFund:true,
+    date:row.day,reference:data.reference,agreement:data.agreement,version:data.version});
+  }
  }
  const releases=await c.query(`select p.amount::text,p.effective_on::text,r.company_id,r.request_number,a.currency,s.number,v.version
   from ab.investor_principal_releases p join ab.investor_funding_requests f on f.id=p.funding_id
@@ -79,6 +89,7 @@ export async function fundingBalances(c:any,cipher:any,m:any){
  for(const f of (await c.query("select * from ab.finance_funds where active and kind='cash' order by currency,name,id")).rows){
   if(!financeRight(m,'ledger_view',f.company_id))continue;
   funds.push({id:f.id,name:f.name,companyId:f.company_id,currency:f.currency,posted:V.money(await balance(c,f.chart_id)),
+   custody:f.id===central?.id&&await custodyReady(c)?V.money(await custodyBalance(c,f.id)):undefined,
    central:f.id===central?.id,investorId:links.get(f.id)||null});
  }
  if(await investorRegistryReady(c)){

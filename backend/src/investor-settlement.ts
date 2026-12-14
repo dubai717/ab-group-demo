@@ -1,3 +1,4 @@
+import {recordCustody} from './investor-custody.js';
 import {randomUUID} from 'node:crypto';
 import {requireOk} from './core.js';
 import {balance,bankPosting,chart,journal,line,L,ledgerRights} from './ledger-domain.js';
@@ -15,7 +16,10 @@ export async function localFinancing(c:any,s:any,co:string,investor:string,curre
   return null;
  }
  requireOk(-await balance(c,held.id)>=amount,409,'investorCapitalAccountMismatch');
- const key='IF-'+code;
+ return {held,payable:await financingPayable(c,s,co,investor,currency)};
+}
+export async function financingPayable(c:any,s:any,co:string,investor:string,currency:string){
+ const key='IF-'+investor.replaceAll('-','');
  await c.query(`insert into ab.finance_accounts(id,tenant_id,code,name_ar,name_en,kind,cash_flow,created_by)
   values($1,$2,$3,'التزام تمويل مركبات','Vehicle financing payable','liability','financing',$4)
   on conflict(tenant_id,code) do nothing`,[randomUUID(),s.tenant_id,key,s.user_id]);
@@ -27,7 +31,7 @@ export async function localFinancing(c:any,s:any,co:string,investor:string,curre
  const payable=(await c.query("select * from ab.finance_chart where company_id=$1 and definition_id=$2 and currency=$3 and kind='liability' and active and code=$4",
   [co,def.id,currency,key+'-'+currency])).rows[0];
  requireOk(payable,409,'investorCapitalAccountMismatch');
- return {held,payable};
+ return payable;
 }
 
 export async function fundingDebt(c:any,cipher:any,fundingId:string){
@@ -42,7 +46,7 @@ export async function fundingDebt(c:any,cipher:any,fundingId:string){
  const payableId=p.central?p.creditChartId:p.payableId;
  requireOk(payableId,409,'historicalAccountingReviewRequired');
  return {fundingId,requestId:r.request_id,investorId:r.investor_id,companyId:r.company_id,currency:r.currency,
-  fundingJournalId:r.journal_id,fundId:payment.cashFundId,payableId,heldId:p.heldId,central:p.central};
+  fundingJournalId:r.journal_id,fundId:payment.cashFundId,payableId,ownerCustody:p.ownerCustody,heldId:p.heldId,central:p.central};
 }
 
 export async function settlePrincipal(c:any,cipher:any,m:any,s:any,f:any,d:any,id:string){
@@ -52,7 +56,7 @@ export async function settlePrincipal(c:any,cipher:any,m:any,s:any,f:any,d:any,i
  requireOk(!central||central.companyId!==co,409,'fundScopeDenied');
  await lockCentralCash(c,fundId);
  const fund=await centralCashFund(c,true);
- requireOk(fund?.id===fundId&&fund.currency===currency&&fund.company_id===(central?.companyId||co)
+ requireOk(fund?.id===fundId&&fund.currency===currency&&(debt.ownerCustody||fund.company_id===(central?.companyId||co))
   &&(!central||fund.chart_id===central.cashId),409,'cashFundChanged');
  requireOk(ledgerRights(m,co)('settle')&&ledgerRights(m,fund.company_id)('fund_manage'),403,'denied');
  const rows=(await c.query(`select x.id,o.bank_account_id,o.id operation_id from ab.vehicle_allocations x
@@ -77,6 +81,13 @@ export async function settlePrincipal(c:any,cipher:any,m:any,s:any,f:any,d:any,i
  const operationId=await bankPosting(c,cipher,m,s,{companyId:co,bankAccountId:bankId,kind:'payment',currency,
   effectiveOn:d.effectiveOn,amount:d.amount,reference,reason:d.reason,counterpartId:payable.id,
   integrationRefs:{fundingId:f.id,principalReleaseId:id,requestId:f.request_id}});
+ if(debt.ownerCustody){
+  const pin=(await c.query('select investor_agreement_version_id version from ab.vehicle_requests where id=$1',[f.request_id])).rows[0];
+  const details={...debt,bankId,date:d.effectiveOn,operationId,releaseId:id,allocations:rows.map((x:any)=>x.id),documentVersionId:d.documentVersionId,reference};
+  await recordCustody(c,cipher,s,{id,kind:'release',fund,agreementId:f.agreement_id,versionId:pin.version,investorId:debt.investorId,
+   amount:d.amount,date:d.effectiveOn,hash:reference,operationId,snapshot:details});
+  return details;
+ }
  const cash=await chart(c,fund.company_id,currency,fund.chart_id,'asset');
  requireOk(!cash.bank_account_id,409,'fundScopeDenied');
  const offset=await chart(c,fund.company_id,currency,central?.dueFromId||debt.heldId,central?'asset':'liability');

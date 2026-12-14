@@ -61,10 +61,11 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
   await f.req('POST',ledger+'funds/central',{companyId:fundOwner,fundId:central.id});
   const pathFor=(id:string)=>ledger+'investors/'+id+'/cash-receipts';
   if(mode.startsWith('cycle')){
+   await f.admin.query(await readFile('docs/proposals/investor-principal-settlement.review-only.sql','utf8'));
    await f.req('POST',pathFor(first),{date:investorToday(),actionId:crypto.randomUUID(),amount:'3000',confirm:true});
   }
   if(mode.startsWith('cycle')){
-   await f.admin.query(await readFile('docs/proposals/investor-principal-settlement.review-only.sql','utf8'));
+
    const at=investorToday(),viewSecond=()=>f.req('GET',pathFor(second));
    const receipt={actionId:crypto.randomUUID(),amount:'100000',date:at,confirm:true};
    const result=await f.req('POST',pathFor(second),receipt);
@@ -77,11 +78,13 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
       left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id
       where (o.status='Approved' or j.status='Posted') and (ch.kind='income' or ch.code like 'IF-%' or ch.id=any($1::uuid[])) group by ch.kind,ch.code`,[[f.accounts.dueto.charts[f.co1],f.accounts.duefrom.charts[f.co2]]])).rows;
     assert.equal(+(balances.find((x:any)=>x.kind==='liability')?.value||0),liability);
-    if(cross)assert.equal(+(balances.find((x:any)=>x.kind==='asset')?.value||0),liability===0?0:-liability);
+    if(cross)assert.equal(+(balances.find((x:any)=>x.kind==='asset')?.value||0),0);
     assert.equal(balances.filter((x:any)=>x.kind==='income').length,0);
     assert.equal(+(await f.req('GET',pathFor(first))).statement.principal[0].remaining,3000);
    };
    await check(103000,100000,0);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-%'")).rowCount,0);
+   assert.equal((await viewSecond()).statement.rows[0].journal,undefined);
    const {id}=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',
     financeType:'investor',investorId:second,approximateValue:'20000',expectedFunding:'20000',months:3,expectedMonthly:'6666.67',currency:'AED'});
    const path='/api/vehicle-requests/'+id,pay=path+'/investor-deposited-cash';
@@ -139,15 +142,18 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
    await check(86000,83000,17000);
    const closing=(await viewSecond()).statement;
    assert.equal(+closing.totals[0].available,83000);
-   assert.deepEqual(closing.rows.filter((r:any)=>r.kind==='release'&&r.journal&&r.allocations.length).map((r:any)=>r.collectionReferences),[['OK-041']]);
+   assert.deepEqual(closing.rows.filter((r:any)=>r.kind==='release'&&r.operationId&&r.allocations.length).map((r:any)=>r.collectionReferences),[['OK-041']]);
    assert.equal(closing.rows.filter((r:any)=>r.kind==='cheque'&&r.status==='Returned').length,2);
-   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'principal-settlement:%'")).rowCount,1);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'principal-settlement:%'")).rowCount,0);
    assert.equal((await f.admin.query("select id from ab.finance_operations where reference like 'principal-settlement:%'")).rowCount,1);
    const back=pathFor(second).replace('cash-receipts','cash-refunds');
    const refund={...receipt,actionId:crypto.randomUUID(),amount:'1000'};
    const payment=await f.req('POST',back,refund);
    assert.deepEqual(await f.req('POST',back,refund),payment);
    await check(85000,82000,17000,99000);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-%'")).rowCount,0);
+   const history=await f.admin.query('select kind from ab.investor_custody where investor_id=$1 order by created_at',[second]);
+   assert.deepEqual(history.rows.map((x:any)=>x.kind),['receipt','funding','release','refund']);
    for(const kind of ['profit','profitability','vat','vouchers','collections']){
     const report=await f.req('GET',ledger+'reports?companies='+f.co1+'&from=2026-01-01&to='+at+'&kind='+kind);
     assert.doesNotMatch(JSON.stringify(report),/ICR-|ICF-/);
@@ -155,7 +161,7 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
    }
    const agreementURL='/api/investors/agreements/'+agreements.get(second);
    const agreement=await f.req('GET',agreementURL);
-   const capitalChartId=cross?f.accounts.dueto.charts[f.co1]:(await f.admin.query("select id from ab.finance_chart where company_id=$1 and code like 'IF-%'",[f.co1])).rows[0].id;
+   const capitalChartId=(await f.admin.query("select id from ab.finance_chart where company_id=$1 and code like 'IF-%'",[f.co1])).rows[0].id;
    await f.req('POST',agreementURL+'/accounting',{companyId:f.co1,revision:agreement.revision,
     capitalChartId,returnsChartId:f.accounts.payable.charts[f.co1],returnsCounterpartChartId:f.accounts.expense.charts[f.co1],
     capitalItemId:f.items.loan,returnsItemId:f.items.commission,accountingBasis:'Synthetic investor settlement accounts'});

@@ -1,9 +1,10 @@
+import {custodyBalance,custodyReady} from './investor-custody.js';
 import {investorStatement} from './investors.js';
 import {fundingPayments} from './investor-payments.js';
 import {investorToday} from './investor-registry.js';
 import {V} from './vehicle-domain.js';
 
-// Only unused principal actually received in cash by this accounting entity.
+import {centralCashFund} from './central-cash-fund.js';
 // Collected installments enter custody only after an executed settlement.
 export async function refundable(c:any,cipher:any,agreement:any,company:string,date:string,existing?:any){
  const terms=cipher.open(agreement.payload_cipher);
@@ -12,7 +13,8 @@ export async function refundable(c:any,cipher:any,agreement:any,company:string,d
  const receipts=await c.query(`select coalesce(sum(amount),0)::text amount from ab.investor_cash_receipts
   where agreement_id=$1 and company_id=$2 and received_on<=$3`,[agreement.id,company,date]);
  const returned=view.cashRefunds.filter((r:any)=>r.company_id===company).reduce((n:bigint,r:any)=>n+V.units(r.amount),0n);
- const cash=V.units(receipts.rows[0].amount)-BigInt(returned);
+ const cash=await custodyReady(c)?await custodyBalance(c,(await centralCashFund(c))?.id,agreement.id,date)
+  :V.units(receipts.rows[0].amount)-BigInt(returned);
  const unused=V.units(view.capital.unusedAfterReservations);
  const remaining=V.units(view.capital.remainingPrincipal)-V.units(view.capital.refundReserved);
  const limit=[cash,unused,remaining].reduce((a,b)=>a<b?a:b);
@@ -30,7 +32,7 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
    vehicleFile:link?.vehicleFile,plate:link?.plate,vehicleType:link?.vehicleType,requestId:link?.requestId,
    financingReference:link?.reference,...extra});
  };
- for(const r of receipts)add('receipt',r.date,r.amount,r.receipt,r.amount,r.currency,null,{
+ for(const r of receipts)add(r.reversal?(r.testVoid?'testVoid':'cancelled'):'receipt',r.date,r.amount,r.reversal?r.receipt+' ↔ JRN-'+r.reversal:r.receipt,r.reversal?'0':r.amount,r.currency,null,{
   id:r.id,journal:r.journal,journalId:r.journalId,createdBy:r.createdBy,confirmedBy:r.confirmedBy,createdAt:r.createdAt
  });
  for(const a of (await c.query('select * from ab.investor_agreements where investor_id=$1',[investor])).rows){
@@ -49,8 +51,9 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
    add('refund',r.issuedOn,r.amount,r.number,r.capitalSource==='unused'?'-'+r.amount:'0',a.currency,
     payments.find(p=>p.fundingId===r.fundingRequestId),{directPayment:r.capitalSource==='collected_principal',fundingId:r.fundingRequestId});
   if(view.cashRefunds.length){
+   for(const r of view.cashRefunds)if(r.custody)add('refund',r.date,r.amount,'ICF-'+r.id,'-'+r.amount,a.currency,null,{id:r.id});
    const refunds=await c.query(`select r.id,r.amount::text,r.returned_on::text as day,j.number,r.payload_cipher
-    from ab.investor_cash_refunds r join ab.finance_journals j on j.id=r.journal_id where r.agreement_id=$1`,[a.id]);
+    from ab.investor_cash_refunds r join ab.finance_journals j on j.id=r.journal_id where j.reversal_of is null and r.agreement_id=$1`,[a.id]);
    for(const r of refunds.rows)add('refund',r.day,r.amount,'ICF-'+r.number,'-'+r.amount,a.currency,null,
     {id:r.id,investor:cipher.open(r.payload_cipher).investor});
   }
@@ -77,7 +80,7 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
   for(const r of released.rows){
    const p=payments.find(p=>p.requestId===r.request_id);
    const settlement=cipher.open(r.payload_cipher).settlement;
-   if(p)add('release',r.day,r.amount,r.number?'JRN-'+r.number:r.id,r.amount,p.currency,p,
+   if(p)add('release',r.day,r.amount,r.number?'JRN-'+r.number:settlement?.reference||r.id,r.amount,p.currency,p,
     {journal:r.number,allocations:settlement?.allocations,operationId:settlement?.operationId});
   }
  }

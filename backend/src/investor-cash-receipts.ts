@@ -1,3 +1,4 @@
+import {custodyBalance,custodyReady,recordCustody} from './investor-custody.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {requireOk} from './core.js';
 import {balance,chart,event,journal,ledgerRights,line,L} from './ledger-domain.js';
@@ -22,7 +23,7 @@ async function eligible(c:any,cipher:any,m:any,investor:string,fundId?:string){
  if(choices.length!==1||choices[0].agreement.company_id)return [];
  const {agreement,current}=choices[0];
  return [{id:f.id,name:f.name,companyId:f.company_id,currency:f.currency,company:names(company),holder:names(holder),
-  groupFund:true,posted:L.money(await balance(c,f.chart_id)),
+  groupFund:true,posted:L.money(await custodyReady(c)?await custodyBalance(c,f.id):await balance(c,f.chart_id)),
   agreementId:agreement.id,versionId:current.id,agreement:current.number,version:current.version,f}];
 }
 
@@ -30,13 +31,22 @@ export async function investorCashView(c:any,cipher:any,m:any,investor:string){
  requireOk(m.actor.roleId==='owner',403,'ownerOnly');
  const enabled=await ready(c);
  const funds=enabled?(await eligible(c,cipher,m,investor)).map(({f,...item})=>item):[];
- const receipts=enabled?(await c.query(`select r.*,r.received_on::text as day,j.number
+ const refundsEnabled=enabled&&!!(await c.query("select to_regclass('ab.investor_cash_refunds') ok")).rows[0].ok;
+ const receipts=enabled?(await c.query(`select r.*,r.received_on::text as day,j.number,
+  ${refundsEnabled?`exists(select 1 from ab.investor_cash_refunds h join ab.finance_journals j2 on j2.id=h.journal_id
+    where j2.reversal_of=j.id and h.reference_hash=encode(sha256(convert_to('test-cancellation:'||r.id::text,'UTF8')),'hex'))`:'false'} test_void,
+  (select rev.number from ab.finance_journals rev where rev.reversal_of=j.id and rev.status='Posted') reversal
   from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id
   where r.investor_id=$1 order by r.created_at desc`,[investor])).rows.map((r:any)=>({
-   ...cipher.open(r.payload_cipher),id:r.id,receipt:'ICR-'+r.number,journal:r.number,journalId:r.journal_id,amount:r.amount,
+   ...cipher.open(r.payload_cipher),testVoid:r.test_void,reversal:r.reversal,id:r.id,receipt:'ICR-'+r.number,journal:r.number,journalId:r.journal_id,amount:r.amount,
    date:r.day,currency:r.currency,createdAt:r.created_at,createdBy:r.created_by,holderId:r.holder_id
   })):[];
- const refundsEnabled=enabled&&!!(await c.query("select to_regclass('ab.investor_cash_refunds') ok")).rows[0].ok;
+ if(enabled&&await custodyReady(c)){
+  const entries=await c.query(`select *,effective_on::text as day from ab.investor_custody
+   where investor_id=$1 and kind='receipt' order by created_at desc`,[investor]);
+  for(const r of entries.rows)receipts.push({...cipher.open(r.payload_cipher),id:r.id,receipt:'ICR-'+r.id,amount:r.amount,
+   date:r.day,currency:r.currency,createdAt:r.created_at,createdBy:r.created_by,holderId:r.holder_id});
+ }
  const statement=enabled?await cashStatement(c,cipher,investor,receipts,funds[0]):null;
  return {enabled,refundsEnabled,funds,receipts,statement,groupConfigured:!!funds.length||!!(await centralCashFund(c))};
 }
@@ -57,6 +67,14 @@ export async function postInvestorCash(c:any,cipher:any,m:any,s:any,investor:str
   requireOk(old.day===d.date&&L.units(old.amount)===amount&&cipher.open(old.payload_cipher).note===d.note,409,'receiptReferenceUsed');
   return {id:old.id,reference:prefix+old.number};
  }
+ const custody=await custodyReady(c);
+ if(custody){
+  const prior=(await c.query('select *,effective_on::text as day from ab.investor_custody where investor_id=$1 and reference_hash=$2',[investor,hash])).rows[0];
+  if(prior){
+   requireOk(prior.day===d.date&&L.units(prior.amount)===amount&&cipher.open(prior.payload_cipher).note===d.note,409,'receiptReferenceUsed');
+   return {id:prior.id,reference:prefix+prior.id};
+  }
+ }
  const central=await centralCashFund(c);
  requireOk(central,409,'cashFundChanged');
  const option=(await eligible(c,cipher,m,investor,central.id))[0];
@@ -70,7 +88,14 @@ export async function postInvestorCash(c:any,cipher:any,m:any,s:any,investor:str
  requireOk(root,409,'cashFundChanged');
  if(refund){
   requireOk(amount<=await refundable(c,cipher,root,co,d.date),409,'unusedCapitalInsufficient');
-  requireOk(await balance(c,cash.id)>=amount,422,'insufficientFund');
+  requireOk((custody?await custodyBalance(c,f.id,agreementId,d.date):await balance(c,cash.id))>=amount,422,'insufficientFund');
+ }
+ if(custody){
+  const id=randomUUID(),reference=prefix+id;
+  await recordCustody(c,cipher,s,{id,kind:refund?'refund':'receipt',fund:f,investorId:investor,agreementId,versionId,
+   amount:d.amount,date:d.date,hash,snapshot:{groupFund:true,reference,note:d.note,agreement,version,holder,fund:f.name,
+    investor:names(await investorProfileData(c,cipher,profile)),confirmedBy:names(m.state.users.find((u:any)=>u.id===s.user_id))}});
+  return {id,reference};
  }
  // External capital is new cash. Only internal replenishment targets the fund ceiling.
  const account=await investorDepositAccount(c,m,s,agreementId,co,currency);

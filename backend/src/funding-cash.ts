@@ -1,4 +1,4 @@
-import {localFinancing} from './investor-settlement.js';
+import {financingPayable,localFinancing} from './investor-settlement.js';
 import {fundAssignments} from './funding-balances.js';
 import {centralCashFund,centralCashMappings,lockCentralCash} from './central-cash-fund.js';
 import {requireOk} from './core.js';
@@ -28,7 +28,7 @@ export async function cashDraftOptions(c:any,m:any,r:any,p:any,lockSelection=fal
  return allowed;
 }
 
-export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,d:any,depositedInvestorCash=false){
+export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,d:any,depositedInvestorCash=false,ownerCustody=false){
  requireOk(financeRight(m,'ledger_journal_create',r.company_id),403,'denied');
  const fund=(await cashDraftOptions(c,m,r,p)).find((f:any)=>f.id===d.cashFundId);
  requireOk(fund,422,'fundScopeDenied');
@@ -37,6 +37,17 @@ export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,
  if(!depositedInvestorCash)await evidence(c,m,r.company_id,d.documentVersionId,false);
  const reason='Vehicle funding custody #'+r.request_number+' / عهدة تمويل المركبة';
  const snapshot={investorId:p.investorId,fundId:fund.id,companyId:r.company_id,requestId:r.id,revision:r.revision,draft:d,amount:p.expectedFunding};
+ if(ownerCustody){
+  requireOk(depositedInvestorCash&&fund.groupFund,403,'fundScopeDenied');
+  const {custodyAccountId}=await config(c,cipher,r.company_id);
+  requireOk(custodyAccountId,422,'fundingPrincipalMappingRequired');
+  const custody=await chart(c,r.company_id,p.currency,custodyAccountId,'asset');
+  requireOk(custody.id!==fund.chart_id,422,'fundingPrincipalMappingRequired');
+  const payable=await financingPayable(c,s,r.company_id,p.investorId,p.currency);
+  return journal(c,cipher,s,r.company_id,d.date,p.currency,cashDraftKey(r.id),
+   [line(custody,amount),line(payable,-amount)],
+   {reason,vehicleCashFunding:{...snapshot,ownerCustody:true,debitChartId:custody.id,creditChartId:payable.id,payableId:payable.id}},false);
+ }
  if(fund.company_id&&fund.company_id!==r.company_id){
   requireOk(fund.groupFund,403,'fundScopeDenied');
   const {custody,dueFrom,dueTo,cash}=await centralCashMappings(c,cipher,fund,r.company_id);

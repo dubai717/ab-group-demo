@@ -146,11 +146,11 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
   const lines=[
    [t('المستثمر','Investor'),cashName(r.investor)],[t('المبلغ','Amount'),r.amount+' '+r.currency],
    [t('تاريخ الاستلام','Received on'),r.date],[t('المرجع','Reference'),r.reference],
-   [t('الجهة المسجّل لديها الصندوق','Fund ledger entity'),cashName(r.company)],[t('الصندوق','Cash fund'),r.groupFund?groupCashLabel(r.currency):r.fund],
+   ...(r.company?[[t('الجهة المسجّل لديها الصندوق','Fund ledger entity'),cashName(r.company)]]:[]),[t('الصندوق','Cash fund'),r.groupFund?groupCashLabel(r.currency):r.fund],
    [t('صاحب العهدة','Custodian'),cashName(r.holder)],[t('تأكيد الاستلام','Confirmed by'),cashName(r.confirmedBy)],
    [t('وقت التأكيد','Confirmed at'),WorkspaceUI.dateTime(r.createdAt)],
    [t('الاتفاقية / الإصدار','Agreement / version'),r.agreement+' / '+r.version],
-   [t('رقم القيد','Journal'),r.journal],[t('ملاحظة','Note'),r.note||'—']
+   ...(r.journal?[[t('رقم القيد','Journal'),r.journal]]:[]),[t('ملاحظة','Note'),r.note||'—']
   ];
   return '<h2>'+t('إيصال استلام أموال مستثمر','Investor funds receipt')+' · '+e(r.receipt)+'</h2><dl>'+
    lines.map(([label,value])=>'<dt>'+e(label)+'</dt><dd><strong>'+e(value)+'</strong></dd>').join('')+'</dl>';
@@ -158,14 +158,14 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
  function showCashStatement(profile,{receipts,statement,funds},focus){
   const posted=focus&&statement.rows.find(r=>r.id===focus);
   const success=posted?'<p role="status"><strong>'+e(posted.kind==='receipt'
-   ?t('تم استلام رأس المال وترحيل القيد بنجاح','Capital received and journal posted')
-   :t('تم رد رأس المال وترحيل القيد بنجاح','Capital returned and journal posted'))+' · '+e(posted.reference)+'</strong></p>':'';
+   ?t('تم استلام رأس المال وتسجيل الحركة بنجاح','Capital received and recorded')
+   :t('تم رد رأس المال وتسجيل الحركة بنجاح','Capital returned and recorded'))+' · '+e(posted.reference)+'</strong></p>':'';
   const balance=funds.map(f=>'<p>'+t('رصيد صندوق المستثمرين المركزي','Central investor fund balance')+' <bdi>'+e(f.posted+' '+f.currency)+'</bdi></p>').join('');
   const dialog=document.createElement('dialog');
   dialog.dataset.centerOwned='1';
   dialog.className='record-form-dialog investor-profile-form';
   dialog.style.width='min(94vw,960px)';
-  const labels={receipt:t('استلام رأس مال نقدًا','Cash capital received'),deposit:t('إيداع بنكي','Bank deposit'),
+  const labels={testVoid:t('ملغاة — اختبار','Cancelled — test'),cancelled:t('ملغاة','Cancelled'),receipt:t('استلام رأس مال نقدًا','Cash capital received'),deposit:t('إيداع بنكي','Bank deposit'),
    direct:t('رأس مال مباشر','Direct capital'),refund:t('رد رأس المال','Capital returned'),
    funding:t('صرف تمويل مركبة','Vehicle financing'),collection:t('تحصيل مرتبط بالمركبة','Vehicle collection'),
    delivery:t('تسوية عهدة التمويل','Funding custody settled'),expense:t('صرف للعميل أو نيابة عنه','Paid to or for customer'),
@@ -197,7 +197,7 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
     ${r.collectionReferences?.length?'<p>'+t('مراجع التحصيل المرتبطة','Linked collections')+' '+e(r.collectionReferences.join(' · '))+'</p>':''}
     ${r.directPayment?'<p>'+t('خفض التزام الشركة وأصل المستثمر دون تغيير العهدة','Reduces company liability and principal, leaving custody unchanged')+'</p>':''}
     <p>${t('الأثر على العهدة','Custody impact')} <bdi>${e(effect)}</bdi> · ${e(r.reference||'—')}</p>
-    ${r.kind==='receipt'?'<p>'+t('رقم القيد','Journal number')+' '+e(r.journal)+' · '+t('نفّذ القبض','Received by')+' '+e(r.confirmedBy?cashName(r.confirmedBy):r.createdBy)+' · '+e(WorkspaceUI.dateTime(r.createdAt))+'</p>':''}
+    ${r.kind==='receipt'?'<p>'+(r.journal?t('رقم القيد','Journal number')+' '+e(r.journal)+' · ':'')+t('نفّذ القبض','Received by')+' '+e(r.confirmedBy?cashName(r.confirmedBy):r.createdBy)+' · '+e(WorkspaceUI.dateTime(r.createdAt))+'</p>':''}
     ${linked?'<p>'+e(linked)+'</p>':''}
     ${r.investor?'<p>'+e(cashName(r.investor))+'</p>':''}
     ${index<0?'':`<details ${focus===r.id?'open':''}><summary>${t('إيصال الاستلام','Receipt')}</summary>

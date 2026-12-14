@@ -1,3 +1,4 @@
+import {custodyReady} from './investor-custody.js';
 import {fundingDebt} from './investor-settlement.js';
 import {groupInvestorAgreementsReady,approvedInvestorBank,registerInvestorRegistry,investorRegistryReady,investorSeries,investorRecycledPrincipal,investorReleasedForFunding,investorFixedRegistrationShare,registryFundingSnapshot,recordInvestorFundingVersion,investorCurrentVersionInfo,investorProfileData,investorCapitalMovements,investorRegisterTotals} from './investor-registry.js';
 import {investorRating} from './investor-rating.js';
@@ -105,11 +106,19 @@ async function capital(c:any,cipher:any,agreement:string){
  });
  receipts.push(...directReceipts);
  const cashRefunds=(await c.query("select to_regclass('ab.investor_cash_refunds') ok")).rows[0].ok
-  ?(await c.query('select id,amount::text,returned_on::text as date,company_id from ab.investor_cash_refunds where agreement_id=$1',[agreement])).rows:[];
+  ?(await c.query('select id,amount::text,returned_on::text as date,company_id from ab.investor_cash_refunds h where agreement_id=$1 and not exists(select 1 from ab.finance_journals j where j.id=h.journal_id and j.reversal_of is not null)',[agreement])).rows:[];
+ if(await custodyReady(c)){
+  const rows=await c.query(`select id,kind,amount::text,effective_on::text as day,payload_cipher
+   from ab.investor_custody where agreement_id=$1 and kind in ('receipt','refund')`,[agreement]);
+  for(const row of rows.rows){
+   if(row.kind==='receipt')receipts.push({id:row.id,amount:row.amount,effective_on:row.day,cash_receipt:true});
+   else cashRefunds.push({id:row.id,amount:row.amount,date:row.day,custody:true});
+  }
+ }
  const returned=cashRefunds.reduce((n:bigint,r:any)=>n+V.units(r.amount),0n);
  if((await c.query("select to_regclass('ab.investor_cash_receipts') ok")).rows[0].ok){
   const deposits=await c.query(`select r.id,r.amount::text,r.received_on::text effective_on,true cash_receipt
-   from ab.investor_cash_receipts r where r.agreement_id=$1`,[agreement]);
+   from ab.investor_cash_receipts r where r.agreement_id=$1 and not exists(select 1 from ab.finance_journals j where j.reversal_of=r.journal_id and j.status='Posted')`,[agreement]);
   receipts.push(...deposits.rows);
  }
  const payouts=(await c.query("select p.*,v.status,v.amount::text,v.cheque_id,v.number,v.currency,ch.number cheque_number,ch.due_on cheque_due_on,ch.status cheque_status,v.issued_on from ab.investor_payouts p join ab.finance_vouchers v on v.id=p.voucher_id left join ab.finance_cheques ch on ch.id=v.cheque_id where p.agreement_id=$1",[agreement])).rows;
