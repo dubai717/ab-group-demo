@@ -306,9 +306,9 @@
             };
             const investorRow=p=>{
                 const kinds={payment:t('صرف','Disbursement'),deposit:t('إيداع','Deposit'),release:t('إعادة تمويل الأصل','Principal released')};
-                const rows=p.activity.map(x=>[x.date,kinds[x.kind],company(x.companyId),x.request,x.customerFile,x.vehicleType,x.vehicleFile,x.plate,x.agreement,x.version,x.amount,x.reference,x.journal,x.centralJournal].map(value));
+                const rows=p.activity.map(x=>[x.date,kinds[x.kind],company(x.companyId),x.request,x.groupFund?t('صندوق التمويل النقدي — المجموعة','Cash financing fund — Group'):x.fundName,x.customerFile,x.vehicleType,x.vehicleFile,x.plate,x.agreement,x.version,x.amount,x.reference,x.journal,x.centralJournal].map(value));
                 const details=rows.length?'<details><summary>'+t('الحركات','Movements')+' ('+rows.length+')</summary>'+
-                    table([t('التاريخ','Date'),t('الحركة','Movement'),t('الشركة','Company'),t('الطلب','Request'),t('ملف العميل','Customer file'),t('نوع المركبة','Vehicle type'),t('رقم المركبة','Vehicle file'),t('اللوحة','Plate'),t('الاتفاقية','Agreement'),t('الإصدار','Version'),
+                    table([t('التاريخ','Date'),t('الحركة','Movement'),t('الشركة','Company'),t('الطلب','Request'),t('الصندوق','Fund'),t('ملف العميل','Customer file'),t('نوع المركبة','Vehicle type'),t('رقم المركبة','Vehicle file'),t('اللوحة','Plate'),t('الاتفاقية','Agreement'),t('الإصدار','Version'),
                     t('المبلغ','Amount'),t('المرجع','Reference'),t('قيد المستفيدة','Beneficiary journal'),t('قيد صندوق المجموعة','Group fund journal')],rows)+'</details>':'—';
                 return [t('مستثمر','Investor'),e(name(p)),...[p.deposited,p.spent,p.recovered,p.recycled,p.reserved,p.available,p.unpaid].map(value),details];
             };
@@ -1527,7 +1527,7 @@
                 if (action === 'fund-spend')
                     dialog(t('صرف ضمن التفويض', 'Delegated fund expenditure'), action, [...itemFields(), f('amount', 'المبلغ', 'Amount'), f('reason', 'السبب', 'Reason'), f('effectiveOn', 'التاريخ', 'Date', 'date', now())]);
                 if (action === 'central-fund-select') {
-                    if (!confirm(t('تعيين هذا الصندوق مصدرًا مركزيًا لطلبات شركات المجموعة؟','Use this fund as the central source for group company requests?'))) return;
+                    if (!confirm(t('تعيين هذا الصندوق لاستلام رأس مال المستثمرين نقدًا وتمويل طلبات شركات المجموعة؟','Use this fund for investor cash receipts and group company financing requests?'))) return;
                     await api('funds/central','POST',{companyId:co,fundId:key},crypto.randomUUID());
                     await refresh();
                     return;

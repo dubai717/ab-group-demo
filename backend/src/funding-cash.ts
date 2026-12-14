@@ -13,7 +13,7 @@ export async function assertCashFunding(c:any,cipher:any,m:any,r:any,p:any,d:any
 
 export const cashDraftKey=(requestId:string)=>'vehicle-cash-draft:'+requestId;
 
-export async function cashDraftOptions(c:any,m:any,r:any,p:any){
+export async function cashDraftOptions(c:any,m:any,r:any,p:any,lockSelection=false){
  if(!financeRight(m,'ledger_view',r.company_id))return [];
  if(!(await c.query("select to_regclass('ab.finance_funds') ok")).rows[0].ok)return [];
  const funds=(await c.query("select id,name,holder_id,chart_id,company_id from ab.finance_funds where company_id=$1 and kind='cash' and active and currency=$2 order by name",[r.company_id,p.currency])).rows;
@@ -21,8 +21,8 @@ export async function cashDraftOptions(c:any,m:any,r:any,p:any){
  const allowed=funds.filter((f:any)=>(!links.has(f.id)||links.get(f.id)===p.investorId)&&
   (f.holder_id===m.actor.id||financeRight(m,'ledger_fund_manage',r.company_id)))
   .map((f:any)=>({...f,dedicated:links.has(f.id)}));
- const central=await centralCashFund(c);
- if(central?.currency===p.currency&&(central.company_id===r.company_id||financeRight(m,'ledger_fund_manage',central.company_id)))
+ const central=await centralCashFund(c,lockSelection);
+ if(central&&!links.has(central.id)&&central.currency===p.currency&&(central.company_id===r.company_id||financeRight(m,'ledger_fund_manage',central.company_id)))
   return [...allowed.filter((f:any)=>f.id!==central.id),{...central,groupFund:true}];
  return allowed;
 }

@@ -47,13 +47,23 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    holderId:f.org.user,chartId:f.accounts.cash.charts[companyId],currency:'AED',ceiling:'60000',threshold:'100',
    openingBalance,openingEquityId:f.accounts.equity.charts[companyId],effectiveOn:date});
   const central=await fund(f.co1,cash?'0':'20000'),local=await fund(f.co2,'0');
+  if(cash){
+   const missing=await f.req('GET',ledger+'investors/'+first+'/cash-receipts');
+   assert.equal(missing.groupConfigured,false);
+   assert.deepEqual(missing.funds,[]);
+  }
   await f.req('POST',ledger+'funds/central',{companyId:f.co1,fundId:central.id});
   const pathFor=(id:string)=>ledger+'investors/'+id+'/cash-receipts';
   if(cash){
    for(const [id,amount] of [[first,'50000'],[second,'3000']]){
-    const path=pathFor(id),fund=(await f.req('GET',path)).funds.find((x:any)=>x.id===central.id);
+    const path=pathFor(id),view=await f.req('GET',path),[fund]=view.funds;
+    assert.equal(view.funds.length,1);
+    assert.equal(fund.id,central.id);
+    assert.equal(fund.groupFund,true);
+    assert.equal(fund.posted,id===first?'0.000':'50000.000');
     const data={fundId:central.id,amount,currency:'AED',date:investorToday(),reference:'REF-'+id,
      versionId:fund.versionId,confirm:true,note:id===first?'First cash delivery':''};
+    await f.req('POST',path,{...data,fundId:local.id},409);
     await f.req('POST',path,{...data,currency:'USD'},409);
     await f.req('POST',path,{...data,amount:'60001'},422);
     const key=crypto.randomUUID(),receipt=await f.req('POST',path,data,200,key);
@@ -63,6 +73,7 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
     const {receipts}=await f.req('GET',path);
     assert.equal(receipts.length,1);
     const r=receipts[0];
+    assert.equal(r.groupFund,true);
     assert.equal(r.id,receipt.id);
     assert.equal(r.note,data.note);
     assert.equal(r.investor.nameEn,id===first?'Synthetic investor 1':'Synthetic investor 2');
@@ -136,8 +147,22 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
   assert.equal(row.activity.filter((x:any)=>x.kind==='deposit').length,1);
   assert.deepEqual(payments.map((x:any)=>x.companyId).sort(),[f.co1,f.co2].sort());
   assert.ok(payments.every((x:any)=>x.journal&&x.reference.startsWith('PAY-')&&x.request&&x.version===1));
+  assert.ok(payments.every((x:any)=>x.fundId===central.id&&x.groupFund&&x.investorId===first&&x.fundCompanyId===f.co1&&x.fundName==='Synthetic cash'));
   assert.ok(payments.find((x:any)=>x.companyId===f.co2).centralJournal);
   if(cash){
+   for(const [id,received,spent,available] of [[first,50000,20000,30000],[second,3000,0,3000]] as const){
+    const [summary]=(await f.req('GET','/api/investor-registry/profiles/'+id)).financialTotals;
+    assert.deepEqual([+summary.capitalReceived,+summary.actualSpent,+summary.availableFunding],[received,spent,available]);
+   }
+   const companyId=(await f.req('POST','/api/companies',{englishName:'Synthetic company C',arabicName:'شركة اختبار ج',
+    tradeLicenseNumber:'SYNTH-CASH-3',status:'Active'})).id;
+   const client=await f.req('POST','/api/customers',{profile:{companyId,fullName:'Synthetic third buyer',type:'owner',status:'Active'}});
+   const third=await f.req('POST','/api/customers/'+client.id+'/vehicle-requests',{companyId,vehicleType:'Truck',
+    financeType:'investor',investorId:first,approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'});
+   const thirdPath='/api/vehicle-requests/'+third.id;
+   await f.req('POST',thirdPath+'/funding-decision',{decision:'approve',revision:1});
+   const thirdOptions=await f.req('GET',thirdPath+'/disbursement-options');
+   assert.deepEqual(thirdOptions.investorDepositedCashFunds.map((x:any)=>[x.id,x.groupFund,x.posted]),[[central.id,true,'33000.000']]);
    const statement=async(id:string)=>f.req('GET','/api/investors/agreements/'+agreements.get(id));
    const activity=async()=>(await statement(first)).capitalMovements
     .filter((x:any)=>x.details?.requestId===one.id).map((x:any)=>x.details);

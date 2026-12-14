@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {requireOk} from './core.js';
 import {balance,chart,event,journal,ledgerRights,line,L} from './ledger-domain.js';
+import {centralCashFund,lockCentralCash} from './central-cash-fund.js';
 import {fundAssignments} from './funding-balances.js';
 import {investorDepositAccount} from './investor-capital-account.js';
 import {effectiveInvestorAgreements,investorProfileData,investorToday} from './investor-registry.js';
@@ -9,21 +10,19 @@ const names=(u:any)=>({nameAr:u.nameAr||u.arabicName||u.name,nameEn:u.nameEn||u.
 const ready=async(c:any)=>!!(await c.query("select to_regclass('ab.investor_cash_receipts') ok")).rows[0].ok;
 
 async function eligible(c:any,cipher:any,m:any,investor:string,fundId?:string){
- const funds=(await c.query(`select * from ab.finance_funds where active and kind='cash'
-  and ($1::uuid is null or id=$1) order by name,id ${fundId?'for update':''}`,[fundId||null])).rows;
- const assigned=await fundAssignments(c),options=[];
- for(const f of funds){
-  const company=m.state.companies.find((x:any)=>x.id===f.company_id&&x.status==='Active');
-  const holder=m.state.users.find((x:any)=>x.id===f.holder_id&&x.status==='Active');
-  if(!company||!holder||!['view','fund_manage','journal_create','journal_approve'].every(ledgerRights(m,f.company_id)))continue;
-  if(assigned.get(f.id)&&assigned.get(f.id)!==investor)continue;
-  const choices=await effectiveInvestorAgreements(c,cipher,investor,f.company_id,f.currency,fundId?'save':'preview');
-  if(choices.length!==1||choices[0].agreement.company_id)continue;
-  const {agreement,current}=choices[0];
-  options.push({id:f.id,name:f.name,currency:f.currency,company:names(company),holder:names(holder),
-   agreementId:agreement.id,versionId:current.id,agreement:current.number,version:current.version,f});
- }
- return options;
+ if(fundId)await lockCentralCash(c,fundId);
+ const f=await centralCashFund(c,!!fundId);
+ if(!f||(fundId&&fundId!==f.id))return [];
+ const company=m.state.companies.find((x:any)=>x.id===f.company_id&&x.status==='Active');
+ const holder=m.state.users.find((x:any)=>x.id===f.holder_id&&x.status==='Active');
+ if(!company||!holder||!['view','fund_manage','journal_create','journal_approve'].every(ledgerRights(m,f.company_id)))return [];
+ if((await fundAssignments(c)).has(f.id))return [];
+ const choices=await effectiveInvestorAgreements(c,cipher,investor,f.company_id,f.currency,fundId?'save':'preview');
+ if(choices.length!==1||choices[0].agreement.company_id)return [];
+ const {agreement,current}=choices[0];
+ return [{id:f.id,name:f.name,currency:f.currency,company:names(company),holder:names(holder),
+  groupFund:true,posted:L.money(await balance(c,f.chart_id)),
+  agreementId:agreement.id,versionId:current.id,agreement:current.number,version:current.version,f}];
 }
 
 export async function investorCashView(c:any,cipher:any,m:any,investor:string){
@@ -36,7 +35,7 @@ export async function investorCashView(c:any,cipher:any,m:any,investor:string){
    ...cipher.open(r.payload_cipher),id:r.id,receipt:'ICR-'+r.number,journal:r.number,amount:r.amount,
    date:r.day,currency:r.currency,createdAt:r.created_at,createdBy:r.created_by,holderId:r.holder_id
   })):[];
- return {enabled,funds,receipts};
+ return {enabled,funds,receipts,groupConfigured:!!funds.length||!!(await centralCashFund(c))};
 }
 
 export async function receiveCapital(c:any,cipher:any,m:any,s:any,investor:string,d:any){
@@ -60,13 +59,13 @@ export async function receiveCapital(c:any,cipher:any,m:any,s:any,investor:strin
  requireOk(profile,404,'notFound');
  const cash=await chart(c,co,d.currency,f.chart_id,'asset');
  requireOk(!cash.bank_account_id,422,'invalidReference');
- requireOk(await balance(c,cash.id)+amount<=L.units(f.ceiling),422,'fundCeiling');
+ requireOk(L.units(option.posted)+amount<=L.units(f.ceiling),422,'fundCeiling');
  const account=await investorDepositAccount(c,m,s,agreementId,co,d.currency);
  const liability=await chart(c,co,d.currency,account.chartId,'liability');
- const id=randomUUID(),info={receiptId:id,investorId:investor,fundId:f.id,agreementId,versionId,holderId:f.holder_id};
+ const id=randomUUID(),info={groupFund:true,receiptId:id,investorId:investor,fundId:f.id,agreementId,versionId,holderId:f.holder_id};
  const journalId=await journal(c,cipher,s,co,d.date,d.currency,'investor-cash-receipt:'+id,
   [line(cash,amount),line(liability,-amount)],{...info,reference:d.reference,reason:'Investor cash capital'});
- const snapshot={reference:d.reference,note:d.note,agreement,version,holder,company,fund:f.name,
+ const snapshot={groupFund:true,reference:d.reference,note:d.note,agreement,version,holder,company,fund:f.name,
   investor:names(await investorProfileData(c,cipher,profile)),confirmedBy:names(m.state.users.find((u:any)=>u.id===s.user_id))};
  await c.query(`insert into ab.investor_cash_receipts(id,tenant_id,company_id,investor_id,agreement_id,version_id,
   fund_id,holder_id,journal_id,amount,currency,received_on,reference_hash,payload_cipher,created_by)
