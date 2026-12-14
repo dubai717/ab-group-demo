@@ -216,6 +216,19 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    await f.req('POST','/api/finance/operations/'+operation.id+'/approve',{revision:1});
    await f.req('POST',vehiclePath+'/allocate',{invoiceId:bill.id,operationId:operation.id,amount:'100'});
    await f.req('POST','/api/vehicle-funds/'+localPaid.id+'/settle',{used:'10000',returned:'0',vehicleId:vehicle.id,fileId:proofId,reason:'Synthetic handover'});
+   const gpsFile=await f.file(vehicle.id,'gps');
+   const gps=await f.req('POST',vehiclePath+'/gps',{provider:'Synthetic GPS',deviceNumber:'GPS-197',installedOn:investorToday(),
+    cost:'75',customerCharge:'90',fileId:gpsFile,reference:'GPS-197'});
+   const supplier={method:'cash',supplier:'Synthetic provider',fileId:gpsFile,reference:'GPS-PAID-197',receiptConfirmed:true};
+   const supplierPath='/api/vehicle-expenses/'+gps.id+'/pay',paymentKey=crypto.randomUUID();
+   const paidSupplier=await f.req('POST',supplierPath,supplier,200,paymentKey);
+   assert.deepEqual(await f.req('POST',supplierPath,supplier,200,paymentKey),paidSupplier);
+   await f.admin.query(`create function ab.reject_cash_refund() returns trigger language plpgsql as $$
+    begin raise exception 'synthetic rollback' using errcode='23514'; end $$;
+    create trigger reject_refund before insert on ab.investor_cash_refunds for each row execute function ab.reject_cash_refund()`);
+   await f.req('POST',returnPath,refund,422);
+   await f.admin.query('drop trigger reject_refund on ab.investor_cash_refunds');
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%'")).rowCount,0);
    const key=crypto.randomUUID(),result=await f.req('POST',returnPath,refund,200,key);
    assert.deepEqual(await f.req('POST',returnPath,refund,200,key),result);
    assert.deepEqual(await f.req('POST',returnPath,refund),result);
@@ -229,6 +242,11 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    const delivery=report.rows.find((r:any)=>r.kind==='delivery');
    assert.equal(delivery.financingReference,items[0].reference);
    assert.equal(delivery.effect,'0');
+   const expenses=report.rows.filter((r:any)=>r.kind==='expense');
+   assert.equal(expenses.length,1);
+   assert.equal(expenses[0].reference,'GPS-PAID-197');
+   assert.equal(expenses[0].effect,'0');
+   assert.equal(+expenses[0].amount,75);
    const collection=report.rows.find((r:any)=>r.kind==='collection');
    assert.equal(+collection.amount,100);
    assert.equal(collection.effect,'0');

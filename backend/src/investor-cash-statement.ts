@@ -24,8 +24,8 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
  const payments=await fundingPayments(c,cipher,investor);
  const byVehicle=new Map(payments.filter(p=>p.vehicleId).map(p=>[p.vehicleId,p]));
  const add=(kind:string,date:any,amount:string,reference:any,effect:string,currency:string,link?:any,extra:any={})=>{
-  const day=date instanceof Date?date.toISOString().slice(0,10):String(date||'').slice(0,10);
-  rows.push({kind,date:day,amount,reference,effect,currency,request:link?.request,customerFile:link?.customerFile,
+  const day=date instanceof Date?date.toLocaleDateString('en-CA',{timeZone:'Asia/Dubai'}):String(date||'').slice(0,10);
+  rows.push({kind,date:day,amount,reference,effect:String(effect),currency,request:link?.request,customerFile:link?.customerFile,
    vehicleFile:link?.vehicleFile,plate:link?.plate,vehicleType:link?.vehicleType,requestId:link?.requestId,
    financingReference:link?.reference,...extra});
  };
@@ -75,24 +75,24 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
    left join ab.finance_receipts r on r.id=x.receipt_id
    where i.vehicle_id=any($1::uuid[]) and not exists(select 1 from ab.finance_allocation_reversals rev where rev.allocation_id=x.id)
    and (o.status='Approved' or r.payment_state='Cleared')`,[ids]);
-  const expenses=await c.query(`select e.vehicle_id,x.amount::text,coalesce(o.reference,x.id::text) ref,
+  const expenses=await c.query(`select e.vehicle_id,x.amount::text,x.payload_cipher,coalesce(o.reference,x.id::text) ref,
     coalesce(o.effective_on,x.created_at::date)::text as day
    from ab.vehicle_expense_payments x join ab.vehicle_expenses e on e.id=x.expense_id
    left join ab.finance_operations o on o.id=x.operation_id where e.vehicle_id=any($1::uuid[])`,[ids]);
   for(const [kind,result] of [['collection',collections],['expense',expenses]] as const){
    for(const r of result.rows){
     const p=byVehicle.get(r.vehicle_id);
-    if(p)add(kind,r.day,r.amount,r.ref,'0',p.currency,p);
+    if(p)add(kind,r.day,r.amount,r.payload_cipher?cipher.open(r.payload_cipher).reference||r.ref:r.ref,'0',p.currency,p);
    }
   }
-  const vouchers=await c.query(`select v.payload_cipher,v.number,v.amount::text,v.currency,
-    coalesce(o.effective_on,v.issued_on)::text as day from ab.finance_vouchers v
-    left join ab.finance_operations o on o.id=v.operation_id
-    where v.status='Paid' and v.source_key like 'work:%' and v.customer_id in
-     (select customer_id from ab.vehicles where id=any($1::uuid[]))`,[ids]);
-  const batches=new Map((await c.query('select id,vehicle_id from ab.finance_receipt_batches where vehicle_id=any($1::uuid[])',[ids])).rows.map((r:any)=>[r.id,r.vehicle_id]));
+  const vouchers=await c.query(`select b.vehicle_id,v.number,v.amount::text,v.currency,
+    coalesce(o.effective_on,v.issued_on)::text as day
+   from ab.finance_work_amounts w join ab.finance_receipt_batches b on b.id=w.batch_id and b.tenant_id=w.tenant_id
+   join ab.finance_vouchers v on v.id=w.voucher_id and v.tenant_id=w.tenant_id
+   left join ab.finance_operations o on o.id=v.operation_id
+   where v.status='Paid' and b.vehicle_id=any($1::uuid[])`,[ids]);
   for(const v of vouchers.rows){
-   const p=byVehicle.get(batches.get(cipher.open(v.payload_cipher).receiptBatchId));
+   const p=byVehicle.get(v.vehicle_id);
    if(p)add('expense',v.day,v.amount,v.number,'0',v.currency,p);
   }
  }

@@ -27,6 +27,13 @@ CREATE POLICY owner_create ON ab.investor_cash_refunds FOR INSERT
 CREATE FUNCTION ab.check_investor_refund() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,ab AS $$
 BEGIN
  PERFORM 1 FROM ab.investor_agreements WHERE id=NEW.agreement_id AND tenant_id=NEW.tenant_id FOR UPDATE;
+ IF NEW.amount + (SELECT coalesce(sum(amount),0) FROM ab.investor_cash_refunds
+     WHERE tenant_id=NEW.tenant_id AND agreement_id=NEW.agreement_id AND company_id=NEW.company_id)
+    > (SELECT coalesce(sum(amount),0) FROM ab.investor_cash_receipts
+     WHERE tenant_id=NEW.tenant_id AND agreement_id=NEW.agreement_id AND company_id=NEW.company_id
+       AND received_on<=NEW.returned_on) THEN
+  RAISE EXCEPTION 'Returned amount exceeds cash deposits' USING ERRCODE='23514';
+ END IF;
  IF NOT EXISTS (SELECT 1 FROM ab.settings WHERE tenant_id=NEW.tenant_id AND key='ledger:central-cash-fund'
   AND value->>'fundId'=NEW.fund_id::text) THEN RAISE EXCEPTION 'Not group fund' USING ERRCODE='23514'; END IF;
  IF NOT EXISTS (
