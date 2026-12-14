@@ -305,7 +305,7 @@
                 return [e(type),e(f.name),e(company(f.companyId)),value(f.currency),value(f.posted),assign];
             };
             const investorRow=p=>{
-                const kinds={payment:t('صرف','Disbursement'),deposit:t('إيداع','Deposit'),release:t('إعادة تمويل الأصل','Principal released')};
+                const kinds={refund:t('رد من العهدة','Custody return'),payment:t('صرف','Disbursement'),deposit:t('إيداع','Deposit'),release:t('إعادة تمويل الأصل','Principal released')};
                 const rows=p.activity.map(x=>[x.date,kinds[x.kind],company(x.companyId),x.request,x.groupFund?t('صندوق التمويل النقدي — المجموعة','Cash financing fund — Group'):x.fundName,x.customerFile,x.vehicleType,x.vehicleFile,x.plate,x.agreement,x.version,x.amount,x.reference,x.journal,x.centralJournal].map(value));
                 const details=rows.length?'<details><summary>'+t('الحركات','Movements')+' ('+rows.length+')</summary>'+
                     table([t('التاريخ','Date'),t('الحركة','Movement'),t('الشركة','Company'),t('الطلب','Request'),t('الصندوق','Fund'),t('ملف العميل','Customer file'),t('نوع المركبة','Vehicle type'),t('رقم المركبة','Vehicle file'),t('اللوحة','Plate'),t('الاتفاقية','Agreement'),t('الإصدار','Version'),
@@ -318,7 +318,7 @@
                     const cash=funds.filter(x=>x.currency===currency),people=investors.filter(x=>x.currency===currency);
                     return '<section class="content-panel"><h3>'+e(currency||t('دون اتفاقية','No agreement'))+'</h3>'+
                         (cash.length?table([t('نوع الصندوق','Fund type'),t('الاسم','Name'),t('الشركة المالكة','Owner company'),
-                        t('العملة','Currency'),t('النقد المرحّل','Posted cash'),t('تخصيص لمستثمر (اختياري)','Investor assignment (optional)')],cash.map(cashRow)):'')+
+                        t('العملة','Currency'),t('النقد المرحّل','Posted cash'),t('تخصيص لمستثمر (اختياري)','Investor assignment (optional)')],cash.flatMap(f=>f.custody===undefined?[cashRow(f)]:[cashRow(f),[t('عهدة المالك','Owner custody'),t('صندوق المستثمرين المركزي','Central investor fund'),'—',value(f.currency),value(f.custody),'—']])):'')+
                         (people.length?table([t('النوع','Type'),t('الاسم','Name'),t('المودع','Deposited'),t('المصروف','Spent'),
                         t('الأصل المسترد','Principal recovered'),t('المعاد للتمويل','Released for reuse'),t('المحجوز','Reserved'),t('المتاح للتمويل','Available'),
                         t('طلبات لم تُصرف','Unpaid requests'),t('التفاصيل','Details')],people.map(investorRow)):'')+'</section>';

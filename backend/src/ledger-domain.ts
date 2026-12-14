@@ -89,7 +89,7 @@ export async function journal(c: any, cipher: any, s: any, co: string, date: str
     return id;
 }
 export async function post(c: any, s: any, id: string) { const r = (await c.query('select *,effective_on::text effective_date from ab.finance_journals where id=$1 for update', [id])).rows[0]; requireOk(r && r.status === 'Draft', 409, 'invalidTransition'); await open(c, r.company_id, r.effective_date); await c.query("update ab.finance_journals set status='Posted',approved_by=$2,posted_at=now()where id=$1", [id, s.user_id]); }
-export async function reverse(c: any, cipher: any, s: any, key: string, date: string, reason: string) { const j = (await c.query('select * from ab.finance_journals where id=$1', [key])).rows[0]; requireOk(j && j.status === 'Posted', 422, 'invalidReference'); requireOk(!/^investor-cash-(receipt|refund):/.test(j.source_key),409,'linkedFundingCorrectionRequired'); requireOk(!(await c.query('select 1 from ab.finance_journals where reversal_of=$1', [key])).rowCount, 409, 'duplicate'); const rows = (await c.query('select * from ab.finance_entries where journal_id=$1', [key])).rows; return journal(c, cipher, s, j.company_id, date, j.currency, 'reverse:' + key, rows.map((r: any) => ({ companyId: r.company_id, chartId: r.chart_id, currency: r.currency, debit: r.credit, credit: r.debit })), { reason, originalId: key, ...reversalCostCentre(cipher.open(j.payload_cipher),j.company_id) }, true, key); }
+export async function reverse(c: any, cipher: any, s: any, key: string, date: string, reason: string) { const j = (await c.query('select * from ab.finance_journals where id=$1', [key])).rows[0]; requireOk(j && j.status === 'Posted', 422, 'invalidReference'); requireOk(!/^(investor-cash-(receipt|refund)|principal-settlement|principal-direct):/.test(j.source_key),409,'linkedFundingCorrectionRequired'); requireOk(!(await c.query('select 1 from ab.finance_journals where reversal_of=$1', [key])).rowCount, 409, 'duplicate'); const rows = (await c.query('select * from ab.finance_entries where journal_id=$1', [key])).rows; return journal(c, cipher, s, j.company_id, date, j.currency, 'reverse:' + key, rows.map((r: any) => ({ companyId: r.company_id, chartId: r.chart_id, currency: r.currency, debit: r.credit, credit: r.debit })), { reason, originalId: key, ...reversalCostCentre(cipher.open(j.payload_cipher),j.company_id) }, true, key); }
 export async function evidence(c: any, m: any, co: string, id: string, clean = true) {
     requireOk(m.company.canFiles() || m.bank.can('view_documents', co));
     const r = (await c.query('select v.scan_status,d.company_id,b.company_id bank_company from ab.document_versions v join ab.documents d on d.id=v.document_id left join ab.bank_accounts b on b.id=d.bank_account_id where v.id=$1', [id])).rows[0];
@@ -125,13 +125,42 @@ export async function linkInvoice(c: any, cipher: any, m: any, s: any, id: strin
     await c.query('insert into ab.finance_invoice_links(id,tenant_id,company_id,invoice_id,item_id,issued_on,source_key,created_by)values($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), s.tenant_id, i.company_id, id, it.id, date, key, s.user_id]);
     const ar = await resolve(c, i.company_id, i.currency, it.data.receivableId), income = await resolve(c, i.company_id, i.currency, it.data.revenueId);
     requireOk(ar.kind === 'asset' && ['income', 'liability'].includes(income.kind), 422, 'accountMappingRequired');
-    const rate = L.units(it.data.taxRate || '0'), tax = rate ? (L.units(i.amount) * rate + (100000n + rate) / 2n) / (100000n + rate) : 0n, lines = [line(ar, L.units(i.amount)), line(income, -(L.units(i.amount) - tax))];
+    let principal=0n;
+    if(i.kind==='finance'&&i.contract_id&&(await c.query("select to_regclass('ab.investor_funding_requests') ok")).rows[0].ok){
+        const funding=(await c.query(`select f.amount::text,f.terms_cipher from ab.vehicles v
+          join ab.investor_funding_requests f on f.request_id=v.request_id
+          join ab.vehicle_funds u on u.request_id=f.request_id
+          join ab.investor_agreements a on a.id=f.agreement_id and a.company_id is null
+          where v.id=$1 and v.company_id=$2`,[i.vehicle_id,i.company_id])).rows[0];
+        if(funding){
+            requireOk(!cipher.open(i.payload_cipher).rescheduleNumber,409,'historicalAccountingReviewRequired');
+            const schedule=(await c.query(`select id,amount::text from ab.vehicle_invoices
+              where contract_id=$1 and vehicle_id=$2 and kind='finance' order by due_on,invoice_number`,[i.contract_id,i.vehicle_id])).rows;
+            const sum=(items:any[]):bigint=>items.reduce((n:bigint,x:any)=>n+L.units(x.amount),0n);
+            const prior=sum(schedule.slice(0,schedule.findIndex((x:any)=>x.id===id))),total=sum(schedule);
+            const funded:bigint=L.units(funding.amount);
+            requireOk(total>=funded&&total>0n,409,'historicalAccountingReviewRequired');
+            const proRata=cipher.open(funding.terms_cipher).principalRecoveryMethod==='pro_rata';
+            const cumulative=(n:bigint)=>proRata?n*funded/total:n<funded?n:funded;
+            principal=cumulative(prior+L.units(i.amount))-cumulative(prior);
+        }
+    }
+    const taxable:bigint=L.units(i.amount)-principal;
+    const rate = L.units(it.data.taxRate || '0'), tax = rate ? (taxable * rate + (100000n + rate) / 2n) / (100000n + rate) : 0n;
+    const lines=[line(ar,L.units(i.amount))];
+    if(taxable>tax)lines.push(line(income,-(taxable-tax)));
+    if(principal){
+        const cfg=await config(c,cipher,i.company_id);
+        const source=await chart(c,i.company_id,i.currency,cfg.custodyAccountId,'asset');
+        requireOk(source.id!==ar.id,422,'fundingPrincipalMappingRequired');
+        lines.push(line(source,-principal));
+    }
     if (tax) {
         const taxAccount = await resolve(c, i.company_id, i.currency, it.data.taxAccountId);
         requireOk(taxAccount.kind === 'liability', 422, 'accountMappingRequired');
         lines.push(line(taxAccount, -tax));
     }
-    await journal(c, cipher, s, i.company_id, date, i.currency, 'invoice:' + id, lines, { invoiceId: id, itemId: it.id, taxRate: it.data.taxRate || '0', taxAmount: L.money(tax) });
+    await journal(c, cipher, s, i.company_id, date, i.currency, 'invoice:' + id, lines, { invoiceId: id, itemId: it.id, principal:L.money(principal), taxRate: it.data.taxRate || '0', taxAmount: L.money(tax) });
     return id;
 }
 export async function custody(c: any, co: string, holder: string, currency: string, receipt?: string, kind = 'cash') { return (await c.query('select r.id,r.reference,r.item_id,r.kind,sum(m.amount)::text amount,min(m.created_at) since from ab.finance_custody_moves m join ab.finance_receipts r on r.id=m.receipt_id where m.company_id=$1 and m.holder_id=$2 and m.currency=$3 and r.kind=$5 and($4::uuid is null or r.id=$4)group by r.id having sum(m.amount)>0 order by min(m.created_at),r.id', [co, holder, currency, receipt || null, kind])).rows; }

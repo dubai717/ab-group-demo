@@ -14,6 +14,13 @@ export async function centralCashFund(c:any,lockSelection=false){
 
 export async function designateCentralCashFund(c:any,s:any,companyId:string,fundId:string){
  await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+key]);
+ if((await c.query("select to_regclass('ab.investor_custody') ok")).rows[0].ok){
+  const current=await centralCashFund(c);
+  if(current&&current.id!==fundId){
+   await lockCentralCash(c,current.id);
+   requireOk(!(await c.query('select 1 from ab.investor_custody where fund_id=$1 limit 1',[current.id])).rowCount,409,'cashFundChanged');
+  }
+ }
  const f=(await c.query("select * from ab.finance_funds where id=$1 and company_id=$2 and active and kind='cash'",[fundId,companyId])).rows[0];
  requireOk(f,422,'invalidReference');
  const cash=await chart(c,companyId,f.currency,f.chart_id,'asset');

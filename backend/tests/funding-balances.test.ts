@@ -5,7 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
 import {investorToday} from '../src/investor-registry.js';
 
-for(const cash of [true,false])test((cash?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('cycle')?'Investor custody and cheque settlement '+mode:mode==='cash'?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+ const cash=mode!=='bank';
  const f=await personnelFixture();
  try{
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
@@ -20,8 +21,10 @@ for(const cash of [true,false])test((cash?'AED 100000 investor receipts above in
   async function seed(n:number,amount:string){
    const person=await f.req('POST','/api/investor-registry/profiles',{
     nameAr:n===2?'ثاني':'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
-    identityAuthority:'UAE',nationality:'AE',phone:'+97150000000'+n,address:'Synthetic'
+    identityAuthority:'UAE',nationality:'AE',phone:'+97150000000'+n,address:'Synthetic',
+    ...(mode.startsWith('cycle')&&n===2?{bankName:'Synthetic Bank',accountHolder:'Synthetic investor',accountNumber:'SYN-123456',iban:'AE070331234567890123456'}:{})
    });
+   if(mode.startsWith('cycle')&&n===2)await f.req('POST','/api/investor-registry/profiles/'+person.id+'/bank-approve',{revision:1,confirm:true});
    const doc=await f.req('POST','/api/documents',{userId:f.org.user,category:'contract',title:'Test agreement '+n,
     description:'Synthetic',date:investorToday(),name:'contract.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 test '+n).toString('base64')});
    const agreement=await f.req('POST','/api/investor-registry/agreements',{investorId:person.id,mode:'prefunded',
@@ -48,14 +51,138 @@ for(const cash of [true,false])test((cash?'AED 100000 investor receipts above in
   const fund=async(companyId:string,openingBalance:string)=>f.req('POST',ledger+'funds',{companyId,name:'Synthetic cash',kind:'cash',
    holderId:f.org.user,chartId:f.accounts.cash.charts[companyId],currency:'AED',ceiling:'60000',threshold:'100',
    openingBalance,openingEquityId:f.accounts.equity.charts[companyId],effectiveOn:date});
-  const central=await fund(f.co1,cash?'0':'20000'),local=await fund(f.co2,'0');
+  const cross=mode==='cycle-cross',fundOwner=cross?f.co2:f.co1;
+  const central=await fund(fundOwner,cash?'0':'20000'),local=await fund(cross?f.co1:f.co2,'0');
   if(cash){
    const missing=await f.req('GET',ledger+'investors/'+first+'/cash-receipts');
    assert.equal(missing.groupConfigured,false);
    assert.deepEqual(missing.funds,[]);
   }
-  await f.req('POST',ledger+'funds/central',{companyId:f.co1,fundId:central.id});
+  await f.req('POST',ledger+'funds/central',{companyId:fundOwner,fundId:central.id});
   const pathFor=(id:string)=>ledger+'investors/'+id+'/cash-receipts';
+  if(mode.startsWith('cycle')){
+   await f.admin.query(await readFile('docs/proposals/investor-principal-settlement.review-only.sql','utf8'));
+   await f.req('POST',pathFor(first),{date:investorToday(),actionId:crypto.randomUUID(),amount:'3000',confirm:true});
+  }
+  if(mode.startsWith('cycle')){
+
+   const at=investorToday(),viewSecond=()=>f.req('GET',pathFor(second));
+   const receipt={actionId:crypto.randomUUID(),amount:'100000',date:at,confirm:true};
+   const result=await f.req('POST',pathFor(second),receipt);
+   assert.deepEqual(await f.req('POST',pathFor(second),receipt),result);
+   const check=async(cash:number,custody:number,liability:number,total=100000)=>{
+    const {statement,funds}=await viewSecond(),p=statement.principal[0];
+    assert.deepEqual([+funds[0].posted,+p.custody,+(p.companies[0]?.amount||0),+p.remaining],[cash,custody,liability,total]);
+    const balances=(await f.admin.query(`select ch.kind,ch.code,sum(e.credit-e.debit)::text value
+      from ab.finance_entries e join ab.finance_chart ch on ch.id=e.chart_id
+      left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id
+      where (o.status='Approved' or j.status='Posted') and (ch.kind='income' or ch.code like 'IF-%' or ch.id=any($1::uuid[])) group by ch.kind,ch.code`,[[f.accounts.dueto.charts[f.co1],f.accounts.duefrom.charts[f.co2]]])).rows;
+    assert.equal(+(balances.find((x:any)=>x.kind==='liability')?.value||0),liability);
+    if(cross)assert.equal(+(balances.find((x:any)=>x.kind==='asset')?.value||0),0);
+    assert.equal(balances.filter((x:any)=>x.kind==='income').length,0);
+    assert.equal(+(await f.req('GET',pathFor(first))).statement.principal[0].remaining,3000);
+   };
+   await check(103000,100000,0);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-%'")).rowCount,0);
+   assert.equal((await viewSecond()).statement.rows[0].journal,undefined);
+   const {id}=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',
+    financeType:'investor',investorId:second,approximateValue:'20000',expectedFunding:'20000',months:3,expectedMonthly:'6666.67',currency:'AED'});
+   const path='/api/vehicle-requests/'+id,pay=path+'/investor-deposited-cash';
+   await f.req('POST',path+'/funding-decision',{decision:'approve',revision:1});
+   const delivery={date:at,receiverId:a.id,cashFundId:central.id,evidence:'Synthetic delivery'},k=crypto.randomUUID();
+   const paid=await f.req('POST',pay,delivery,200,k);
+   assert.deepEqual(await f.req('POST',pay,delivery,200,k),paid);
+   await check(83000,80000,20000);
+   await f.login(a.username,a.password);
+   await f.req('POST','/api/vehicle-funds/'+paid.id+'/receive',{confirm:true,receivedAmount:'20000'});
+   await f.login();
+   const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;
+   const vehicle=await f.register(id,{vehicleType:'Truck',emirate,plate:'TEST-041',insuranceExpiresOn:'2027-12-01'});
+   const proofId=await f.file(vehicle.id,'ownership');
+   await f.file(vehicle.id,'insurance');
+   await f.req('POST','/api/vehicles/'+vehicle.id+'/activate-registration',{revision:1,confirm:true});
+   const terms=security(f.secret.key).open((await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[id])).rows[0].payload_cipher);
+   await f.contract(vehicle.id,{principal:'20000',total:terms.installmentTotal,serviceMonthly:terms.registrationMonthlyFee||'0'});
+   await f.req('POST','/api/vehicle-funds/'+paid.id+'/settle',{used:'20000',returned:'0',vehicleId:vehicle.id,fileId:proofId,reason:'Synthetic handover'});
+   const bill=(await f.read(vehicle.id)).invoices.filter((i:any)=>i.kind==='finance').sort((x:any,y:any)=>x.dueOn.localeCompare(y.dueOn))[0];
+   await f.req('POST',ledger+'invoices/adopt',{invoiceId:bill.id,itemId:f.items.loan,issuedOn:at,confirmHistoricalClassification:true});
+   const collect=async(number:string)=>f.collection('3000',{method:'cheque',vehicleId:vehicle.id,receivedOn:at,
+    cheque:{bankAccountId:bank.id,number,beneficiary:'Synthetic customer',issuedOn:at,dueOn:at}});
+   const resolve=(ch:any,outcome:string)=>f.req('POST',ledger+'cheques/'+ch.chequeId+'/resolve',
+    {outcome,effectiveOn:at,bankConfirmation:'Synthetic confirmation',reason:'Synthetic bank statement'});
+   const bad=await collect('RT-041');
+   const funding=(await viewSecond()).statement.splits[0].fundingId;
+   const release='/api/investor-registry/funding/'+funding+'/release';
+   const data={amount:'3000',effectiveOn:at,documentVersionId:await f.proof(),reason:'Synthetic actual cash transfer',confirm:true};
+   await f.req('POST',release,data,409);
+   await resolve(bad,'Returned');
+   await f.req('POST',release,data,409);
+   const reversed=await collect('REVERSE-041');
+   await resolve(reversed,'Collected');
+   await resolve(reversed,'Returned');
+   await f.req('POST',release,data,409);
+   await check(83000,80000,20000);
+   const good=await collect('OK-041');
+   await check(83000,80000,20000);
+   await resolve(good,'Collected');
+   await check(83000,80000,20000);
+   const view=(await viewSecond()).statement;
+   assert.equal(+view.splits[0].principal,3000);
+   assert.equal(view.rows.filter((r:any)=>r.kind==='collection').length,1);
+   await f.req('POST',release,{...data,amount:'3001'},409);
+   await f.admin.query(`create function ab.fail_settlement() returns trigger language plpgsql as $$
+    begin raise exception 'synthetic rollback' using errcode='23514';end $$;
+    create trigger fail_transfer before insert on ab.investor_principal_releases for each row execute function ab.fail_settlement()`);
+   await f.req('POST',release,data,422);
+   await f.admin.query('drop trigger fail_transfer on ab.investor_principal_releases');
+   await check(83000,80000,20000);
+   const key=crypto.randomUUID(),transfer=await f.req('POST',release,data,200,key);
+   assert.deepEqual(await f.req('POST',release,data,200,key),transfer);
+   assert.deepEqual(await f.req('POST',release,data),transfer);
+   await check(86000,83000,17000);
+   const closing=(await viewSecond()).statement;
+   assert.equal(+closing.totals[0].available,83000);
+   assert.deepEqual(closing.rows.filter((r:any)=>r.kind==='release'&&r.operationId&&r.allocations.length).map((r:any)=>r.collectionReferences),[['OK-041']]);
+   assert.equal(closing.rows.filter((r:any)=>r.kind==='cheque'&&r.status==='Returned').length,2);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'principal-settlement:%'")).rowCount,0);
+   assert.equal((await f.admin.query("select id from ab.finance_operations where reference like 'principal-settlement:%'")).rowCount,1);
+   const back=pathFor(second).replace('cash-receipts','cash-refunds');
+   const refund={...receipt,actionId:crypto.randomUUID(),amount:'1000'};
+   const payment=await f.req('POST',back,refund);
+   assert.deepEqual(await f.req('POST',back,refund),payment);
+   await check(85000,82000,17000,99000);
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-%'")).rowCount,0);
+   const history=await f.admin.query('select kind from ab.investor_custody where investor_id=$1 order by created_at',[second]);
+   assert.deepEqual(history.rows.map((x:any)=>x.kind),['receipt','funding','release','refund']);
+   for(const kind of ['profit','profitability','vat','vouchers','collections']){
+    const report=await f.req('GET',ledger+'reports?companies='+f.co1+'&from=2026-01-01&to='+at+'&kind='+kind);
+    assert.doesNotMatch(JSON.stringify(report),/ICR-|ICF-/);
+    if(['profit','profitability','vat','vouchers'].includes(kind))assert.equal(report.rows.length,0);
+   }
+   const agreementURL='/api/investors/agreements/'+agreements.get(second);
+   const agreement=await f.req('GET',agreementURL);
+   const capitalChartId=(await f.admin.query("select id from ab.finance_chart where company_id=$1 and code like 'IF-%'",[f.co1])).rows[0].id;
+   await f.req('POST',agreementURL+'/accounting',{companyId:f.co1,revision:agreement.revision,
+    capitalChartId,returnsChartId:f.accounts.payable.charts[f.co1],returnsCounterpartChartId:f.accounts.expense.charts[f.co1],
+    capitalItemId:f.items.loan,returnsItemId:f.items.commission,accountingBasis:'Synthetic investor settlement accounts'});
+   const direct={kind:'capital_refund',fundingRequestId:funding,amount:'3000',issuedOn:at,reason:'Synthetic direct settlement'};
+   await f.req('POST',agreementURL+'/payouts',direct,409);
+   const next=await collect('DIRECT-041');
+   await resolve(next,'Collected');
+   const {voucherId}=await f.req('POST',agreementURL+'/payouts',direct);
+   const vouchers=ledger+'vouchers/';
+   await f.req('POST',vouchers+voucherId+'/prepare',{bankAccountId:bank.id,chequeNumber:'DIRECT-PAY-041',
+    issuedOn:at,dueOn:at,documentVersionId:await f.proof()});
+   const approval=await f.req('POST',vouchers+'approval-preview',{ids:[voucherId],signedEvidence:true});
+   await f.req('POST',vouchers+'approval-confirm',{batchId:approval.id,digest:approval.digest,confirm:true});
+   await check(85000,82000,17000,99000);
+   const confirmation={effectiveOn:at,bankConfirmation:'Synthetic actual bank clearance'},once=crypto.randomUUID();
+   const cleared=await f.req('POST',vouchers+voucherId+'/settle',confirmation,200,once);
+   assert.deepEqual(await f.req('POST',vouchers+voucherId+'/settle',confirmation,200,once),cleared);
+   await check(85000,82000,14000,96000);
+   await f.req('POST',release,{...data,documentVersionId:await f.proof()},409);
+   return;
+  }
   if(cash){
    for(const [id,amount] of [[first,'50000'],[second,'3000']]){
     const path=pathFor(id),view=await f.req('GET',path),[fund]=view.funds;

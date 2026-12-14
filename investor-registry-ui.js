@@ -11,7 +11,11 @@
  const field=(name,ar,en,value='',type='text',required=true,options)=>({name,ar,en,value,type,required,options});
  const stateName=s=>({Active:t('نشط','Active'),Suspended:t('موقوف','Suspended'),Inactive:t('موقوف','Inactive'),Terminated:t('منتهٍ','Terminated'),Draft:t('مسودة','Draft'),Approved:t('معتمد','Approved')})[s]||s;
  function sync(){if(actor!==ABCentral.actor?.id){actor=ABCentral.actor?.id;clearThumbnails();rows=selected=null;profileDrafts=[];error='';loading=false;actionBusy=false;showArchived=false;}}
- function financialError(error){const words={investorBankIncomplete:['أكمل بيانات البنك وصاحب الحساب ورقم الحساب وIBAN قبل الاعتماد والصرف.','Complete bank, account holder, account number and IBAN before approval and payout.'],investorBankApprovalRequired:['يجب اعتماد بيانات البنك من ملف المستثمر قبل الصرف.','Approve bank details in the investor profile before payout.'],investorPayoutBankChanged:['تغيرت بيانات البنك بعد إعداد السند؛ ألغ السند وأعد إعداده بعد الاعتماد.','Bank details changed after voucher preparation; cancel and recreate it after approval.'],duplicateInvestorDocument:['هذا المستند موجود مسبقاً في ملف المستثمر.','This document is already in the investor profile.'],investorActualFundsRequired:['الرصيد الفعلي المتاح لا يكفي لهذا التخصيص. لا يُعتبر التعهد أو إثبات التحويل إيداعاً.','Actual available capital is insufficient. A commitment or transfer proof is not a deposit.'],investorInsufficientEligibleBalance:['المبلغ يتجاوز الرصيد المتاح المستحق للسحب.','Amount exceeds the available eligible withdrawal balance.'],ownerConfirmationRequired:['لم يؤكد المالك هذا التخصيص؛ لم تُسجل حركة مالية.','Owner confirmation is required; no financial movement was saved.'],signedInvestorVersionUnavailable:['مستند الإصدار الساري غير متاح للتمويلات الجديدة. تبقى التمويلات السابقة محفوظة.','The current signed version is unavailable for new funding; prior financing is retained.'],approvedInvestorVersionRequired:['اعتمد إصداراً سارياً قبل التمويل الجديد.','Approve an effective version before new funding.'],releasedPrincipalAlreadyReserved:['لا يمكن عكس الحركة لأن المبلغ أعيد تخصيصه أو حجزه؛ يلزم استكمال تسوية مصادره أولاً.','This amount has been reallocated or reserved; settle those sources before reversal.'],collectedPrincipalInsufficient:['المبلغ يتجاوز الأصل المحصل غير المصروف وغير المعاد تخصيصه.','Amount exceeds recovered principal not already paid or released.'],registrationFeeInvoiceRequired:['اختر فاتورة التسجيل لهذا التمويل بالمبلغ الأساسي والعملة الصحيحين.','Choose this financing registration invoice with the correct base amount and currency.'],unrecoveredPrincipal:['لم يُسترد أصل التمويل بالكامل؛ لا يمكن إغلاقه بهذه التسوية.','Principal is not fully recovered; this financing cannot be settled yet.'],currentDateRequired:['اختر تاريخ اليوم للحركة الجديدة؛ السجلات السابقة لا تتغير.','Use today for the new movement; prior records stay unchanged.'],investorInactive:['ملف المستثمر موقوف أو منتهٍ؛ التمويل الجديد غير متاح.','The investor is suspended or terminated; new funding is unavailable.']};return words[error.message]?Error(t(...words[error.message])):error;}
+ function financialError(error){const words={
+ settlementBankRequired:['اختر حساب الشركة الذي استلم التحصيل الفعلي.','Choose the company account that received the cleared payment.'],
+ historicalAccountingReviewRequired:['راجع ربط قيد التمويل الأصلي قبل التسوية.','Review the original funding entry before settlement.'],
+ linkedFundingCorrectionRequired:['تتطلب الحركة المرتبطة تصحيحًا محاسبيًا موثّقًا.','A linked transaction needs a documented accounting correction.'],
+ investorBankIncomplete:['أكمل بيانات البنك وصاحب الحساب ورقم الحساب وIBAN قبل الاعتماد والصرف.','Complete bank, account holder, account number and IBAN before approval and payout.'],investorBankApprovalRequired:['يجب اعتماد بيانات البنك من ملف المستثمر قبل الصرف.','Approve bank details in the investor profile before payout.'],investorPayoutBankChanged:['تغيرت بيانات البنك بعد إعداد السند؛ ألغ السند وأعد إعداده بعد الاعتماد.','Bank details changed after voucher preparation; cancel and recreate it after approval.'],duplicateInvestorDocument:['هذا المستند موجود مسبقاً في ملف المستثمر.','This document is already in the investor profile.'],investorActualFundsRequired:['الرصيد الفعلي المتاح لا يكفي لهذا التخصيص. لا يُعتبر التعهد أو إثبات التحويل إيداعاً.','Actual available capital is insufficient. A commitment or transfer proof is not a deposit.'],investorInsufficientEligibleBalance:['المبلغ يتجاوز الرصيد المتاح المستحق للسحب.','Amount exceeds the available eligible withdrawal balance.'],ownerConfirmationRequired:['لم يؤكد المالك هذا التخصيص؛ لم تُسجل حركة مالية.','Owner confirmation is required; no financial movement was saved.'],signedInvestorVersionUnavailable:['مستند الإصدار الساري غير متاح للتمويلات الجديدة. تبقى التمويلات السابقة محفوظة.','The current signed version is unavailable for new funding; prior financing is retained.'],approvedInvestorVersionRequired:['اعتمد إصداراً سارياً قبل التمويل الجديد.','Approve an effective version before new funding.'],releasedPrincipalAlreadyReserved:['لا يمكن عكس الحركة لأن المبلغ أعيد تخصيصه أو حجزه؛ يلزم استكمال تسوية مصادره أولاً.','This amount has been reallocated or reserved; settle those sources before reversal.'],collectedPrincipalInsufficient:['المبلغ يتجاوز الأصل المحصل غير المصروف وغير المعاد تخصيصه.','Amount exceeds recovered principal not already paid or released.'],registrationFeeInvoiceRequired:['اختر فاتورة التسجيل لهذا التمويل بالمبلغ الأساسي والعملة الصحيحين.','Choose this financing registration invoice with the correct base amount and currency.'],unrecoveredPrincipal:['لم يُسترد أصل التمويل بالكامل؛ لا يمكن إغلاقه بهذه التسوية.','Principal is not fully recovered; this financing cannot be settled yet.'],currentDateRequired:['اختر تاريخ اليوم للحركة الجديدة؛ السجلات السابقة لا تتغير.','Use today for the new movement; prior records stay unchanged.'],investorInactive:['ملف المستثمر موقوف أو منتهٍ؛ التمويل الجديد غير متاح.','The investor is suspended or terminated; new funding is unavailable.']};return words[error.message]?Error(t(...words[error.message])):error;}
  function investorSaveError(error,step){
   const details={
    csrfRequired:['تعذّر التحقق من جلسة الحفظ. سجّل الدخول مجددًا وراجع السجل قبل إعادة الحفظ.','Could not verify your save session. Sign in again and check the register before retrying.'],
@@ -135,37 +139,46 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
     :null;
   return AttachmentViewer.show([{name:doc?.original_name||t('مستند المستثمر','Investor document'),load:()=>blobFile(id),quarantineMessage:unavailable}]);
  }
- const groupCashLabel=currency=>t('صندوق التمويل النقدي — المجموعة — ','Cash financing fund — Group — ')+currency;
+ const groupCashLabel=currency=>t('صندوق المستثمرين المركزي — ','Central investor fund — ')+currency;
  const cashPath=id=>'ledger/investors/'+id+'/cash-receipts';
  const cashName=u=>t(u.nameAr,u.nameEn)||u.nameAr||u.nameEn||'—';
  function receiptBody(r){
   const lines=[
    [t('المستثمر','Investor'),cashName(r.investor)],[t('المبلغ','Amount'),r.amount+' '+r.currency],
    [t('تاريخ الاستلام','Received on'),r.date],[t('المرجع','Reference'),r.reference],
-   [t('الشركة','Company'),cashName(r.company)],[t('الصندوق','Cash fund'),r.groupFund?groupCashLabel(r.currency):r.fund],
+   ...(r.company?[[t('الجهة المسجّل لديها الصندوق','Fund ledger entity'),cashName(r.company)]]:[]),[t('الصندوق','Cash fund'),r.groupFund?groupCashLabel(r.currency):r.fund],
    [t('صاحب العهدة','Custodian'),cashName(r.holder)],[t('تأكيد الاستلام','Confirmed by'),cashName(r.confirmedBy)],
    [t('وقت التأكيد','Confirmed at'),WorkspaceUI.dateTime(r.createdAt)],
    [t('الاتفاقية / الإصدار','Agreement / version'),r.agreement+' / '+r.version],
-   [t('رقم القيد','Journal'),r.journal],[t('ملاحظة','Note'),r.note||'—']
+   ...(r.journal?[[t('رقم القيد','Journal'),r.journal]]:[]),[t('ملاحظة','Note'),r.note||'—']
   ];
-  return '<h2>'+t('سند قبض رأس مال نقدًا','Investor cash receipt')+' · '+e(r.receipt)+'</h2><dl>'+
+  return '<h2>'+t('إيصال استلام أموال مستثمر','Investor funds receipt')+' · '+e(r.receipt)+'</h2><dl>'+
    lines.map(([label,value])=>'<dt>'+e(label)+'</dt><dd><strong>'+e(value)+'</strong></dd>').join('')+'</dl>';
  }
  function showCashStatement(profile,{receipts,statement,funds},focus){
   const posted=focus&&statement.rows.find(r=>r.id===focus);
   const success=posted?'<p role="status"><strong>'+e(posted.kind==='receipt'
-   ?t('تم استلام رأس المال وترحيل القيد بنجاح','Capital received and journal posted')
-   :t('تم رد رأس المال وترحيل القيد بنجاح','Capital returned and journal posted'))+' · '+e(posted.reference)+'</strong></p>':'';
-  const balance=funds.map(f=>'<p>'+t('رصيد صندوق المجموعة','Group cash balance')+' <bdi>'+e(f.posted+' '+f.currency)+'</bdi></p>').join('');
+   ?t('تم استلام رأس المال وتسجيل الحركة بنجاح','Capital received and recorded')
+   :t('تم رد رأس المال وتسجيل الحركة بنجاح','Capital returned and recorded'))+' · '+e(posted.reference)+'</strong></p>':'';
+  const balance=funds.map(f=>'<p>'+t('رصيد صندوق المستثمرين المركزي','Central investor fund balance')+' <bdi>'+e(f.posted+' '+f.currency)+'</bdi></p>').join('');
   const dialog=document.createElement('dialog');
   dialog.dataset.centerOwned='1';
   dialog.className='record-form-dialog investor-profile-form';
   dialog.style.width='min(94vw,960px)';
-  const labels={receipt:t('استلام رأس مال نقدًا','Cash capital received'),deposit:t('إيداع بنكي','Bank deposit'),
+  const labels={testVoid:t('ملغاة — اختبار','Cancelled — test'),cancelled:t('ملغاة','Cancelled'),receipt:t('استلام رأس مال نقدًا','Cash capital received'),deposit:t('إيداع بنكي','Bank deposit'),
    direct:t('رأس مال مباشر','Direct capital'),refund:t('رد رأس المال','Capital returned'),
    funding:t('صرف تمويل مركبة','Vehicle financing'),collection:t('تحصيل مرتبط بالمركبة','Vehicle collection'),
    delivery:t('تسوية عهدة التمويل','Funding custody settled'),expense:t('صرف للعميل أو نيابة عنه','Paid to or for customer'),
-   release:t('إتاحة أصل محصّل','Principal released')};
+   cheque:t('استلام شيك','Cheque received'),release:t('أصل مسترد إلى العهدة','Principal restored to custody')};
+  const position=(statement.principal||[]).map(p=>{
+   const metrics=[
+    [t('المبلغ بعهدة المالك','In owner custody'),p.custody],
+    ...(p.companies.length?p.companies.map(c=>[t('التزام شركة','Company liability')+' · '+cashName(c),c.amount]):[[t('التزامات الشركات','Company liabilities'),'0.000']]),
+    [t('إجمالي أصل المال المتبقي للمستثمر','Total remaining investor principal'),p.remaining]
+   ];
+   return '<section class="record-section"><dl class="investor-funding-overview">'+metrics.map(([label,value])=>
+    '<dt>'+e(label)+'</dt><dd><strong><bdi>'+e(value+' '+p.currency)+'</bdi></strong></dd>').join('')+'</dl></section>';
+  }).join('');
   const summary=statement.totals.map(x=>`<section><h3>${e(x.currency)}</h3><dl class="investor-funding-overview">${[
    [t('رأس المال المستلم','Capital received'),x.received],[t('المردود','Returned'),x.returned],
    [t('المصروف للتمويل','Financed'),x.spent],[t('المحجوز للتمويل','Reserved'),x.reserved],
@@ -173,20 +186,26 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
   ].map(([key,value])=>'<dt>'+key+'</dt><dd><bdi>'+e(value)+'</bdi></dd>').join('')}</dl></section>`).join('');
   const entries=statement.rows.map(r=>{
    const index=r.kind==='receipt'?receipts.findIndex(x=>x.id===r.id):-1;
+   const split=r.kind==='funding'&&statement.splits?.find(x=>x.requestId===r.requestId);
+   const status=r.status==='Returned'?t('مرتجع','Returned'):r.status==='Collected'?t('محصّل','Cleared'):t('بانتظار التحصيل','Pending clearance');
    const linked=r.request?[t('الطلب','Request')+' '+r.request,t('ملف العميل','Customer file')+' '+r.customerFile,
     r.vehicleType,r.vehicleFile,r.plate,r.financingReference!==r.reference?r.financingReference:''].filter(Boolean).join(' · '):'';
    const effect=r.effect==='0'?t('دون تغيير','No change'):(r.effect.startsWith('-')?'':'+')+r.effect;
-   return `<article class="record-section"><strong>${e(r.date)} · ${e(labels[r.kind])} · <bdi>${e(r.amount+' '+r.currency)}</bdi></strong>
-    <p>${t('الأثر على الرصيد','Balance impact')} <bdi>${e(effect)}</bdi> · ${e(r.reference||'—')}</p>
-    ${r.kind==='receipt'?'<p>'+t('رقم القيد','Journal number')+' '+e(r.journal)+' · '+t('نفّذ القبض','Received by')+' '+e(r.confirmedBy?cashName(r.confirmedBy):r.createdBy)+' · '+e(WorkspaceUI.dateTime(r.createdAt))+'</p>':''}
+   return `<article class="record-section"><strong>${e(r.date)} · ${e(r.directPayment?t('رد مباشر من الشركة للمستثمر','Direct company payment to investor'):labels[r.kind])} · <bdi>${e(r.amount+' '+r.currency)}</bdi></strong>
+    ${r.kind==='cheque'?'<p>'+e(status)+'</p>':''}
+    ${split?'<p>'+e(t('الأصل المحصّل','Principal collected')+' '+split.principal+' · '+t('حصة الرسوم','Fee share')+' '+split.fees+' · '+t('حصة العوائد','Yield share')+' '+split.yield)+'</p>':''}
+    ${r.collectionReferences?.length?'<p>'+t('مراجع التحصيل المرتبطة','Linked collections')+' '+e(r.collectionReferences.join(' · '))+'</p>':''}
+    ${r.directPayment?'<p>'+t('خفض التزام الشركة وأصل المستثمر دون تغيير العهدة','Reduces company liability and principal, leaving custody unchanged')+'</p>':''}
+    <p>${t('الأثر على العهدة','Custody impact')} <bdi>${e(effect)}</bdi> · ${e(r.reference||'—')}</p>
+    ${r.kind==='receipt'?'<p>'+(r.journal?t('رقم القيد','Journal number')+' '+e(r.journal)+' · ':'')+t('نفّذ القبض','Received by')+' '+e(r.confirmedBy?cashName(r.confirmedBy):r.createdBy)+' · '+e(WorkspaceUI.dateTime(r.createdAt))+'</p>':''}
     ${linked?'<p>'+e(linked)+'</p>':''}
     ${r.investor?'<p>'+e(cashName(r.investor))+'</p>':''}
-    ${index<0?'':`<details ${focus===r.id?'open':''}><summary>${t('سند القبض','Receipt')}</summary>
-     ${receiptBody(receipts[index])}<button type="button" class="secondary-btn" data-print="${index}">${t('طباعة السند','Print receipt')}</button></details>`}
+    ${index<0?'':`<details ${focus===r.id?'open':''}><summary>${t('إيصال الاستلام','Receipt')}</summary>
+     ${receiptBody(receipts[index])}<button type="button" class="secondary-btn" data-print="${index}">${t('طباعة الإيصال','Print receipt')}</button></details>`}
    </article>`;
   }).join('');
-  dialog.innerHTML='<h2>'+t('كشف حساب المستثمر','Investor statement')+' · '+e(cashName(profile))+'</h2>'+success+balance+summary+
-   '<p>'+t('تسوية العهدة لا تخصم التمويل مرة أخرى. لا يزيد التحصيل المتاح إلا عند إتاحة الأصل.','Custody settlement does not debit financing again. Collections increase available funds only when principal is released.')+'</p>'+
+  dialog.innerHTML='<h2>'+t('كشف حساب المستثمر','Investor statement')+' · '+e(cashName(profile))+'</h2>'+success+position+balance+summary+
+   '<p>'+t('استلام الشيك وتحصيله لا يغيّران العهدة. تزيد العهدة عند تنفيذ تحويل الأصل من الشركة.','Custody settlement does not debit financing again. Collections increase available funds only when principal is released.')+'</p>'+
    (entries||'<p>'+t('لا توجد حركات.','No movements.')+'</p>')+
    '<button type="button" class="secondary-btn" data-dismiss>'+t('إغلاق','Close')+'</button>';
   dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
@@ -246,7 +265,7 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
   const info=document.createElement('p');
   info.className='full';
   info.textContent=[refund?t('المتاح للرد','Available for return')+' '+limit+' '+fund.currency:'',
-   t('رصيد صندوق المجموعة','Group cash balance')+' '+fund.posted+' '+fund.currency,
+   t('رصيد صندوق المستثمرين المركزي','Central investor fund balance')+' '+fund.posted+' '+fund.currency,
    t('صاحب العهدة','Custodian')+' '+cashName(fund.holder)].filter(Boolean).join(' · ');
   form.prepend(info);
   form.querySelector('[type=submit]').textContent=refund?t('تأكيد رد رأس المال','Confirm capital return'):t('تأكيد الاستلام','Confirm receipt');
@@ -309,7 +328,9 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
  function bind(){const host=document.getElementById('investor-registry');if(!host)return;RegisterView.bind(host,render);
  const profileWindow=document.getElementById('investor-profile-window');if(profileWindow){FloatingRecords.open(profileWindow,{close:()=>{selected=null;render();}});RegisterView.bind(profileWindow,render);const items=[...profileWindow.querySelectorAll('[data-investor-thumb]')].map(host=>{const d=selected.documents.find(d=>d.version_id===host.dataset.investorThumb);host.tabIndex=0;host.setAttribute('role','button');host.setAttribute('aria-label',t('عرض ','View ')+d.original_name);host.onclick=()=>documentFile(d.version_id);host.onkeydown=event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();host.click();}};return {host,id:d.version_id,name:d.original_name,mime:d.mime,size:Number(d.size),load:()=>blobFile(d.version_id),available:!d.withdrawn&&d.scan_status==='clean'};}).filter(i=>i.available);stopThumbnails=AttachmentViewer.thumbnails(profileWindow,items);}[host,profileWindow].filter(Boolean).forEach(container=>container.querySelectorAll('[data-investor-registry]').forEach(b=>b.onclick=async()=>{if(actionBusy)return;actionBusy=true;for(const n of document.querySelectorAll('[data-investor-registry]')){n.disabled=true;n.dataset.profileBusy='1';}try{await handle(b.dataset.investorRegistry,b.dataset.id);}catch(err){error=err.message;render();}finally{actionBusy=false;for(const n of document.querySelectorAll('[data-profile-busy]')){n.disabled=false;delete n.dataset.profileBusy;}if(ABCentral.viewAs?.readOnly)ViewAsUI.bind();}}));}
  const movementName=kind=>({capital_deposit:t('إيداع رأس مال','Capital deposit'),funding_reservation:t('حجز لتمويل','Funding reservation'),vehicle_funding:t('تخصيص وصرف تمويل','Vehicle funding'),installment_collection:t('تحصيل قسط — أصل وعائد وفق الاتفاقية','Installment collection — principal/return per agreement'),principal_released:t('إعادة أصل محصل للرصيد المتاح','Collected principal released'),release_reversal:t('قيد عكسي لإعادة الأصل','Principal release reversal'),capital_refund:t('سحب رأس مال','Capital withdrawal'),returns_payout:t('صرف مستحقات وعوائد','Returns payout')})[kind]||kind;
- async function financialAction(action,agreement,fundingId){if(action==='reverse-release'){let uploaded;const dialog=investorForm(t('قيد عكسي موثق — لا يحذف الحركة الأصلية','Documented reversal — original movement retained'),[field('reason','سبب التصحيح','Correction reason','','textarea'),field('file','مستند التصحيح','Correction PDF/image','','file')],async(d,key)=>{if(!confirm(t('تأكيد عكس إعادة الأصل؟ يجب أن يبقى الرصيد المتاح غير سالب.','Confirm release reversal? Available capital must stay nonnegative.')))throw Error(t('لم يحفظ.','Not saved.'));if(!uploaded)uploaded=await upload(d.file,{companyId:agreement.companyId},key+':proof');await api('releases/'+fundingId+'/reverse','POST',{reason:d.reason,documentVersionId:uploaded.versionId,confirm:true},key);await InvestorUI.open(agreement.id);});fileAccept(dialog);return;}const funding=agreement.financings.find(f=>f.id===fundingId);if(!funding)throw Error('notFound');if(action==='registration-source'){const available=funding.installments.filter(i=>i.kind==='admin'&&VehiclePolicy.units(i.amount)===VehiclePolicy.units(funding.termsSnapshot.registrationBaseFee));investorForm(t('تحديد فاتورة التسجيل الفعلية لهذا التمويل','Select actual registration invoice for this financing'),[field('invoiceId','فاتورة التسجيل المطابقة للرسوم الأساسية','Registration invoice matching the base fee','','text',true,available.map(i=>({id:i.id,name:'#'+i.number+' — '+i.amount+' '+agreement.currency})))],async(d,key)=>{if(!confirm(t('تأكيد أن هذه الفاتورة هي رسوم التسجيل؟','Confirm this is the registration fee invoice?')))throw Error(t('لم يحفظ.','Not saved.'));await api('funding/'+fundingId+'/registration-source','POST',{...d,confirm:true},key);await InvestorUI.open(agreement.id);});return;}let uploaded;const release=action==='release-principal',fields=[...(release?[field('amount','الأصل المحصل المطلوب إعادته للمتاح','Collected principal to release',funding.capitalAvailable,'number'),field('effectiveOn','تاريخ الحركة','Effective date',today(),'date')]:[]),field('reason','سبب الإجراء','Reason','','textarea'),field('file','مستند الإجراء — PDF أو صورة','Supporting PDF/image','','file')],dialog=investorForm(release?t('إعادة أصل محصل — دون إنشاء قبض جديد','Release collected principal — no new receipt'):t('تسوية التمويل مع حفظ المستحقات والسجل','Settle financing; entitlements/history retained'),fields,async(d,key)=>{if(!confirm(t('تأكيد الإجراء المالي الموثق؟','Confirm the documented financial action?')))throw Error(t('لم يحفظ.','Not saved.'));if(!uploaded)uploaded=await upload(d.file,{companyId:agreement.companyId},key+':proof');const {file,...values}=d;await api('funding/'+fundingId+(release?'/release':'/settle'),'POST',{...values,documentVersionId:uploaded.versionId,confirm:true},key);await InvestorUI.open(agreement.id);});fileAccept(dialog);}
+ async function financialAction(action,agreement,fundingId){if(action==='reverse-release'){let uploaded;const dialog=investorForm(t('قيد عكسي موثق — لا يحذف الحركة الأصلية','Documented reversal — original movement retained'),[field('reason','سبب التصحيح','Correction reason','','textarea'),field('file','مستند التصحيح','Correction PDF/image','','file')],async(d,key)=>{if(!confirm(t('تأكيد عكس إعادة الأصل؟ يجب أن يبقى الرصيد المتاح غير سالب.','Confirm release reversal? Available capital must stay nonnegative.')))throw Error(t('لم يحفظ.','Not saved.'));if(!uploaded)uploaded=await upload(d.file,{companyId:agreement.companyId},key+':proof');await api('releases/'+fundingId+'/reverse','POST',{reason:d.reason,documentVersionId:uploaded.versionId,confirm:true},key);await InvestorUI.open(agreement.id);});fileAccept(dialog);return;}const funding=agreement.financings.find(f=>f.id===fundingId);if(!funding)throw Error('notFound');if(action==='registration-source'){const available=funding.installments.filter(i=>i.kind==='admin'&&VehiclePolicy.units(i.amount)===VehiclePolicy.units(funding.termsSnapshot.registrationBaseFee));investorForm(t('تحديد فاتورة التسجيل الفعلية لهذا التمويل','Select actual registration invoice for this financing'),[field('invoiceId','فاتورة التسجيل المطابقة للرسوم الأساسية','Registration invoice matching the base fee','','text',true,available.map(i=>({id:i.id,name:'#'+i.number+' — '+i.amount+' '+agreement.currency})))],async(d,key)=>{if(!confirm(t('تأكيد أن هذه الفاتورة هي رسوم التسجيل؟','Confirm this is the registration fee invoice?')))throw Error(t('لم يحفظ.','Not saved.'));await api('funding/'+fundingId+'/registration-source','POST',{...d,confirm:true},key);await InvestorUI.open(agreement.id);});return;}let uploaded;const release=action==='release-principal',companyId=agreement.companyId||funding.vehicle?.companyId;
+ const banks=(agreement.options?.depositBanks||[]).filter(b=>b.companyId===companyId);
+ const fields=[...(release&&!agreement.companyId&&banks.length?[field('bankAccountId','حساب الشركة الذي حُصّل فيه القسط','Company collection bank account','','text',true,banks)]:[]),...(release?[field('amount','الأصل المحصل المطلوب إعادته للمتاح','Collected principal to release',funding.capitalAvailable,'number'),field('effectiveOn','تاريخ الحركة','Effective date',today(),'date')]:[]),field('reason','سبب الإجراء','Reason','','textarea'),field('file','مستند الإجراء — PDF أو صورة','Supporting PDF/image','','file')],dialog=investorForm(release?t('تأكيد تحويل الأصل المحصّل إلى صندوق المستثمرين','Confirm principal transfer into investor custody'):t('تسوية التمويل مع حفظ المستحقات والسجل','Settle financing; entitlements/history retained'),fields,async(d,key)=>{if(!confirm(t('تأكيد الإجراء المالي الموثق؟','Confirm the documented financial action?')))throw Error(t('لم يحفظ.','Not saved.'));if(!uploaded)uploaded=await upload(d.file,{companyId:release?companyId:agreement.companyId},key+':proof');const {file,...values}=d;await api('funding/'+fundingId+(release?'/release':'/settle'),'POST',{...values,documentVersionId:uploaded.versionId,confirm:true},key);await InvestorUI.open(agreement.id);});fileAccept(dialog);}
  function bindVehicleRequest(form){
   if(!form||form.querySelector('[data-investor-request-preview]'))return;
   const {companyId:company,investorId:investor,financeType:finance,currency}=form.elements;

@@ -1,3 +1,4 @@
+import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
 import {centralCashDeposit,centralCashFund,designateCentralCashFund,postCentralCashDeposit} from './central-cash-fund.js';
@@ -654,6 +655,9 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await open(c, i.company_id, d.effectiveOn);
         const it = await item(c, cipher, m, i.item_id, i.company_id, true), ar = await resolve(c, i.company_id, i.currency, it.data.receivableId), income = await resolve(c, i.company_id, i.currency, it.data.revenueId), key = randomUUID();
         await c.query("insert into ab.vehicle_invoice_adjustments(id,tenant_id,company_id,invoice_id,kind,amount,payload_cipher,created_by)values($1,$2,$3,$4,'waiver',$5,$6,$7)", [key, s.tenant_id, i.company_id, i.id, d.amount, cipher.seal(d), s.user_id]);
+        const original=(await c.query("select payload_cipher from ab.finance_journals where company_id=$1 and source_key=$2 and status='Posted'",[i.company_id,'invoice:'+i.id])).rows[0];
+        // A waiver of financed principal needs a documented loss decision, not an income debit.
+        requireOk(!original||!L.units(cipher.open(original.payload_cipher).principal||'0'),409,'historicalAccountingReviewRequired');
         const rate = L.units(it.data.taxRate || '0'), originalTax = rate ? (L.units(i.amount) * rate + (100000n + rate) / 2n) / (100000n + rate) : 0n;
         const previous = (await c.query("select a.amount,j.payload_cipher from ab.vehicle_invoice_adjustments a left join ab.finance_journals j on j.source_key='credit:'||a.id::text and j.company_id=a.company_id and j.status='Posted'where a.invoice_id=$1 and a.id<>$2 and a.kind<>'writeoff'", [i.id, key])).rows;
         requireOk(previous.every((r: any) => !!r.payload_cipher), 409, 'priorAdjustmentAccountingReviewRequired');
@@ -1437,6 +1441,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const ch = (await c.query('select * from ab.finance_cheques where id=$1', [r.cheque_id])).rows[0];
         requireOk(!['Returned', 'Cancelled', 'Collected'].includes(ch.status), 409, 'invalidTransition');
         const it = await item(c, cipher, m, r.item_id, r.company_id, true), details = cipher.open(r.payload_cipher), payable = details.payableOverrideId ? await chart(c, r.company_id, r.currency, details.payableOverrideId) : await resolve(c, r.company_id, r.currency, it.data.payableId), operation = await bankPosting(c, cipher, m, s, { companyId: r.company_id, bankAccountId: r.bank_account_id, kind: 'payment', amount: r.amount, currency: r.currency, effectiveOn: d.effectiveOn, counterpartId: payable.id, chequeId: r.cheque_id, reference: 'voucher:' + r.id, reason: d.bankConfirmation, integrationRefs: { voucherId: r.id } });
+        await closeDirectPayment(c,cipher,m,s,r,details,d.effectiveOn);
         if (details.cardId && details.issuerCompanyId !== r.company_id) {
             need(m, 'settle', details.issuerCompanyId);
             await journal(c, cipher, s, details.issuerCompanyId, d.effectiveOn, r.currency, 'card-payment:' + r.id, [line(await chart(c, details.issuerCompanyId, r.currency, details.issuerLiabilityId), L.units(r.amount)), line(await chart(c, details.issuerCompanyId, r.currency, details.issuerDueFromAccountId), -L.units(r.amount))], { voucherId: r.id, intercompany: true });

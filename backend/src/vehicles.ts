@@ -1,3 +1,4 @@
+import {custodyReady,custodyBalance,recordCustody} from './investor-custody.js';
 import {directInvestorCashDetails,postDirectInvestorCash,investorFundingGuard,bindInvestorFundingAtHandover} from './investors.js';
 import {vehicleRegisterSummary} from './customer-workspace.js';
 import {serviceBillingProjection,dueMonthPolicy,serviceFeeAmendments} from './vehicle-service-billing.js';
@@ -269,10 +270,12 @@ export function registerVehicles(app:any,call:any,cipher:any,options:any){
  const staffOptions=await disbursementReceivers(c,m,cipher,r,p);
  const investorDepositedCashFunds=[];
  const investorAvailable=pin?V.money(await availableForRequest(c,cipher,r,p)):null;
+ const custody=pin&&await custodyReady(c);
  if(pin)for(const fund of cashFunds){
+  if(custody&&!fund.groupFund)continue;
   if(!eligibleInvestorFund(m,fund,staffOptions.receivers))continue;
   investorDepositedCashFunds.push({id:fund.id,name:fund.name,holderId:fund.holder_id,companyId:fund.company_id,
-   currency:p.currency,groupFund:!!fund.groupFund,dedicated:!!fund.dedicated,posted:V.money(await balance(c,fund.chart_id))});
+   currency:p.currency,groupFund:!!fund.groupFund,dedicated:!!fund.dedicated,posted:V.money(custody?await custodyBalance(c,fund.id):await balance(c,fund.chart_id))});
  }
  return {cashProofs,canPrepareCash,investorAvailable,directInvestorCash:canPrepareCash&&r.finance_type==='investor'?(direct?{nameAr:direct.nameAr,nameEn:direct.nameEn,ready:!!direct.capitalChartId||capitalAccounts.length>0,capitalAccounts,blocker:direct.capitalChartId||capitalAccounts.length?null:'investorAccountingMappingRequired'}:{ready:false,blocker:'investorFundingAcceptanceRequired'}):null,investorDepositedCashFunds,canDisburseDepositedCash:!!pin,cashFunds:canPrepareCash?cashFunds.map((f:any)=>({id:f.id,name:f.name,groupFund:!!f.groupFund})):[],cashDraft:cashDraftSupported(r,p)?await pendingCashDraft(c,r):null,cashPayments:await cashFundingOptions(c,m,r,p),registrationEmployees:staff.filter((e:any)=>m.state.users.some((u:any)=>u.id===e.user_id&&vehicleRight({...m,actor:u},'create',r.company_id))).map((e:any)=>({id:e.id,name:cipher.open(e.payload_cipher).nameAr||cipher.open(e.payload_cipher).nameEn})),financeType:r.finance_type,banks:banks.map((b:any)=>({id:b.id,name:b.accountName})),payments:(await c.query("select id,bank_account_id,amount::text,currency,effective_on::text,reference,cheque_id from ab.finance_operations o where company_id=$1 and kind='payment' and status='Approved' and currency=$2 and amount=$3 and not exists(select 1 from ab.vehicle_funds f where f.payment_operation_id=o.id) and not exists(select 1 from ab.vehicle_expense_payments f where f.operation_id=o.id)",[r.company_id,p.currency,p.expectedFunding])).rows.filter((o:any)=>banks.some((b:any)=>b.id===o.bank_account_id)),...staffOptions};}));
  const disbursementInput=z.object({cashJournalId:id.optional(),cashFundId:id.optional(),cashConfirmed:z.boolean().optional(),documentVersionId:id.optional(),registrationEmployeeId:id.optional(),receiverId:id,method:z.enum(['cash','cheque','transfer']),source:z.string().trim().min(1).max(240),date:day,paymentOperationId:id.optional(),evidence:text}).strict();
@@ -302,25 +305,30 @@ export function registerVehicles(app:any,call:any,cipher:any,options:any){
   const fund=(await cashDraftOptions(c,m,r,p,true)).find((item:any)=>item.id===d.cashFundId);
   requireOk(fund&&eligibleInvestorFund(m,fund,[{id:d.receiverId}]),403,'fundScopeDenied');
   const amountDue=V.units(p.expectedFunding);
-  requireOk(await balance(c,fund.chart_id)>=amountDue,422,'insufficientFund');
+  const ownerCustody=await custodyReady(c);
+  if(ownerCustody)requireOk(fund.groupFund,403,'fundScopeDenied');
+  requireOk((ownerCustody?await custodyBalance(c,fund.id,p.investorAgreementId,d.date):await balance(c,fund.chart_id))>=amountDue,422,'insufficientFund');
   requireOk(await depositedInvestorPin(c,p),409,'investorFundingAcceptanceRequired');
   requireOk(await availableForRequest(c,cipher,r,p,true)>=amountDue,409,'investorActualFundsRequired');
   await bindInvestorFundingAtHandover(c,cipher,m,s,r,p,false);
   await investorFundingGuard(c,cipher,r,d,true,true);
-  const journalId=await draftCashFunding(c,cipher,m,s,r,p,d,true);
+  const journalId=await draftCashFunding(c,cipher,m,s,r,p,d,true,ownerCustody);
   const crossCompany=fund.company_id!==r.company_id;
-  if(crossCompany){
+  if(crossCompany&&!ownerCustody){
    const j=(await c.query('select * from ab.finance_journals where id=$1 for update',[journalId])).rows[0];
    const {vehicleCashFunding:prepared}=cipher.open(j.payload_cipher);
    await postCentralVehicleCash(c,cipher,m,m,s,r,p,j,prepared,true);
   }
   await post(c,s,journalId);
+  if(ownerCustody)await recordCustody(c,cipher,s,{id:randomUUID(),fund,kind:'funding',journalId,
+   agreementId:p.investorAgreementId,versionId:p.investorAgreementVersionId,investorId:p.investorId,hash:cashDraftKey(r.id),
+   amount:p.expectedFunding,date:d.date,snapshot:{requestId:r.id,companyId:r.company_id,journalId}});
   const input=disbursementInput.parse({receiverId:d.receiverId,cashFundId:d.cashFundId,date:d.date,evidence:d.evidence,
    method:'cash',source:'Investor deposited capital',cashJournalId:journalId});
   return disburse(c,m,s,r,{...input,fundingSource:{
    fundName:fund.name,fundCompanyId:fund.company_id,groupFund:!!fund.groupFund,
    investorId:p.investorId,beneficiaryId:r.company_id,requestNumber:String(r.request_number)
-  }},true,crossCompany,true);
+  }},true,crossCompany||ownerCustody,true);
  }));
  app.post('/api/vehicle-requests/:id/investor-direct-cash',route(async(c:any,m:any,s:any,req:any)=>{
   const r=await request(c,m,req.params.id,'disburse'),p=cipher.open(r.payload_cipher);
