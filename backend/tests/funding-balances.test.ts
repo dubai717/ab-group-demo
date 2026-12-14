@@ -1,10 +1,11 @@
 import test from 'node:test';
+import {security} from '../src/core.js';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
 import {investorToday} from '../src/investor-registry.js';
 
-for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+for(const cash of [true,false])test((cash?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
  const f=await personnelFixture();
  try{
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
@@ -12,12 +13,13 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
   for(const name of ['group-investor-agreements','investor-agreement-draft-before-scan','staging-investor-manual-approval','investor-draft-attachment','vehicle-investor-version-pin'])
    await f.admin.query(await readFile('docs/proposals/'+name+'.review-only.sql','utf8'));
   if(cash)await f.admin.query(await readFile('docs/proposals/investor-cash-receipts.review-only.sql','utf8'));
+  if(cash)await f.admin.query(await readFile('docs/proposals/investor-cash-refunds.review-only.sql','utf8'));
   const ledger='/api/ledger/',view=ledger+'funding-balances',snapshot=()=>f.req('GET',view);
   const bank=await f.bank(),date=f.date;
   const agreements=new Map<string,string>();
   async function seed(n:number,amount:string){
    const person=await f.req('POST','/api/investor-registry/profiles',{
-    nameAr:'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
+    nameAr:n===2?'ثاني':'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
     identityAuthority:'UAE',nationality:'AE',phone:'+97150000000'+n,address:'Synthetic'
    });
    const doc=await f.req('POST','/api/documents',{userId:f.org.user,category:'contract',title:'Test agreement '+n,
@@ -61,11 +63,10 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
     assert.equal(fund.id,central.id);
     assert.equal(fund.groupFund,true);
     assert.equal(fund.posted,id===first?'0.000':'50000.000');
-    const data={fundId:central.id,amount,currency:'AED',date:investorToday(),reference:'REF-'+id,
-     versionId:fund.versionId,confirm:true,note:id===first?'First cash delivery':''};
-    await f.req('POST',path,{...data,fundId:local.id},409);
-    await f.req('POST',path,{...data,currency:'USD'},409);
-    await f.req('POST',path,{...data,amount:'60001'},422);
+    const data={amount,date:investorToday(),actionId:crypto.randomUUID(),confirm:true,note:id===first?'First cash delivery':''};
+    await f.req('POST',path,{...data,fundId:local.id},422);
+    await f.req('POST',path,{...data,currency:'USD'},422);
+    await f.req('POST',path,{...data,reference:'manual'},422);
     const key=crypto.randomUUID(),receipt=await f.req('POST',path,data,200,key);
     assert.deepEqual(await f.req('POST',path,data,200,key),receipt);
     assert.deepEqual(await f.req('POST',path,data),receipt);
@@ -75,6 +76,7 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
     const r=receipts[0];
     assert.equal(r.groupFund,true);
     assert.equal(r.id,receipt.id);
+    assert.equal(receipt.reference,r.receipt);
     assert.equal(r.note,data.note);
     assert.equal(r.investor.nameEn,id===first?'Synthetic investor 1':'Synthetic investor 2');
     assert.ok(r.company.nameAr||r.company.nameEn);
@@ -112,6 +114,13 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
   assert.equal(reserved.unpaid,'20000.000');
   assert.equal(reserved.reserved,'10000.000');
   assert.equal(reserved.available,'40000.000');
+  const returnPath=pathFor(first).replace('cash-receipts','cash-refunds');
+  const refund={amount:'1500',date:investorToday(),confirm:true,actionId:crypto.randomUUID()};
+  if(cash){
+   const preview=await f.req('GET',pathFor(first));
+   assert.equal(preview.statement.totals[0].refundable,'40000.000');
+   await f.req('POST',returnPath,{...refund,amount:'40001'},409);
+  }
   assert.equal((await options()).investorAvailable,'40000.000');
   assert.equal((await f.req('GET',one.path+'/disbursement-options')).investorAvailable,'50000.000');
   const localPaid=await f.req('POST',one.pay,{...body,receiverId:a.id});
@@ -175,8 +184,8 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    assert.equal(beforeRegistration.plate,null);
    await f.login(a.username,a.password);
    await f.req('GET',pathFor(first),undefined,403);
-   await f.req('POST',pathFor(first),{fundId:central.id,amount:'50',currency:'AED',date:investorToday(),
-    versionId:crypto.randomUUID(),reference:'DENIED',confirm:true},403);
+   await f.req('POST',pathFor(first),refund,403);
+   await f.req('POST',returnPath,refund,403);
    await f.req('POST','/api/vehicle-funds/'+localPaid.id+'/receive',{confirm:true,receivedAmount:'10000'});
    await f.login();
    const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;
@@ -192,6 +201,127 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    assert.equal(items[0].journal,beforeRegistration.journal);
    assert.equal(items[0].reference,beforeRegistration.reference);
    assert.equal((await statement(second)).capitalMovements.filter((x:any)=>x.details).length,0);
+   const vehiclePath='/api/vehicles/'+vehicle.id;
+   const proofId=await f.file(vehicle.id,'ownership');
+   await f.file(vehicle.id,'insurance');
+   await f.req('POST',vehiclePath+'/activate-registration',{revision:1,confirm:true});
+   const raw=(await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[one.id])).rows[0];
+   const terms=security(f.secret.key).open(raw.payload_cipher);
+   await f.contract(vehicle.id,{principal:'10000',total:terms.installmentTotal,serviceMonthly:terms.registrationMonthlyFee||'0'});
+   const bill=(await f.read(vehicle.id)).invoices.find((i:any)=>i.kind==='finance');
+   const operation=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:bank.id,kind:'receipt',
+    amount:'100',currency:'AED',effectiveOn:investorToday(),reason:'Synthetic collection',reference:crypto.randomUUID(),
+    counterpartId:f.accounts.ar.charts[f.co1],documentVersionId:await f.proof(),integrationRefs:{clientReference:f.client,vehicleReference:vehicle.id}});
+   await f.req('POST','/api/finance/operations/'+operation.id+'/approve',{revision:1});
+   await f.req('POST',vehiclePath+'/allocate',{invoiceId:bill.id,operationId:operation.id,amount:'100'});
+   await f.req('POST','/api/vehicle-funds/'+localPaid.id+'/settle',{used:'10000',returned:'0',vehicleId:vehicle.id,fileId:proofId,reason:'Synthetic handover'});
+   const gpsFile=await f.file(vehicle.id,'gps');
+   const gps=await f.req('POST',vehiclePath+'/gps',{provider:'Synthetic GPS',deviceNumber:'GPS-197',installedOn:investorToday(),
+    cost:'75',customerCharge:'90',fileId:gpsFile,reference:'GPS-197'});
+   const supplier={method:'cash',supplier:'Synthetic provider',fileId:gpsFile,reference:'GPS-PAID-197',receiptConfirmed:true};
+   const supplierPath='/api/vehicle-expenses/'+gps.id+'/pay',paymentKey=crypto.randomUUID();
+   const paidSupplier=await f.req('POST',supplierPath,supplier,200,paymentKey);
+   assert.deepEqual(await f.req('POST',supplierPath,supplier,200,paymentKey),paidSupplier);
+   await f.admin.query(`create function ab.reject_cash_refund() returns trigger language plpgsql as $$
+    begin raise exception 'synthetic rollback' using errcode='23514'; end $$;
+    create trigger reject_refund before insert on ab.investor_cash_refunds for each row execute function ab.reject_cash_refund()`);
+   await f.req('POST',returnPath,refund,422);
+   await f.admin.query('drop trigger reject_refund on ab.investor_cash_refunds');
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%'")).rowCount,0);
+   const key=crypto.randomUUID(),result=await f.req('POST',returnPath,refund,200,key);
+   assert.deepEqual(await f.req('POST',returnPath,refund,200,key),result);
+   assert.deepEqual(await f.req('POST',returnPath,refund),result);
+   await f.req('POST',returnPath,{...refund,amount:'2000'},409);
+   const report=(await f.req('GET',pathFor(first))).statement;
+   assert.deepEqual(report.totals,[{currency:'AED',received:'50000.000',returned:'1500.000',spent:'20000.000',
+    available:'28500.000',reserved:'0.000',refundable:'28500.000'}]);
+   assert.deepEqual(report.rows.map((r:any)=>r.date),report.rows.map((r:any)=>r.date).sort());
+   assert.equal(report.rows.filter((r:any)=>r.kind==='refund').length,1);
+   assert.equal(report.rows.filter((r:any)=>r.kind==='funding').length,2);
+   const delivery=report.rows.find((r:any)=>r.kind==='delivery');
+   assert.equal(delivery.financingReference,items[0].reference);
+   assert.equal(delivery.effect,'0');
+   const expenses=report.rows.filter((r:any)=>r.kind==='expense');
+   assert.equal(expenses.length,1);
+   assert.equal(expenses[0].reference,'GPS-PAID-197');
+   assert.equal(expenses[0].effect,'0');
+   assert.equal(+expenses[0].amount,75);
+   const collection=report.rows.find((r:any)=>r.kind==='collection');
+   assert.equal(+collection.amount,100);
+   assert.equal(collection.effect,'0');
+   assert.equal(collection.vehicleFile,registered.vehicleFile);
+   assert.equal(collection.customerFile,items[0].customerFile);
+   const final=await snapshot();
+   assert.equal(final.funds.find((x:any)=>x.central).posted,'31500.000');
+   assert.equal(final.investors.find((x:any)=>x.id===second).available,'3000.000');
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%'")).rowCount,1);
+   assert.equal((await f.admin.query('select id from ab.investor_cash_refunds')).rowCount,1);
+
+   // Internal replenishment must still stop at 60,000, even with sufficient source cash.
+   const source=await f.req('POST',ledger+'funds',{companyId:f.co1,name:'Synthetic refill source',kind:'petty',
+    holderId:f.org.user,chartId:f.accounts.petty.charts[f.co1],currency:'AED',ceiling:'40000',threshold:'100',
+    openingBalance:'40000',openingEquityId:f.accounts.equity.charts[f.co1],effectiveOn:date});
+   const refill={sourceFundId:source.id,amount:'28501',effectiveOn:date,reason:'Synthetic internal refill'};
+   assert.equal((await f.req('POST',ledger+'funds/'+central.id+'/refill',refill,422)).error,'amountMismatch');
+   const draft=await f.req('POST',ledger+'funds/central/deposit',{fundId:central.id,amount:'28501',
+    sourceId:f.accounts.petty.charts[f.co1],effectiveOn:date,reason:'Synthetic internal deposit',documentVersionId:await f.proof()});
+   assert.equal((await f.req('POST',ledger+'journals/'+draft.id+'/post',{},422)).error,'amountMismatch');
+   assert.equal((await f.admin.query('select status from ab.finance_journals where id=$1',[draft.id])).rows[0].status,'Draft');
+
+   // A new external receipt exceeds the entire ceiling. Fail during posting, then retry.
+   const deposit={actionId:crypto.randomUUID(),amount:'100000',date:investorToday(),confirm:true};
+   const counts=async()=> (await f.admin.query(`select
+     (select count(*)::int from ab.investor_cash_receipts) receipts,
+     (select count(*)::int from ab.finance_journals where source_key like 'investor-cash-receipt:%') journals`)).rows[0];
+   await f.admin.query(`create function ab.reject_receipt_post() returns trigger language plpgsql as $$
+    begin raise exception 'synthetic posting failure' using errcode='23514'; end $$;
+    create trigger reject_receipt_post before update on ab.finance_journals for each row
+    when (new.source_key like 'investor-cash-receipt:%' and new.status='Posted') execute function ab.reject_receipt_post()`);
+   await f.req('POST',pathFor(second),deposit,422);
+   await f.admin.query('drop trigger reject_receipt_post on ab.finance_journals');
+   const rolledBack=await snapshot();
+   assert.deepEqual(await counts(),{receipts:2,journals:2});
+   assert.equal(rolledBack.funds.find((x:any)=>x.central).posted,'31500.000');
+   assert.equal(rolledBack.investors.find((x:any)=>x.id===second).available,'3000.000');
+   const token=crypto.randomUUID(),posted=await f.req('POST',pathFor(second),deposit,200,token);
+   assert.deepEqual(await f.req('POST',pathFor(second),deposit,200,token),posted);
+   assert.deepEqual(await f.req('POST',pathFor(second),deposit),posted);
+   assert.deepEqual(await counts(),{receipts:3,journals:3});
+   const updated=await snapshot(),viewSecond=await f.req('GET',pathFor(second));
+   assert.equal(updated.funds.find((x:any)=>x.central).posted,'131500.000');
+   assert.equal(updated.investors.find((x:any)=>x.id===second).available,'103000.000');
+   assert.equal(updated.investors.find((x:any)=>x.id===first).available,'28500.000');
+   assert.equal(viewSecond.funds[0].posted,'131500.000');
+   assert.equal(viewSecond.statement.totals[0].available,'103000.000');
+   const [entry]=viewSecond.statement.rows.filter((r:any)=>r.id===posted.id);
+   assert.equal(entry.kind,'receipt');
+   assert.equal(entry.amount,'100000.000');
+   assert.equal(entry.date,deposit.date);
+   assert.equal(entry.createdBy,f.org.user);
+   assert.ok(entry.confirmedBy.nameAr&&entry.createdAt);
+   assert.equal(entry.reference,posted.reference);
+   assert.equal(entry.reference,'ICR-'+entry.journal);
+   const record=(await f.admin.query(`select r.journal_id,r.investor_id,r.fund_id,j.status,j.created_by,
+    (select sum(debit)::numeric(21,3)::text from ab.finance_entries where journal_id=j.id) debit,
+    (select sum(credit)::numeric(21,3)::text from ab.finance_entries where journal_id=j.id) credit
+    from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id where r.id=$1`,[posted.id])).rows[0];
+   assert.deepEqual(record,{journal_id:entry.journalId,investor_id:second,fund_id:central.id,status:'Posted',
+    created_by:f.org.user,debit:'100000.000',credit:'100000.000'});
+   // Return only unused cash from the same investor after the above-ceiling receipt.
+   const back=pathFor(second).replace('cash-receipts','cash-refunds');
+   const partial={...refund,actionId:crypto.randomUUID(),amount:'10000'},retry=crypto.randomUUID();
+   const returned=await f.req('POST',back,partial,200,retry);
+   assert.deepEqual(await f.req('POST',back,partial,200,retry),returned);
+   assert.deepEqual(await f.req('POST',back,partial),returned);
+   const closing=await f.req('GET',pathFor(second));
+   assert.deepEqual(closing.statement.totals,[{currency:'AED',received:'103000.000',returned:'10000.000',
+    spent:'0.000',available:'93000.000',reserved:'0.000',refundable:'93000.000'}]);
+   assert.equal(closing.funds[0].posted,'121500.000');
+   assert.equal(closing.statement.rows.filter((r:any)=>r.kind==='refund').length,1);
+   assert.equal((await snapshot()).investors.find((i:any)=>i.id===first).available,'28500.000');
+   assert.deepEqual(await counts(),{receipts:3,journals:3});
+   assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%' and status='Posted'")).rowCount,2);
+   assert.equal((await f.admin.query('select id from ab.investor_cash_refunds where investor_id=$1',[second])).rowCount,1);
   }
   await f.login(b.username,b.password);
   await f.req('GET',view,undefined,403);

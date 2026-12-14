@@ -145,6 +145,7 @@ export async function investorCapitalMovements(c:any,a:any,view:any,ownerCipher?
  if(!await investorSeries(c,a.id))return null;
  const items:any[]=view.receipts.map((r:any)=>({id:'deposit:'+(r.cashReceiptId||r.operationId),kind:'capital_deposit',amount:r.amount,date:r.date,state:'Approved',source:r.cashReceiptId||r.operationId,currency:a.currency}));
  const funding=(await c.query('select f.id,f.amount::text,f.state,f.financing_state,f.created_at,v.id funds_id,v.created_at funded_at from ab.investor_funding_requests f left join ab.vehicle_funds v on v.request_id=f.request_id where f.agreement_id=$1',[a.id])).rows;
+ for(const r of view.cashRefunds||[])items.push({id:'cash-refund:'+r.id,kind:'capital_refund',amount:r.amount,date:r.date,state:'Paid',source:r.id,currency:a.currency});
  const payments=new Map(ownerCipher&&funding.some((f:any)=>f.funds_id)
   ?(await fundingPayments(c,ownerCipher,a.investor_id)).map(p=>[p.fundingId,p]):[]);
  for(const f of funding)items.push({details:payments.get(f.id),id:'funding:'+f.id,kind:f.funds_id?'vehicle_funding':'funding_reservation',amount:f.amount,date:f.funded_at||f.created_at,state:f.financing_state!=='Active'?f.financing_state:f.funds_id?'Funded':f.state,source:f.id,currency:a.currency});
