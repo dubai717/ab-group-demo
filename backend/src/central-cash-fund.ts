@@ -59,7 +59,7 @@ export async function lockCentralCash(c:any,fundId:string){
 
 export async function postCentralCashDeposit(c:any,m:any,j:any,data:any){
  await lockCentralCash(c,data.fundId);
- const fund=await centralCashFund(c);
+ const fund=await centralCashFund(c,true);
  requireOk(fund?.id===data.fundId&&fund.company_id===j.company_id,409,'fundScopeDenied');
  await evidence(c,m,j.company_id,data.documentVersionId);
  const amount=L.units(data.amount);

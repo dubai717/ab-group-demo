@@ -29,7 +29,9 @@ export async function cashStatement(c:any,cipher:any,investor:string,receipts:an
    vehicleFile:link?.vehicleFile,plate:link?.plate,vehicleType:link?.vehicleType,requestId:link?.requestId,
    financingReference:link?.reference,...extra});
  };
- for(const r of receipts)add('receipt',r.date,r.amount,r.receipt,r.amount,r.currency,null,{id:r.id});
+ for(const r of receipts)add('receipt',r.date,r.amount,r.receipt,r.amount,r.currency,null,{
+  id:r.id,journal:r.journal,journalId:r.journalId,createdBy:r.createdBy,confirmedBy:r.confirmedBy,createdAt:r.createdAt
+ });
  for(const a of (await c.query('select * from ab.investor_agreements where investor_id=$1',[investor])).rows){
   const view=await investorStatement(c,cipher,a),cap=view.capital;
   const t=totals.get(a.currency)||{currency:a.currency,received:0n,returned:0n,spent:0n,available:0n,reserved:0n,refundable:0n};

@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
 import {investorToday} from '../src/investor-registry.js';
 
-for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+for(const cash of [true,false])test((cash?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
  const f=await personnelFixture();
  try{
   for(const file of ['017_investors.sql','026_investor_registry_versions.sql','027_investor_electronic_access.sql'])
@@ -19,7 +19,7 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
   const agreements=new Map<string,string>();
   async function seed(n:number,amount:string){
    const person=await f.req('POST','/api/investor-registry/profiles',{
-    nameAr:'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
+    nameAr:n===2?'ثاني':'مستثمر تجريبي '+n,nameEn:'Synthetic investor '+n,type:'individual',identityNumber:'BAL-'+n,
     identityAuthority:'UAE',nationality:'AE',phone:'+97150000000'+n,address:'Synthetic'
    });
    const doc=await f.req('POST','/api/documents',{userId:f.org.user,category:'contract',title:'Test agreement '+n,
@@ -67,7 +67,6 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
     await f.req('POST',path,{...data,fundId:local.id},422);
     await f.req('POST',path,{...data,currency:'USD'},422);
     await f.req('POST',path,{...data,reference:'manual'},422);
-    await f.req('POST',path,{...data,amount:'60001'},422);
     const key=crypto.randomUUID(),receipt=await f.req('POST',path,data,200,key);
     assert.deepEqual(await f.req('POST',path,data,200,key),receipt);
     assert.deepEqual(await f.req('POST',path,data),receipt);
@@ -257,6 +256,57 @@ for(const cash of [true,false])test((cash?'Cash receipts':'Bank deposits')+' —
    assert.equal(final.investors.find((x:any)=>x.id===second).available,'3000.000');
    assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-refund:%'")).rowCount,1);
    assert.equal((await f.admin.query('select id from ab.investor_cash_refunds')).rowCount,1);
+
+   // Internal replenishment must still stop at 60,000, even with sufficient source cash.
+   const source=await f.req('POST',ledger+'funds',{companyId:f.co1,name:'Synthetic refill source',kind:'petty',
+    holderId:f.org.user,chartId:f.accounts.petty.charts[f.co1],currency:'AED',ceiling:'40000',threshold:'100',
+    openingBalance:'40000',openingEquityId:f.accounts.equity.charts[f.co1],effectiveOn:date});
+   const refill={sourceFundId:source.id,amount:'28501',effectiveOn:date,reason:'Synthetic internal refill'};
+   assert.equal((await f.req('POST',ledger+'funds/'+central.id+'/refill',refill,422)).error,'amountMismatch');
+   const draft=await f.req('POST',ledger+'funds/central/deposit',{fundId:central.id,amount:'28501',
+    sourceId:f.accounts.petty.charts[f.co1],effectiveOn:date,reason:'Synthetic internal deposit',documentVersionId:await f.proof()});
+   assert.equal((await f.req('POST',ledger+'journals/'+draft.id+'/post',{},422)).error,'amountMismatch');
+   assert.equal((await f.admin.query('select status from ab.finance_journals where id=$1',[draft.id])).rows[0].status,'Draft');
+
+   // A new external receipt exceeds the entire ceiling. Fail during posting, then retry.
+   const deposit={actionId:crypto.randomUUID(),amount:'100000',date:investorToday(),confirm:true};
+   const counts=async()=> (await f.admin.query(`select
+     (select count(*)::int from ab.investor_cash_receipts) receipts,
+     (select count(*)::int from ab.finance_journals where source_key like 'investor-cash-receipt:%') journals`)).rows[0];
+   await f.admin.query(`create function ab.reject_receipt_post() returns trigger language plpgsql as $$
+    begin raise exception 'synthetic posting failure' using errcode='23514'; end $$;
+    create trigger reject_receipt_post before update on ab.finance_journals for each row
+    when (new.source_key like 'investor-cash-receipt:%' and new.status='Posted') execute function ab.reject_receipt_post()`);
+   await f.req('POST',pathFor(second),deposit,422);
+   await f.admin.query('drop trigger reject_receipt_post on ab.finance_journals');
+   const rolledBack=await snapshot();
+   assert.deepEqual(await counts(),{receipts:2,journals:2});
+   assert.equal(rolledBack.funds.find((x:any)=>x.central).posted,'31500.000');
+   assert.equal(rolledBack.investors.find((x:any)=>x.id===second).available,'3000.000');
+   const token=crypto.randomUUID(),posted=await f.req('POST',pathFor(second),deposit,200,token);
+   assert.deepEqual(await f.req('POST',pathFor(second),deposit,200,token),posted);
+   assert.deepEqual(await f.req('POST',pathFor(second),deposit),posted);
+   assert.deepEqual(await counts(),{receipts:3,journals:3});
+   const updated=await snapshot(),viewSecond=await f.req('GET',pathFor(second));
+   assert.equal(updated.funds.find((x:any)=>x.central).posted,'131500.000');
+   assert.equal(updated.investors.find((x:any)=>x.id===second).available,'103000.000');
+   assert.equal(updated.investors.find((x:any)=>x.id===first).available,'28500.000');
+   assert.equal(viewSecond.funds[0].posted,'131500.000');
+   assert.equal(viewSecond.statement.totals[0].available,'103000.000');
+   const [entry]=viewSecond.statement.rows.filter((r:any)=>r.id===posted.id);
+   assert.equal(entry.kind,'receipt');
+   assert.equal(entry.amount,'100000.000');
+   assert.equal(entry.date,deposit.date);
+   assert.equal(entry.createdBy,f.org.user);
+   assert.ok(entry.confirmedBy.nameAr&&entry.createdAt);
+   assert.equal(entry.reference,posted.reference);
+   assert.equal(entry.reference,'ICR-'+entry.journal);
+   const record=(await f.admin.query(`select r.journal_id,r.investor_id,r.fund_id,j.status,j.created_by,
+    (select sum(debit)::numeric(21,3)::text from ab.finance_entries where journal_id=j.id) debit,
+    (select sum(credit)::numeric(21,3)::text from ab.finance_entries where journal_id=j.id) credit
+    from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id where r.id=$1`,[posted.id])).rows[0];
+   assert.deepEqual(record,{journal_id:entry.journalId,investor_id:second,fund_id:central.id,status:'Posted',
+    created_by:f.org.user,debit:'100000.000',credit:'100000.000'});
   }
   await f.login(b.username,b.password);
   await f.req('GET',view,undefined,403);

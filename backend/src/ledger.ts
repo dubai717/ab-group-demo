@@ -30,6 +30,11 @@ import { number, today, vehicleData, vehicleRight } from './vehicle-domain.js';
 import {createFinancialVoucher} from './ledger-domain.js';
 import { L, P, ledgerRights, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
 const accountNature = z.enum(['asset', 'liability', 'equity', 'income', 'expense']);
+// A capital receipt can take cash above the internal target. No refill is due then.
+function refillDue(ceiling:string,posted:bigint){
+    const gap=L.units(ceiling)-posted;
+    return L.money(gap>0n?gap:0n);
+}
 const id = z.uuid(), day = z.iso.date(), money = z.string().regex(/^\d{1,15}(\.\d{1,3})?$/), positive = money.refine(x => L.units(x) > 0n), currency = z.string().regex(/^[A-Z]{3}$/), text = z.string().trim().min(1).max(2000), opt = id.nullish();
 const invoiceFields = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, itemId: id, amount: positive, currency, issuedOn: day, dueOn: day, sourceKey: z.string().trim().min(1).max(160), description: z.string().max(2000).default('') });
 const invoiceSchema=invoiceFields.strict().refine(exactFinancialParty,'financialPartyRequired');
@@ -229,7 +234,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         out.custody = (await c.query('select m.holder_id,m.currency,r.kind,sum(m.amount)::text amount from ab.finance_custody_moves m join ab.finance_receipts r on r.id=m.receipt_id where m.company_id=$1 group by m.holder_id,m.currency,r.kind having sum(m.amount)<>0', [co])).rows.filter((r: any) => r.holder_id === s.user_id || financeRight(m, 'ledger_audit', co));
         for (const f of out.finance_funds) {
             f.balance = L.money(await balance(c, f.chart_id));
-            f.refill = L.money(L.units(f.ceiling) - L.units(f.balance));
+            f.refill = refillDue(f.ceiling,L.units(f.balance));
             f.needsRefill = L.units(f.balance) < L.units(f.threshold);
         }
         requireOk(out.receipts.length<=20000,422,'registerTooLarge');out.complete=true;return out;
@@ -1542,11 +1547,17 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const remaining = await balance(c, f.chart_id);
         if (remaining < L.units(f.threshold))
             await notify(c, s, f.company_id, f.id, 'ledger:refill', 'refill:' + key);
-        return { id: key, balance: L.money(remaining), refill: L.money(L.units(f.ceiling) - remaining) };
+        return { id: key, balance: L.money(remaining), refill: refillDue(f.ceiling,remaining) };
     }));
     app.post('/api/ledger/funds/:id/refill', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ sourceFundId: id, amount: positive, effectiveOn: day, reason: text }).strict().parse(req.body), f = (await c.query('select * from ab.finance_funds where id=$1', [id.parse(req.params.id)])).rows[0], source = (await c.query('select * from ab.finance_funds where id=$1', [d.sourceFundId])).rows[0]; requireOk(f && source && source.id !== f.id && source.company_id === f.company_id && source.currency === f.currency, 422, 'invalidReference'); need(m, 'fund_manage', f.company_id); await c.query('select id from ab.finance_funds where id=any($1::uuid[]) order by id for update',[[f.id,source.id]]); const remaining = await balance(c, f.chart_id), available = await balance(c, source.chart_id); requireOk(L.units(d.amount) === L.units(f.ceiling) - remaining && available >= L.units(d.amount), 422, 'amountMismatch'); return { id: await journal(c, cipher, s, f.company_id, d.effectiveOn, f.currency, 'refill:' + req.headers['idempotency-key'], [line(await chart(c, f.company_id, f.currency, f.chart_id), L.units(d.amount)), line(await chart(c, f.company_id, f.currency, source.chart_id), -L.units(d.amount))], { ...d, fundId: f.id, expense: false }) }; }));
     app.post('/api/ledger/journals', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, currency, effectiveOn: day, reason: text, costCentreId: id.optional(), lines: z.array(z.object({ chartId: id, debit: money, credit: money }).strict()).min(2).max(100) }).strict().parse(req.body); need(m, 'journal_create', d.companyId); return { id: await journal(c, cipher, s, d.companyId, d.effectiveOn, d.currency, 'manual:' + req.headers['idempotency-key'], d.lines.map(l => ({ ...l, companyId: d.companyId, currency: d.currency })), { reason: d.reason, manual: true, ...(d.costCentreId ? {costCentre:await costCentreSnapshot(c,cipher,d.companyId,d.costCentreId)} : {}) }, false) }; }));
-    app.post('/api/ledger/journals/:id/post', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id); if(!await options.postCashDraft?.(c,m,s,r,req.body))await post(c, s, r.id); await event(c, cipher, s, r.company_id, r.id, 'manual_journal_approved', { status: r.status }, { status: 'Posted' }); return { id: r.id }; }));
+    app.post('/api/ledger/journals/:id/post', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id); 
+        if(r.source_key?.startsWith('central-cash-deposit:')){
+            const deposit=cipher.open(r.payload_cipher).centralCashDeposit;
+            requireOk(deposit&&r.status==='Draft',409,'invalidTransition');
+            await postCentralCashDeposit(c,m,r,deposit);
+        }
+        if(!await options.postCashDraft?.(c,m,s,r,req.body))await post(c, s, r.id); await event(c, cipher, s, r.company_id, r.id, 'manual_journal_approved', { status: r.status }, { status: 'Posted' }); return { id: r.id }; }));
     app.post('/api/ledger/journals/:id/reverse', route(async (c: any, m: any, s: any, req: any) => {await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['cash-funding:'+id.parse(req.params.id)]);const d = z.object({ effectiveOn: day, reason: text }).strict().parse(req.body), r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id);requireOk(!(await c.query('select 1 from ab.vehicle_events where source_key=$1',['cash-funding-journal:'+r.id])).rowCount,409,'linkedFundingCorrectionRequired'); requireOk(cipher.open(r.payload_cipher).manual === true, 409, 'correctOriginalDocument'); return { id: await reverse(c, cipher, s, r.id, d.effectiveOn, d.reason) }; }));
     app.post('/api/ledger/cards', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, holderId: id, bankName: text, lastFour: z.string().regex(/^\d{4}$/), name: text, currency, dueDay: z.number().int().min(1).max(28), liabilityId: id }).strict().parse(req.body); need(m, 'cards', d.companyId); requireOk(m.state.users.some((u: any) => u.id === d.holderId && u.status === 'Active'), 422, 'invalidReference'); await chart(c, d.companyId, d.currency, d.liabilityId, 'liability'); const key = randomUUID(); await c.query('insert into ab.finance_cards(id,tenant_id,company_id,holder_id,bank_name,last_four,name,currency,due_day,liability_id,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [key, s.tenant_id, d.companyId, d.holderId, d.bankName, d.lastFour, d.name, d.currency, d.dueDay, d.liabilityId, s.user_id]); await event(c, cipher, s, d.companyId, key, 'card_created', null, d); return { id: key }; }));
     app.post('/api/ledger/cards/:id/charges', route(async (c: any, m: any, s: any, req: any) => {
@@ -2027,7 +2038,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const fs = (await c.query('select id,company_id,name,kind,holder_id,chart_id,currency,ceiling,threshold from ab.finance_funds where company_id=any($1::uuid[])', [selected])).rows;
             for (const f of fs) {
                 const b = L.units((await c.query("select coalesce(sum(e.debit-e.credit),0)::text amount from ab.finance_entries e left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.chart_id=$1 and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)<=$2", [f.chart_id, q.to])).rows[0].amount);
-                rows.push({ ...f, balance: L.money(b), refill: L.money(L.units(f.ceiling) - b) });
+                rows.push({ ...f, balance: L.money(b), refill: refillDue(f.ceiling,b) });
             }
         }
         else if (['deposits', 'cheques', 'intercompany', 'installments', 'adjustments'].includes(q.kind)) {

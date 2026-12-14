@@ -151,7 +151,12 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
   return '<h2>'+t('سند قبض رأس مال نقدًا','Investor cash receipt')+' · '+e(r.receipt)+'</h2><dl>'+
    lines.map(([label,value])=>'<dt>'+e(label)+'</dt><dd><strong>'+e(value)+'</strong></dd>').join('')+'</dl>';
  }
- function showCashStatement(profile,{receipts,statement},focus){
+ function showCashStatement(profile,{receipts,statement,funds},focus){
+  const posted=focus&&statement.rows.find(r=>r.id===focus);
+  const success=posted?'<p role="status"><strong>'+e(posted.kind==='receipt'
+   ?t('تم استلام رأس المال وترحيل القيد بنجاح','Capital received and journal posted')
+   :t('تم رد رأس المال وترحيل القيد بنجاح','Capital returned and journal posted'))+' · '+e(posted.reference)+'</strong></p>':'';
+  const balance=funds.map(f=>'<p>'+t('رصيد صندوق المجموعة','Group cash balance')+' <bdi>'+e(f.posted+' '+f.currency)+'</bdi></p>').join('');
   const dialog=document.createElement('dialog');
   dialog.dataset.centerOwned='1';
   dialog.className='record-form-dialog investor-profile-form';
@@ -173,13 +178,14 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
    const effect=r.effect==='0'?t('دون تغيير','No change'):(r.effect.startsWith('-')?'':'+')+r.effect;
    return `<article class="record-section"><strong>${e(r.date)} · ${e(labels[r.kind])} · <bdi>${e(r.amount+' '+r.currency)}</bdi></strong>
     <p>${t('الأثر على الرصيد','Balance impact')} <bdi>${e(effect)}</bdi> · ${e(r.reference||'—')}</p>
+    ${r.kind==='receipt'?'<p>'+t('رقم القيد','Journal number')+' '+e(r.journal)+' · '+t('نفّذ القبض','Received by')+' '+e(r.confirmedBy?cashName(r.confirmedBy):r.createdBy)+' · '+e(WorkspaceUI.dateTime(r.createdAt))+'</p>':''}
     ${linked?'<p>'+e(linked)+'</p>':''}
     ${r.investor?'<p>'+e(cashName(r.investor))+'</p>':''}
     ${index<0?'':`<details ${focus===r.id?'open':''}><summary>${t('سند القبض','Receipt')}</summary>
      ${receiptBody(receipts[index])}<button type="button" class="secondary-btn" data-print="${index}">${t('طباعة السند','Print receipt')}</button></details>`}
    </article>`;
   }).join('');
-  dialog.innerHTML='<h2>'+t('كشف حساب المستثمر','Investor statement')+' · '+e(cashName(profile))+'</h2>'+summary+
+  dialog.innerHTML='<h2>'+t('كشف حساب المستثمر','Investor statement')+' · '+e(cashName(profile))+'</h2>'+success+balance+summary+
    '<p>'+t('تسوية العهدة لا تخصم التمويل مرة أخرى. لا يزيد التحصيل المتاح إلا عند إتاحة الأصل.','Custody settlement does not debit financing again. Collections increase available funds only when principal is released.')+'</p>'+
    (entries||'<p>'+t('لا توجد حركات.','No movements.')+'</p>')+
    '<button type="button" class="secondary-btn" data-dismiss>'+t('إغلاق','Close')+'</button>';
@@ -221,7 +227,13 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
      unusedCapitalInsufficient:t('المبلغ يتجاوز رأس المال غير المستخدم وغير المحجوز في تاريخ التسليم.','Amount exceeds eligible unused capital at handover.'),
      insufficientFund:t('رصيد صندوق المجموعة غير كافٍ.','Insufficient group cash balance.'),
      cashFundChanged:t('تحقق من الصندوق والاتفاقية وأعد فتح النموذج.','Check fund and agreement and reopen the form.'),
-     fundCeiling:t('يتجاوز المبلغ سقف الصندوق.','This amount exceeds the fund ceiling.'),
+     periodClosed:t('الفترة المحاسبية مغلقة في التاريخ المحدد.','The selected accounting period is closed.'),
+     accountMappingRequired:t('تحقق من ربط حساب الصندوق وحساب رأس مال المستثمر.','Check the fund and investor capital account mappings.'),
+     investorCapitalAccountMismatch:t('حساب رأس مال المستثمر غير متوافق مع الشركة أو العملة.','The capital account does not match the company or currency.'),
+     receiptReferenceUsed:t('سُجّلت العملية ببيانات مختلفة. راجع كشف الحساب قبل المحاولة مجددًا.','Already posted with different details. Check the statement before retrying.'),
+     denied:t('لا تملك صلاحية ترحيل هذه الحركة.','You do not have permission to post this transaction.'),
+     invalidReference:t('تعذّر ترحيل القيد. تحقق من بيانات الحركة والحسابات المرتبطة.','Posting failed. Check the transaction and linked accounts.'),
+     unavailable:t('تعذّر تأكيد النتيجة. راجع كشف الحساب قبل بدء عملية جديدة.','Unable to confirm posting. Check the statement before starting a new transaction.'),
      futureReceipt:t('لا يمكن تسجيل تاريخ مستقبلي.','Future dates are not allowed.')
     };
     throw Error(messages[err.code]||messages[err.message]||err.message);
@@ -242,7 +254,7 @@ dialog.querySelector('[name=type]')?.addEventListener('change',ev=>{if(queue)que
    if(!saved)return;
    await load();
    try{showCashStatement(profile,await CenterForms.api(path),saved.id);}
-   catch{error=t('سُجلت الحركة. افتح كشف الحساب لعرضها.','Posted. Reopen the statement to view it.');render();}
+   catch{error=t('سُجلت الحركة بنجاح. تعذّر تحديث الكشف، افتحه مجددًا.','Posted successfully. Reopen the statement to refresh it.')+' '+saved.reference;render();}
   },{once:true});
  }
  async function handle(a,id){if(['cash','cash-history','cash-return'].includes(a))return cashReceipt(a);if(a==='register-details'){showRegisterFinancialDetails=!showRegisterFinancialDetails;render();return;}if(a==='refresh')return load();if(a==='new')return createProfile();if(a==='resume-draft')return createProfile(false,await api('drafts/'+id));if(a==='open'||a==='vehicles'){

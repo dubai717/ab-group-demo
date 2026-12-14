@@ -33,7 +33,7 @@ export async function investorCashView(c:any,cipher:any,m:any,investor:string){
  const receipts=enabled?(await c.query(`select r.*,r.received_on::text as day,j.number
   from ab.investor_cash_receipts r join ab.finance_journals j on j.id=r.journal_id
   where r.investor_id=$1 order by r.created_at desc`,[investor])).rows.map((r:any)=>({
-   ...cipher.open(r.payload_cipher),id:r.id,receipt:'ICR-'+r.number,journal:r.number,amount:r.amount,
+   ...cipher.open(r.payload_cipher),id:r.id,receipt:'ICR-'+r.number,journal:r.number,journalId:r.journal_id,amount:r.amount,
    date:r.day,currency:r.currency,createdAt:r.created_at,createdBy:r.created_by,holderId:r.holder_id
   })):[];
  const refundsEnabled=enabled&&!!(await c.query("select to_regclass('ab.investor_cash_refunds') ok")).rows[0].ok;
@@ -71,7 +71,8 @@ export async function postInvestorCash(c:any,cipher:any,m:any,s:any,investor:str
  if(refund){
   requireOk(amount<=await refundable(c,cipher,root,co,d.date),409,'unusedCapitalInsufficient');
   requireOk(await balance(c,cash.id)>=amount,422,'insufficientFund');
- }else requireOk(await balance(c,cash.id)+amount<=L.units(f.ceiling),422,'fundCeiling');
+ }
+ // External capital is new cash. Only internal replenishment targets the fund ceiling.
  const account=await investorDepositAccount(c,m,s,agreementId,co,currency);
  const liability=await chart(c,co,currency,account.chartId,'liability');
  const id=randomUUID(),info={groupFund:true,...(refund?{refundId:id}:{receiptId:id}),investorId:investor,fundId:f.id,agreementId,versionId,holderId:f.holder_id};
