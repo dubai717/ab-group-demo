@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -126,7 +126,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -225,7 +225,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -270,7 +270,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -386,7 +386,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -426,7 +426,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+          ref: 4393ab036b710bdf070bf925551f0cc828541938
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -460,4 +460,4 @@ on:
           - approval-test
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: 17f8cb5bec219c350b6cb8a505a4cc4d046222cb
+  AB_CONTROLLER_REF: 4393ab036b710bdf070bf925551f0cc828541938
