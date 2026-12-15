@@ -743,7 +743,13 @@
             f('amount','مبلغ التسليم','Handover amount'), f('currency','العملة','Currency','text','AED')
         ],t('إرسال طلب التسليم','Send handover request'),'hand_over',
         '<p class="full" data-handover-balance role="status"></p><div class="full" data-handover-blocker></div>'):'';
-        return table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
+        const held=book.vehicleFundingCustody||[];
+        const headers=[t('المستلم','Recipient'),t('الشركة','Company'),t('رقم الطلب','Request number'),t('مرجع الصرف','Disbursement reference'),t('المتبقي','Outstanding')];
+        const financing=held.length?'<section class="vehicle-funding-custody"><h3>'+t('عهد تمويل المركبات غير المسوّاة','Outstanding vehicle funding custody')+'</h3>'+
+            '<p>'+t('تُسوّى من ملف المركبة. لا تدخل ضمن مبالغ تحصيل العملاء.','Settle from the vehicle record. These balances are separate from customer collections.')+'</p>'+
+            WorkspaceUI.responsiveTable(headers,held.map(x=>[e(t(x.receiverAr,x.receiverEn)||'—'),e(t(company?.arabicName,company?.englishName)||companyName),e(x.requestNumber),
+              '<bdi>'+e(x.reference)+'</bdi>','<bdi>'+e(WorkspaceUI.formatNumber(x.amount)+' '+x.currency)+'</bdi>']))+'</section>':'';
+        return financing+table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
             (allowed('configure')?table(routeRows,['company','sender','receiver','effective_on','until_on','status']):'')+
             (allowed('hand_over')?identity+request:'')+
             (allowed('deposit')?btn('tab',t('انتقل إلى الإيداعات','Go to deposits'),'deposits'):'')+

@@ -6,9 +6,9 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  let requests=0;await p.route('**/api/central-dashboard?*',async route=>{requests++;await new Promise(r=>setTimeout(r,500));await route.continue();});await p.locator('[data-dashboard=refresh]').click();await p.waitForTimeout(220);assert(await p.locator('[data-dashboard=refresh]').isDisabled());await p.locator('[data-dashboard=refresh]').evaluate(b=>b.click());await p.locator('[data-dashboard-loading]').waitFor();await p.waitForFunction(()=>!document.querySelector('[data-dashboard=refresh]').disabled);assert.equal(requests,1);await p.unroute('**/api/central-dashboard?*');
  await p.locator('#dashboard-company').selectOption(f.otherCompany);
  const overview=p.locator('[data-summary-panel=financial]');
- await overview.getByText('0',{exact:true}).first().waitFor();
+ await overview.getByText('0.00',{exact:true}).first().waitFor();
  const overall=p.locator('.ab-board-metrics article').filter({has:p.locator('[data-board-action=overall]')});
- const zeroPercent=new Intl.NumberFormat('ar',{style:'percent'}).format(0);
+ const zeroPercent=new Intl.NumberFormat('en-US',{style:'percent'}).format(0);
  await overall.getByText(zeroPercent,{exact:true}).waitFor();
  await overall.getByText('لا توجد بيانات',{exact:true}).waitFor();
  await overall.locator('[data-board-action=overall]').click();

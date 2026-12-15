@@ -164,6 +164,7 @@ function canReadRegister(m:any,companyId:string,source:string){
     const tab=restrictedRegisters[source];
     return !tab || L.tabRights[tab].some((right:string)=>financeRight(m,'ledger_'+right,companyId));
 }
+import {vehicleFundingCustody} from './vehicle-funding-custody.js';
 export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:string){
         const co = id.parse(companyId);
         const has=ledgerRights(m,co);
@@ -232,6 +233,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
             row.receiver=out.users.find((u:any)=>u.id===row.receiver_id)?.name||row.receiver_id;
         }
         out.finance_deposits=out.finance_deposits.filter((r:any)=>canReadLedgerDeposit(m,r));
+        if(m.actor.roleId==='owner'&&L.canOpen('custody',has))out.vehicleFundingCustody=await vehicleFundingCustody(c,m,cipher,co);
         out.custody = (await c.query('select m.holder_id,m.currency,r.kind,sum(m.amount)::text amount from ab.finance_custody_moves m join ab.finance_receipts r on r.id=m.receipt_id where m.company_id=$1 group by m.holder_id,m.currency,r.kind having sum(m.amount)<>0', [co])).rows.filter((r: any) => r.holder_id === s.user_id || financeRight(m, 'ledger_audit', co));
         for (const f of out.finance_funds) {
             f.balance = L.money(await balance(c, f.chart_id));

@@ -47,7 +47,7 @@
  function targetName(u){return (getLocale()==='ar'?u.nameAr||u.fullName||u.nameEn:u.nameEn||u.fullName||u.nameAr)||u.username;}
  function previewTargets(){return data.targets.filter(u=>RegisterTools.search([u.nameAr,u.nameEn,u.fullName,u.name,u.username,u.employeeNames,u.employeeNumber,u.roleId,getRoleName(u.roleId),u.departments?.map(d=>d.name)],userQuery));}
  function previewCount(){
-  const formatter=new Intl.NumberFormat(getLocale(),{numberingSystem:getLocale()==='ar'?'arab':'latn',useGrouping:false});
+  const formatter=new Intl.NumberFormat('en-US',{useGrouping:false});
   return formatter.format(previewTargets().length)+' / '+formatter.format(data.targets.length);
  }
  function previewOptions(){return previewTargets().map(u=>`<button type="button" role="option" data-preview-target="${e(u.id)}" aria-selected="${u.id===(previewUser||(ABCentral.viewAs?ABCentral.actor.id:''))}" ${u.previewable===false?'disabled':''}><strong>${e(targetName(u))}</strong><span>${e(u.employeeNumber||t('لا رقم وظيفي مرتبط','No linked employee number'))} · ${e(u.departments?.map(d=>d.name).join('، ')||t('بلا قسم مرتبط','No linked department'))} · ${e(getRoleName(u.roleId))}</span></button>`).join('')||`<p role="status">${t('لا توجد أسماء مطابقة','No matching users')}</p>`;}
@@ -64,9 +64,9 @@
  const moduleLabels={performance:['الأداء','Performance'],movement:['حركة المركبات الشهرية','Monthly vehicle movements'],financial:['الملخص المالي حسب الشركة','Financial summary by company'],debt:['أعلى الجهات مديونية','Largest debtors'],items:['أعلى البنود المستحقة','Largest outstanding items'],contracts:['العقود حسب الشركة','Contracts by company'],emirates:['الشركات حسب الإمارة','Companies by emirate'],investors:['ملخص المستثمرين حسب الشركة','Investors by company'],banks:['رصد البنوك','Bank monitoring'],summary:['ملخص السجلات','Register overview'],counts:['أعداد السجلات','Record counts'],tasks:['المهام','Tasks']};
  const moduleDefaults=Object.keys(moduleLabels).map(id=>({id,visible:id!=='counts',size:['debt','items','contracts','emirates'].includes(id)?'small':id==='banks'?'medium':'wide'}));
  const missing=()=>t('لا توجد بيانات','No data');
- const zeroPercent=()=>new Intl.NumberFormat(getLocale(),{style:'percent'}).format(0);
- const scoreHTML=value=>value==null?e(zeroPercent())+' <small>'+e(missing())+'</small>':e(new Intl.NumberFormat(getLocale(),{style:'percent',maximumFractionDigits:1}).format(value/10000));
- const number=value=>value==null?'—':WorkspaceUI.formatNumber(value);
+ const zeroPercent=()=>new Intl.NumberFormat('en-US',{style:'percent'}).format(0);
+ const scoreHTML=value=>value==null?e(zeroPercent())+' <small>'+e(missing())+'</small>':e(new Intl.NumberFormat('en-US',{style:'percent',maximumFractionDigits:1}).format(value/10000));
+ const number=value=>value==null?'—':WorkspaceUI.formatCount(value);
  const money=(value,currency)=>value==null?'—':WorkspaceUI.formatNumber(value)+(currency?' '+currency:'');
  const todayDubai=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
  const moduleTitle=id=>t(...moduleLabels[id]);
@@ -98,14 +98,29 @@
   return rows.filter(row=>filter==='today'?row.dueOn===day:filter==='late'?row.dueOn&&row.dueOn<day&&!finishedTask(row):!finishedTask(row));
  }
  const finishedTask=row=>['Done','Completed','Cancelled','Closed'].includes(row.status);
- const taskTable=(rows,readOnly)=>tableView([t('المهمة','Task'),t('الشركة','Company'),t('المسؤول','Assignee'),t('الاستحقاق','Due'),t('الحالة','Status')],rows.map(row=>[readOnly?e(row.title):action(row.title,'task:'+row.id),e(companyName(row.companyId)),e(row.assignee||'—'),e(row.dueOn||'—'),e(row.status)]));
+ function taskTitle(title){
+  const bilingual=/^(.+?)\s+\/\s+(.+?)(\s+#\d+)?$/.exec(title);
+  if(!bilingual||!/[\u0600-\u06ff]/.test(bilingual[1])||!/[a-z]/i.test(bilingual[2]))return title;
+  return t(bilingual[1],bilingual[2])+(bilingual[3]||'');
+ }
+ function taskTable(rows,readOnly){
+  if(!rows.length)return '<p>'+missing()+'</p>';
+  const labels=[t('المهمة','Task'),t('الشركة','Company'),t('رقم ملف العميل','Customer file number'),t('المسؤول','Assignee'),t('الاستحقاق','Due'),t('الحالة','Status')];
+  const body=rows.map(row=>{
+   const title=taskTitle(row.title);
+   const cells=[readOnly?e(title):action(title,'task:'+row.id),e(companyName(row.companyId)),e(row.customerFileNumber??'—'),
+    e((getLocale()==='en'&&row.assigneeEn)||row.assignee||'—'),e(WorkspaceUI.date(row.dueOn)||'—'),e(row.status==='Open'?t('مفتوحة','Open'):row.status)];
+   return cells;
+  });
+  return WorkspaceUI.responsiveTable(labels,body,'board-task-list');
+ }
  let taskFilter='today',myWorkOpen=false;
  function performance(model,readOnly){
   const scores=(model.overview?.evaluations||[]).filter(row=>row.score!==null);
   const companies=new Map();
   for(const row of scores){const list=companies.get(row.companyId)||[];list.push(row);companies.set(row.companyId,list);}
   const mean=rows=>rows.length?rows.reduce((sum,row)=>sum+row.score,0)/rows.length:null;
-  const label=value=>value==null?missing():new Intl.NumberFormat(getLocale(),{style:'percent',maximumFractionDigits:1}).format(value/10000);
+  const label=value=>value==null?missing():new Intl.NumberFormat('en-US',{style:'percent',maximumFractionDigits:1}).format(value/10000);
   const states=[...companies.values()].map(rows=>rows.every(row=>row.minimumScore!=null)?mean(rows)>=rows.reduce((sum,row)=>sum+row.minimumScore,0)/rows.length:null);
   const marketing=model.overview?.marketing;
   const completed=(model.panels?.tasks||[]).filter(r=>r.completedAt&&r.dueOn);
@@ -147,8 +162,8 @@
  }
  function employeeGauges(performance){
   if(!performance)return '';
-  const count=new Intl.NumberFormat(getLocale(),getLocale()==='ar'?{numberingSystem:'arab'}:{});
-  const percent=new Intl.NumberFormat(getLocale(),{style:'percent',...(getLocale()==='ar'?{numberingSystem:'arab'}:{})});
+  const count=new Intl.NumberFormat('en-US');
+  const percent=new Intl.NumberFormat('en-US',{style:'percent'});
   const onTime=(done,total)=>t(`${count.format(done)} من ${count.format(total)} في الموعد`,`${count.format(done)} of ${count.format(total)} on time`);
   const gauge=(label,done,total,empty,detail='')=>{
    const value=total?done/total:0;
@@ -190,7 +205,7 @@
   return `<section class="ab-board-module ab-board-wide" data-employee-performance><h2>${title}</h2>
    <p>${e(performance.from)} — ${e(performance.to)}</p>
    ${performance.error?`<p role="status">${t('تعذّر تحميل مؤشرات الأداء.','Unable to load performance metrics.')}</p>`:
-    cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: ٥ مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics ab-collection-companies">${team}</div>`:''}<div class="ab-board-metrics ab-collection-employees">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
+    cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: 5 مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics ab-collection-companies">${team}</div>`:''}<div class="ab-board-metrics ab-collection-employees">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
  }
  function dashboardModules(model,counts,readOnly=false){
   const overview=model.overview||{},reports=model.layout.sections.reports,charts=model.layout.sections.charts;
@@ -251,8 +266,8 @@
     if(kind==='task'){
      const row=(data.panels?.tasks||[]).find(x=>x.id===id)||(data.panels?.alerts||[]).find(x=>x.id===id);
      if(!row)return;
-     const d=overlay(row.title,taskTable([row],true)+'<h3>'+t('سجل المهمة','Task history')+'</h3><p role="status">'+t('جار التحميل','Loading')+'</p>');
-     try{const history=await CenterForms.api('personnel/tasks/'+encodeURIComponent(id)+'/history');if(!d.isConnected)return;d.querySelector('[role=status]').outerHTML=tableView([t('الحدث','Event'),t('التاريخ','Date')],(history.rows||[]).map(r=>[e(r.kind||r.action||r.event_type||r.event||'—'),e(String(r.createdAt||r.created_at||'').slice(0,16)||'—')]));}catch{d.querySelector('[role=status]').textContent=missing();}
+     const d=overlay(taskTitle(row.title),taskTable([row],true)+'<h3>'+t('سجل المهمة','Task history')+'</h3><p role="status">'+t('جار التحميل','Loading')+'</p>');
+     try{const history=await CenterForms.api('personnel/tasks/'+encodeURIComponent(id)+'/history');if(!d.isConnected)return;d.querySelector('[role=status]').outerHTML=tableView([t('الحدث','Event'),t('التاريخ','Date')],(history.rows||[]).map(r=>[e(r.kind==='created'?t('إنشاء المهمة','Task created'):r.kind||r.action||r.event_type||r.event||'—'),e(WorkspaceUI.dateTime(r.createdAt||r.created_at)||'—')]));}catch{d.querySelector('[role=status]').textContent=missing();}
     }else if(kind==='overall'||kind==='employees'){
      const rows=data.overview.evaluations,ids=[...new Set([...data.companies.map(r=>r.id),...rows.map(r=>r.companyId)])].filter(id=>!company||id===company);
      overlay(t('تقييم الشركات','Company evaluations'),tableView([t('الشركة','Company'),t('التقييم','Evaluation')],ids.map(companyId=>{

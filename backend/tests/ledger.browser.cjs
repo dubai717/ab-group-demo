@@ -51,7 +51,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         const invoiceRow = p.locator('#ld-body [data-ft-table] tbody tr').filter({
             has: p.locator('[data-ld="invoice-details"][data-id="' + invoice.id + '"]')
         });
-        await invoiceRow.getByRole('cell', { name: '1,000', exact: true }).first().waitFor();
+        await invoiceRow.getByRole('cell', { name: '1,000.00', exact: true }).first().waitFor();
         await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
         const filter = p.locator('[data-ld-form="collection-filter"]');
         await filter.locator('[name="customerId"]').selectOption(f.customerId);
@@ -94,7 +94,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await company.selectOption(f.companyId);
         await p.locator('#ld-company').waitFor();
         await p.locator('.ld-navigation [data-ld="tab"][data-id="invoices"]').click();
-        await invoiceRow.getByRole('cell', { name: '400', exact: true }).waitFor();
+        await invoiceRow.getByRole('cell', { name: '400.00', exact: true }).waitFor();
         await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
         const readback = await registerResponse;
         assert.equal(readback.status(), 200, 'Collection register readback must succeed');
@@ -108,8 +108,8 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         const totalRow = accounts.getByRole('row').filter({
             has: p.getByRole('cell', { name: /^(الإجمالي|Total)$/ })
         });
-        await customerRow.getByRole('cell', { name: '400', exact: true }).waitFor();
-        await totalRow.getByRole('cell', { name: '400', exact: true }).waitFor();
+        await customerRow.getByRole('cell', { name: '400.00', exact: true }).waitFor();
+        await totalRow.getByRole('cell', { name: '400.00', exact: true }).waitFor();
         await require('./receivables.browser.cjs').exercise(p,f);
         for (const tab of ['custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'setup', 'reports', 'closing', 'reconciliation', 'work', 'intercompany']) {
             await p.locator('.ld-navigation [data-ld="tab"][data-id="' + tab + '"]').click();

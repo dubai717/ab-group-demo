@@ -5,7 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
 import {investorToday} from '../src/investor-registry.js';
 
-for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('cycle')?'Investor custody and cheque settlement '+mode:mode==='cash'?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser']:[]),'cycle','cycle-cross','cash','bank'])test((mode.startsWith('cycle')?'Investor custody and cheque settlement '+mode:mode==='cash'?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+ const browser=mode==='cycle-browser';
  const cash=mode!=='bank';
  const f=await personnelFixture();
  try{
@@ -42,10 +43,15 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
    const {id}=await f.req('POST','/api/users',{nameAr:'موظف تجريبي',nameEn:'Synthetic employee',username,
     email:username+'@example.test',phone:'',status:'Active',jobTitle:'Operations',hireDate:'2025-01-01',
     managerId:f.org.user,companyIds:[companyId],departmentIds:[],password,baseRole:'employee'});
-   await f.req('POST','/api/personnel/employees',{companyId,userId:id,nameAr:'موظف استلام',nameEn:'Synthetic recipient',jobTitle:'Operations',hiredOn:'2025-01-01'});
+   await f.req('POST','/api/personnel/employees',{companyId,userId:id,nameAr:browser?'عبدالسلام':'موظف استلام',nameEn:browser?'Abdulsalam':'Synthetic recipient',jobTitle:'Operations',hiredOn:'2025-01-01'});
    for(const action of ['view','receive_funds','create'])await f.req('POST','/api/users/'+id+'/grants',
     {action:'vehicle_'+action,scope:{type:'company',id:companyId},delegable:false});
    return {id,username,password};
+  }
+  if(browser){
+   await f.admin.query("update ab.companies set data=data||jsonb_build_object('arabicName','بولحية للنقل','englishName','Boulahia Transport') where id=$1",[f.co1]);
+   await f.admin.query("update ab.customers set file_number=5 where id=$1",[f.client]);
+   await f.admin.query("insert into ab.vehicle_numbers select tenant_id,'request',7 from ab.customers where id=$1 on conflict(tenant_id,kind) do update set next_number=7",[f.client]);
   }
   const a=await staff(f.co1),b=await staff(f.co2);
   const fund=async(companyId:string,openingBalance:string)=>f.req('POST',ledger+'funds',{companyId,name:'Synthetic cash',kind:'cash',
@@ -85,25 +91,57 @@ for(const mode of ['cycle','cycle-cross','cash','bank'])test((mode.startsWith('c
    await check(103000,100000,0);
    assert.equal((await f.admin.query("select id from ab.finance_journals where source_key like 'investor-cash-%'")).rowCount,0);
    assert.equal((await viewSecond()).statement.rows[0].journal,undefined);
+   const disbursementAmount=browser?'10000':'20000';
    const {id}=await f.req('POST','/api/customers/'+f.client+'/vehicle-requests',{companyId:f.co1,vehicleType:'Truck',
-    financeType:'investor',investorId:second,approximateValue:'20000',expectedFunding:'20000',months:3,expectedMonthly:'6666.67',currency:'AED'});
+    financeType:'investor',investorId:second,approximateValue:disbursementAmount,expectedFunding:disbursementAmount,months:browser?10:3,expectedMonthly:browser?'1000':'6666.67',currency:'AED'});
    const path='/api/vehicle-requests/'+id,pay=path+'/investor-deposited-cash';
    await f.req('POST',path+'/funding-decision',{decision:'approve',revision:1});
    const delivery={date:at,receiverId:a.id,cashFundId:central.id,evidence:'Synthetic delivery'},k=crypto.randomUUID();
    const paid=await f.req('POST',pay,delivery,200,k);
    assert.deepEqual(await f.req('POST',pay,delivery,200,k),paid);
-   await check(83000,80000,20000);
+   await check(103000-Number(disbursementAmount),100000-Number(disbursementAmount),Number(disbursementAmount));
+   const custody=async(company=f.co1)=>(await f.req('GET',ledger+'workbench?companyId='+company)).vehicleFundingCustody;
+   assert.deepEqual(await custody(),[]);
    await f.login(a.username,a.password);
-   await f.req('POST','/api/vehicle-funds/'+paid.id+'/receive',{confirm:true,receivedAmount:'20000'});
+   await f.req('POST','/api/vehicle-funds/'+paid.id+'/receive',{confirm:true,receivedAmount:disbursementAmount});
    await f.login();
+   const held=await custody();
+   assert.equal(held.length,1);
+   assert.equal(held[0].id,paid.id);
+   assert.equal(held[0].reference,'PAY-'+paid.id);
+   assert.equal(+held[0].amount,Number(disbursementAmount));
+   assert.deepEqual(await custody(f.co2),[]);
+   const panel=(await f.req('GET','/api/central-dashboard')).panels.tasks;
+   const clientFile=(await f.admin.query('select file_number::text from ab.customers where id=$1',[f.client])).rows[0].file_number;
+   assert.equal(panel.find((r:any)=>r.title.includes('Complete registration, documents'))?.customerFileNumber,clientFile);
+   if(browser){
+    const {build}=await import('../src/app.js');
+    const origin='http://127.0.0.1:3508';
+    const app=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=> 'clean'});
+    const {createRequire}=await import('node:module');
+    const verify=createRequire(import.meta.url)('./custody-dashboard.browser.cjs');
+    await app.listen({host:'127.0.0.1',port:3508});
+    try{await verify({username:f.username,password:f.password,companyId:f.co1},origin);}
+    finally{await app.close();}
+    return;
+   }
    const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;
    const vehicle=await f.register(id,{vehicleType:'Truck',emirate,plate:'TEST-041',insuranceExpiresOn:'2027-12-01'});
    const proofId=await f.file(vehicle.id,'ownership');
-   await f.file(vehicle.id,'insurance');
+   const proof2=await f.file(vehicle.id,'insurance');
    await f.req('POST','/api/vehicles/'+vehicle.id+'/activate-registration',{revision:1,confirm:true});
    const terms=security(f.secret.key).open((await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[id])).rows[0].payload_cipher);
    await f.contract(vehicle.id,{principal:'20000',total:terms.installmentTotal,serviceMonthly:terms.registrationMonthlyFee||'0'});
-   await f.req('POST','/api/vehicle-funds/'+paid.id+'/settle',{used:'20000',returned:'0',vehicleId:vehicle.id,fileId:proofId,reason:'Synthetic handover'});
+   const settle='/api/vehicle-funds/'+paid.id+'/settle';
+   const part={used:'5000',returned:'0',partial:true,vehicleId:vehicle.id,fileId:proofId,reason:'Synthetic handover'};
+   const journals=async()=>Number((await f.admin.query('select count(*) from ab.finance_journals')).rows[0].count);
+   const before=await journals();
+   await f.req('POST',settle,part);
+   await f.req('POST',settle,part,409);
+   assert.deepEqual((await custody()).map((x:any)=>+x.amount),[15000]);
+   await f.req('POST',settle,{...part,partial:false,used:'15000',fileId:proof2});
+   assert.deepEqual(await custody(),[]);
+   assert.equal(await journals(),before);
    const bill=(await f.read(vehicle.id)).invoices.filter((i:any)=>i.kind==='finance').sort((x:any,y:any)=>x.dueOn.localeCompare(y.dueOn))[0];
    await f.req('POST',ledger+'invoices/adopt',{invoiceId:bill.id,itemId:f.items.loan,issuedOn:at,confirmHistoricalClassification:true});
    const collect=async(number:string)=>f.collection('3000',{method:'cheque',vehicleId:vehicle.id,receivedOn:at,

@@ -7,7 +7,7 @@ const matrix=(head,rows,cell=e,heading=e,rowHeading=e)=>`<div class="customer-ma
 const add=values=>values.reduce((n,x)=>n+(x||0),0);
 const totalLabel=()=>t('الإجمالي','Total');
 function summaryCell(count,status,dimension,context,options={}){
- const number=typeof count==='number'?new Intl.NumberFormat(getLocale()).format(count):count;
+ const number=typeof count==='number'?new Intl.NumberFormat('en-US').format(count):count;
  return `<button type="button" class="summary-count" data-summary-status="${e(status||'')}" data-summary-dimension="${e(dimension||'')}" data-summary-license="${e(options.license||'')}" data-summary-finance="${e(options.finance||'')}" aria-label="${e(context+' · '+number)}">${e(number)}</button>`;
 }
 function appliedSummary(filters,companies=[]){
@@ -41,7 +41,7 @@ function summary(data,error){
  const keys=Object.keys(groups),cells=residences.cells,totals=residences.totals;
  const residenceRows=keys.map(key=>[groups[key],...companies.map(co=>cells[key][co.id]),totals[key]]);
  residenceRows.push([totalLabel(),...companies.map(co=>add(keys.map(key=>cells[key][co.id]))),add(Object.values(totals))]);
- const followup=`<p class="residency-followup">${t('العملاء بانتظار متابعة الإقامة','Customers awaiting residence follow-up')} <strong data-residency-followup>${new Intl.NumberFormat(getLocale()).format(data.pendingResidenceCustomers)}</strong></p>`;
+ const followup=`<p class="residency-followup">${t('العملاء بانتظار متابعة الإقامة','Customers awaiting residence follow-up')} <strong data-residency-followup>${new Intl.NumberFormat('en-US').format(data.pendingResidenceCustomers)}</strong></p>`;
  return `<div class="customer-register-summaries">${box('العملاء حسب الشركة والحالة','Customers by company and status',matrix([t('الحالة','Status'),...names,totalLabel()],customerRows,(count,row,col)=>summaryCell(count,states[row],companies[col]?.id,[customerRows[row][0],names[col]||totalLabel()].join(' · ')),
  (name,i)=>companies[i-1]?summaryCell(name,null,companies[i-1].id,name):e(name),
  (name,i)=>states[i]?summaryCell(name,states[i],null,name):e(name))+`<small>${t('دون ارتباط تشغيلي مسجّل ضمن الشركات المصرح بها:','Without a recorded operational relationship to authorized companies:')} ${e(customers.withoutOperationalCompany)}</small>`)}${box('الإقامات السارية حسب الشركة','Valid residence permits by company',matrix([t('الفئة','Category'),...names,totalLabel()],residenceRows)+followup)}</div>`;
