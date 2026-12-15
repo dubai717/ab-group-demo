@@ -207,6 +207,34 @@
    ${performance.error?`<p role="status">${t('تعذّر تحميل مؤشرات الأداء.','Unable to load performance metrics.')}</p>`:
     cards||team?`${team?`<h3>${t('أداء فرق التحصيل','Collection team performance')}</h3><small>${t('نهاية يوم العمل المعتمدة مبدئيًا: 5 مساءً بتوقيت دبي','Provisional workday cutoff: 5 p.m. Dubai time')}</small><div class="ab-board-metrics ab-collection-companies">${team}</div>`:''}<div class="ab-board-metrics ab-collection-employees">${cards}</div>`:`<p>${t('لا توجد بيانات في هذا النطاق.','No data in this scope.')}</p>`}</section>`;
  }
+ function custodyPanel(custody){
+  if(!custody)return '';
+  const amount=(value,unit)=>'<bdi dir="ltr">'+e(WorkspaceUI.formatNumber(value)+' '+unit)+'</bdi>';
+  const title=custody.owner?t('العهد القائمة حسب الموظف','Open custody by employee'):t('عهدتي المالية','My financial custody');
+  const kind={vehicle:t('تمويل مركبة','Vehicle funding'),cash:t('تحصيل نقدي','Cash collection'),cheque:t('شيك','Cheque')};
+  const actions={funding:t('استلام التمويل','Funding received'),settlement:t('تسوية جزئية','Partial settlement'),handover:t('تسليم بين موظفين','Handover'),deposit:t('إيداع مؤكّد','Confirmed deposit'),collect:t('تحصيل','Collection'),'physical-cheque':t('استلام شيك','Cheque received')};
+  const groups=custody.groups.map(group=>{
+   const money=value=>amount(value,group.currency);
+   const name=t(group.holderAr,group.holderEn),company=t(group.companyAr,group.companyEn);
+   const headers=[t('نوع العهدة','Type'),t('الشركة','Company'),t('ملف العميل / الطلب','Customer file / request'),t('الحركة الأصلية','Source'),t('المتبقي','Outstanding')];
+   const rows=group.rows.map(row=>{
+    const linked=row.requestNumber?t('طلب ','Request ')+row.requestNumber:row.customerFile?t('ملف ','File ')+row.customerFile:'—';
+    const ref=(row.kind==='vehicle'?'':t('سند ','Receipt '))+row.reference;
+    const history=(row.moves||[]).map(move=>'<li>'+e(WorkspaceUI.date(move.date))+' · '+e(actions[move.action]||t('حركة عهدة','Custody movement'))+' · '+money(move.amount)+'</li>').join('');
+    const detail='<details><summary><bdi>'+e(ref)+'</bdi></summary>'+
+     '<p>'+t('المستلم','Received')+' '+money(row.original)+'<br>'+t('المسوّى','Settled')+' '+money(row.settled)+'</p>'+
+     (history?'<ul>'+history+'</ul>':'')+'</details>';
+    return [e(kind[row.kind]),e(company),e(linked),detail,'<strong>'+money(row.amount)+'</strong>'];
+   });
+   return '<details class="custody-group" '+(custody.owner?'':'open')+'><summary>'+e(name)+' · '+e(company)+'<strong>'+money(group.amount)+'</strong></summary>'+
+    WorkspaceUI.responsiveTable(headers,rows)+'</details>';
+  }).join('');
+  const companies=(custody.byCompany||[]).map(row=>'<div>'+e(t(row.ar,row.en))+' · '+amount(row.amount,row.currency)+'</div>').join('');
+  const total=custody.totals.map(r=>'<strong>'+amount(r.amount,r.currency)+'</strong>').join('');
+  return '<section class="ab-board-module custody-panel"><h2>'+title+'</h2>'+
+   (groups?'<div class="custody-totals">'+t('الإجمالي حسب العملة','Total by currency')+total+'</div>'+companies+'<h3>'+t('العهدة القائمة','Outstanding custody')+'</h3>'+groups:
+    '<p role="status">'+t('لا توجد عهدة قائمة','No outstanding custody')+'</p>')+'</section>';
+ }
  function dashboardModules(model,counts,readOnly=false){
   const overview=model.overview||{},reports=model.layout.sections.reports,charts=model.layout.sections.charts;
   const names=new Set([...model.companies.map(row=>row.id),...(overview.financial||[]).map(row=>row.companyId)].filter(id=>!model.selectedCompanyId||id===model.selectedCompanyId));
@@ -236,7 +264,7 @@
    (visible('investors')?panel('investors',bodies.investors()):'')+'</div>';
   const currentKeys=['companies','customers','vehicles','invoices','tasks'].filter(key=>model.layout.widgets.includes(key)&&model.counts[key]!=null);
   const current=currentKeys.length?'<section class="ab-board-module ab-board-current"><h2>'+t('الوضع الحالي','Current status')+'</h2><dl>'+currentKeys.map(key=>'<div><dt>'+e(t(...labels[key]))+'</dt><dd>'+e(number(model.counts[key]))+'</dd></div>').join('')+'</dl></section>':'';
-  return urgent+current+'<div class="ab-board-grid">'+(!readOnly&&charts?employeeGauges(model.workPerformance):'')+layout.filter(row=>row.visible&&!summarySections.includes(row.id)).map(row=>{
+  return urgent+current+custodyPanel(model.custody)+'<div class="ab-board-grid">'+(!readOnly&&charts?employeeGauges(model.workPerformance):'')+layout.filter(row=>row.visible&&!summarySections.includes(row.id)).map(row=>{
    if(row.id==='summary')return summarySections.some(visible)?'<div class="ab-board-wide">'+summary()+'</div>':'';
    return bodies[row.id]?'<section class="ab-board-module ab-board-'+row.size+'" data-board-module="'+row.id+'"><h2>'+moduleTitle(row.id)+'</h2><div>'+bodies[row.id]()+'</div></section>':'';
   }).join('')+'</div>';
