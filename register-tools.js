@@ -119,7 +119,7 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&document.addEvent
   const node=cell.children.length===0?cell:cell.children.length===1&&cell.firstElementChild.matches('bdi,output,strong')?cell.firstElementChild:null;
   if(!node||node.children.length||node.isContentEditable)continue;
   const before=node.textContent;
-  const shown=WorkspaceUI.displayMeasure(before,key,label);
+  const shown=globalThis.WorkspaceUI?.displayMeasure?.(before,key,label) ?? before;
   if(shown!==before)node.textContent=shown;
  }
  const empty=column.length>0&&column.every(c=>{const copy=c.cloneNode(true);copy.querySelectorAll('[data-register-opener]').forEach(n=>n.remove());return !copy.textContent.trim()&&!copy.querySelector('button,a,input,select,textarea,img,canvas,svg,iframe,video,audio,[data-staff-avatar],.attachment-thumbnails');});const hide=empty&&column.some(c=>c.querySelector('[data-register-opener]'));if(hide){if(!head.hidden)head.hidden=true;head.dataset.registerEmpty='1';for(const c of column){if(!c.hidden)c.hidden=true;c.dataset.registerEmpty='1';}}else{for(const c of [head,...column])if(c.dataset.registerEmpty){c.hidden=false;delete c.dataset.registerEmpty;}}});}restore();}
