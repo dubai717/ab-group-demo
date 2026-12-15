@@ -35,7 +35,7 @@ export async function model(c: PoolClient, actorId: string, cipher: Cipher) {
     "select u.*,coalesce((select jsonb_agg(company_id) from ab.user_companies m where m.user_id=u.id and m.active),'[]') company_ids,coalesce((select jsonb_agg(department_id) from ab.user_departments m where m.user_id=u.id and m.active),'[]') department_ids from ab.users u",
     `select d.*,coalesce(s.value->>'status','Active') status,coalesce((s.value->>'revision')::int,1) revision,
        s.value->>'nameAr' name_ar,s.value->>'nameEn' name_en from ab.departments d
-       left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text`,
+       left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null`,
      `select g.* from ab.permission_grants g where g.revoked_at is null and not exists(
       select 1 from ab.settings s
       cross join lateral (select s.value->'employees'->(g.user_id::text) as enrollment) job

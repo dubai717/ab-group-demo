@@ -1599,3 +1599,11 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .custody-panel .responsive-records td {vertical-align:top}
 .custody-panel .responsive-records bdi {overflow-wrap:anywhere}
 .custody-panel>h3,.custody-panel>p,.custody-group {margin:.85rem 1rem}
+
+.owner-billing {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.85rem;padding:1rem;margin-block:1rem;background:var(--card,#fffaf6);border:1px solid #dac5b9;border-inline-start:4px solid #176746;border-radius:.85rem}
+.owner-billing p {margin:.35rem 0}
+.owner-billing [data-billing-preview] {width:100%;min-width:0}
+.owner-billing [data-billing-preview]:empty,.owner-billing [hidden] {display:none}
+.owner-billing [data-schedule] .table-wrap {max-height:45vh}
+.owner-billing [data-schedule] table {min-width:0;width:100%}
+.owner-billing [role=alert] {color:#9e211f}
