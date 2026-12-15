@@ -103,6 +103,15 @@
   if(!bilingual||!/[\u0600-\u06ff]/.test(bilingual[1])||!/[a-z]/i.test(bilingual[2]))return title;
   return t(bilingual[1],bilingual[2])+(bilingual[3]||'');
  }
+ function actionTable(rows,readOnly){
+  if(readOnly||data.actor?.roleId!=='owner')return taskTable(rows,readOnly);
+  const labels=[t('رقم الطلب','Request'),t('رقم ملف العميل','Customer file'),t('الإجراء الحالي','Current action'),t('الشركة','Company'),t('تاريخ الإجراء','Action date'),t('المسؤول','Assignee'),t('السجل','History')];
+  return WorkspaceUI.responsiveTable(labels,rows.map(row=>[
+   e(row.requestNumber||'—'),e(row.customerFileNumber??'—'),action(taskTitle(row.title),row.requestId?'vehicle-request:'+row.requestId:'task:'+row.id),
+   e(companyName(row.companyId)),e(row.actionAt?WorkspaceUI.dateTime(row.actionAt):WorkspaceUI.date(row.dueOn)),
+   e((getLocale()==='en'&&row.assigneeEn)||row.assignee||'—'),row.requestId?action(t('سجل الطلب','Request history'),'request-history:'+row.requestId):'—'
+  ]),'board-request-actions');
+ }
  function taskTable(rows,readOnly){
   if(!rows.length)return '<p>'+missing()+'</p>';
   const labels=[t('المهمة','Task'),t('الشركة','Company'),t('رقم ملف العميل','Customer file number'),t('المسؤول','Assignee'),t('الاستحقاق','Due'),t('الحالة','Status')];
@@ -255,7 +264,7 @@
    investors:reports&&overview.investments?()=>tableView([t('الشركة','Company'),t('المستثمرون','Investors'),t('المبلغ المستثمر','Invested amount'),t('المركبات','Vehicles'),t('محصّل الأقساط','Installments collected'),t('محصّل رسوم اللوحات','Plate fees collected'),t('المتبقي من الأصل','Principal remaining')],[...(overview.investorCompanies||[]),...(overview.investorTotals?.length?overview.investorTotals:[{}])].map(r=>[e(r.companyId?companyName(r.companyId):t('إجمالي المجموعة','Group total')),number(r.investors),e(money(r.invested,r.currency)),number(r.vehicles),e(money(r.installments,r.currency)),e(money(r.plateFees,r.currency)),e(money(r.principal,r.currency))])):null,
    banks:banks.length?()=>readOnly?bankTable(banks,true):action(t('فتح رصد البنوك','Open bank monitoring'),'banks'):null,
    counts:()=>counts,tasks:model.layout.sections.tasks?()=>'<div class="ab-board-filters">'+(readOnly?'':[['today',t('اليوم','Today')],['late',t('متأخرة','Overdue')],['pending',t('بانتظار إجراء','Awaiting action')]].map(([id,label])=>'<button type="button" data-task-filter="'+id+'" aria-pressed="'+(id===taskFilter)+'">'+label+'</button>').join(''))+'</div><div data-board-tasks>'+taskTable(taskRows(model,taskFilter),readOnly)+'</div>'+(!readOnly&&!model.layout.securityConfigured?'<details '+(myWorkOpen?'open':'')+'><summary>'+t('مهامي وقراراتي','My tasks and decisions')+'</summary>'+MyWorkUI.html()+'</details>':''):null};
-  const urgent=model.layout.sections.alerts&&(model.panels?.alerts||[]).length?'<aside class="ab-board-urgent"><h2>'+t('يتطلب إجراءً','Requires action')+'</h2>'+taskTable(model.panels.alerts,readOnly)+'</aside>':'';
+  const urgent=model.layout.sections.alerts&&(model.panels?.alerts||[]).length?'<aside class="ab-board-urgent"><h2>'+t('يتطلب إجراءً','Requires action')+'</h2>'+actionTable(model.panels.alerts,readOnly)+'</aside>':'';
   const layout=layoutFor(model),visible=id=>layout.some(row=>row.id===id&&row.visible)&&bodies[id];
   const panel=(id,content)=>'<section class="ab-board-module ab-board-summary-'+id+'" data-summary-panel="'+id+'"><h2>'+moduleTitle(id)+'</h2><div>'+content+'</div></section>';
   const summary=()=>'<div class="ab-board-summary" data-board-summary>'+
@@ -291,6 +300,15 @@
    button.focus({preventScroll:true});
    const [kind,id,direction]=button.dataset.boardAction.split(':');
    try {
+    if(kind==='vehicle-request'){await VehicleUI.openNotification(id);return;}
+    if(kind==='request-history'){
+     const row=data.panels.alerts.find(r=>r.requestId===id);if(!row)return;
+     const history=await CenterForms.api('vehicle-requests/'+encodeURIComponent(id)+'/action-history');
+     const labels={registered:t('حفظ تسجيل المركبة','Vehicle registration saved'),registration_activated:t('اعتماد التسجيل','Registration approved'),contract_confirmed:t('إصدار الفواتير','Invoices issued')};
+     overlay(t('سجل الطلب','Request history')+' #'+row.requestNumber,tableView([t('الإجراء','Action'),t('التاريخ والوقت','Date and time'),t('المنفّذ','Performed by')],history.rows.map(r=>[
+      e(labels[r.kind]||WorkspaceUI.eventName(r.kind)),e(WorkspaceUI.dateTime(r.at)),e(t(r.nameAr,r.nameEn)+(r.owner?t(' (المالك)',' (Owner)'):''))
+     ])));return;
+    }
     if(kind==='task'){
      const row=(data.panels?.tasks||[]).find(x=>x.id===id)||(data.panels?.alerts||[]).find(x=>x.id===id);
      if(!row)return;

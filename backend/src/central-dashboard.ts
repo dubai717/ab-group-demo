@@ -62,9 +62,48 @@ export function registerCentralDashboard(app:any,call:any,cipher:any){
    for(const row of files.rows)if(row.user_id===m.actor.id||customerCan(m,'view',row.company_id))taskFiles.set(row.id,row.file_number);
   }
   const panelTask=(row:any)=>({...row,customerFileNumber:taskFiles.get(row.id)||null});
+  const openTasks=tasks.filter((r:any)=>!['Done','Completed','Cancelled','Closed'].includes(r.status));
+  const urgent=(r:any)=>r.priority==='urgent'||r.dueOn&&r.dueOn<today();
+  let alerts=openTasks.filter(urgent).slice(0,10).map(panelTask);
+  if(layout.sections.alerts&&!preview&&m.actor.roleId==='owner'&&context.tables.has('vehicle_requests')&&context.tables.has('tasks')&&filtered.has('tasks')){
+   const scoped=!!q.departmentId||security.departmentIds!==null;
+   const companies=m.state.companies.filter((co:any)=>(!q.companyId||co.id===q.companyId)&&(!security.companyIds||security.companyIds.includes(co.id))).map((co:any)=>co.id);
+   // Only the current stage represents a request. Independent collection tasks keep their own identities.
+   const links=await c.query(`select t.id,t.source_id,t.source_type,t.created_at,r.request_number
+    from ab.tasks t join ab.vehicle_requests r on r.id=t.source_id and r.company_id=t.company_id
+    where t.id=any($1::uuid[]) and t.source_type like 'vehicle_%' order by t.created_at,t.task_number`,[openTasks.map((t:any)=>t.id)]);
+   const current=new Map<string,any>(),visible=new Map(openTasks.map((t:any)=>[t.id,t]));
+   const linked=new Set(links.rows.map((l:any)=>l.id));
+   const collections=new Set((await c.query("select id from ab.tasks where id=any($1::uuid[]) and source_type in ('collection_account','collection_invoice')",[openTasks.map((t:any)=>t.id)])).rows.map((t:any)=>t.id));
+   for(const link of links.rows){
+    const t=visible.get(link.id);
+    current.set(link.source_id,{...panelTask(t),requestId:link.source_id,requestNumber:String(link.request_number),actionAt:link.created_at});
+   }
+   const waiting=await c.query(`select r.id,r.request_number,r.company_id,r.payload_cipher,cu.file_number,coalesce(ct.created_at,v.created_at) created_at,
+     ct.created_at is not null billed,
+     exists(select 1 from ab.settings s where s.key='billing-documents:'||v.id::text and s.value->>'state'='unassigned') unassigned,
+     (timezone('Asia/Dubai',coalesce(ct.created_at,v.created_at)))::date::text registered
+     from ab.vehicle_requests r join ab.vehicles v on v.request_id=r.id and v.company_id=r.company_id
+     left join lateral (select created_at from ab.vehicle_contracts where vehicle_id=v.id order by created_at limit 1) ct on true
+     join ab.customers cu on cu.id=r.customer_id where r.company_id=any($1::uuid[]) and r.funding_state='Approved'
+     and r.finance_type<>'cash' and v.status in ('Pending','Active')
+     and not exists(select 1 from ab.vehicle_events ev where ev.request_id=r.id and ev.kind='request_closed')
+     order by v.created_at`,[companies]);
+   for(const r of waiting.rows){
+    const terms=cipher.open(r.payload_cipher);
+    if(scoped&&!current.has(r.id)||terms.reviewSchemaVersion!==1)continue;
+    if(r.billed&&(!r.unassigned&&(terms.workflowVersion!==3||current.has(r.id))))continue;
+    if(q.from&&r.registered<q.from||q.to&&r.registered>q.to){current.delete(r.id);continue;}
+    current.set(r.id,{id:'billing-'+r.id,requestId:r.id,requestNumber:String(r.request_number),customerFileNumber:String(r.file_number),
+     companyId:r.company_id,actionAt:r.created_at,title:r.unassigned?'تحديد موظف تحصيل مخوّل للمستندات / Configure authorized document collector':
+      r.billed?'مراجعة الإغلاق النهائي / Review final closure':'اعتماد التسجيل وبدء الفوترة / Approve registration and start billing',
+     assignee:'المالك',assigneeEn:'Owner',status:'Open',dueOn:r.registered});
+   }
+   alerts=[...current.values(),...openTasks.filter((t:any)=>!linked.has(t.id)&&(urgent(t)||collections.has(t.id))).map(panelTask)];
+  }
   const delegation=preview?[]:await dashboardPreviewScope(c,original);
   const custody=!preview&&!q.source&&!q.departmentId&&security.departmentIds===null&&security.panels.includes('financial')
    ?await dashboardCustody(c,m,cipher,q.companyId?[q.companyId]:security.companyIds):null;
-  return {custody,selectedCompanyId:q.companyId||null,canPreview:!preview&&(delegation===null||delegation.length>0),overview,management,counts,sources,availability,layout,panels:{tasks:layout.sections.tasks?tasks.map(panelTask):[],alerts:layout.sections.alerts?(filtered.get('tasks')||[]).filter((r:any)=>(r.priority==='urgent'||r.dueOn&&r.dueOn<today())&&!['Done','Completed','Cancelled','Closed'].includes(r.status)).slice(0,10).map(panelTask):[]},postedFinancial,departments:departments.filter((d:any)=>security.departmentIds===null||security.departmentIds.includes(d.id)).map((d:any)=>({id:d.id,companyId:d.companyId,name:d.name})),departmentAttribution:q.departmentId?'direct employee, assignee and task department only; financial attribution unavailable':'notApplied',financial:(!security.panels.includes('financial')?[]:[...money.values()]).map(r=>({currency:r.currency,amount:V.money(r.amount),paid:V.money(r.paid),outstanding:V.money(r.outstanding)})),actor:{id:m.actor.id,roleId:m.actor.roleId,name:m.actor.fullName||m.actor.nameEn||m.actor.username},viewAs:q.asUserId?{readOnly:true,ownerId:original.actor.id,scope:'dashboard projection'}:null,companies:m.state.companies.filter((co:any)=>visibleCompanyIds.has(co.id)&&(security.companyIds===null||security.companyIds.includes(co.id))).map((co:any)=>({id:co.id,name:co.englishName||co.arabicName})),targets:!preview&&original.actor.roleId==='owner'?original.state.users.map((u:any)=>({id:u.id,name:u.fullName||u.nameAr||u.nameEn||u.username,username:u.username,status:u.status,employeeNumber:(employeeNumbers.get(u.id)||[]).join(', '),roleId:u.roleId})):[],externalAI:'notActivated',branchFilterAvailable:false};
+  return {custody,selectedCompanyId:q.companyId||null,canPreview:!preview&&(delegation===null||delegation.length>0),overview,management,counts,sources,availability,layout,panels:{tasks:layout.sections.tasks?tasks.map(panelTask):[],alerts:layout.sections.alerts?alerts:[]},postedFinancial,departments:departments.filter((d:any)=>security.departmentIds===null||security.departmentIds.includes(d.id)).map((d:any)=>({id:d.id,companyId:d.companyId,name:d.name})),departmentAttribution:q.departmentId?'direct employee, assignee and task department only; financial attribution unavailable':'notApplied',financial:(!security.panels.includes('financial')?[]:[...money.values()]).map(r=>({currency:r.currency,amount:V.money(r.amount),paid:V.money(r.paid),outstanding:V.money(r.outstanding)})),actor:{id:m.actor.id,roleId:m.actor.roleId,name:m.actor.fullName||m.actor.nameEn||m.actor.username},viewAs:q.asUserId?{readOnly:true,ownerId:original.actor.id,scope:'dashboard projection'}:null,companies:m.state.companies.filter((co:any)=>visibleCompanyIds.has(co.id)&&(security.companyIds===null||security.companyIds.includes(co.id))).map((co:any)=>({id:co.id,name:co.englishName||co.arabicName})),targets:!preview&&original.actor.roleId==='owner'?original.state.users.map((u:any)=>({id:u.id,name:u.fullName||u.nameAr||u.nameEn||u.username,username:u.username,status:u.status,employeeNumber:(employeeNumbers.get(u.id)||[]).join(', '),roleId:u.roleId})):[],externalAI:'notActivated',branchFilterAvailable:false};
  }));
 }
