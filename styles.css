@@ -1607,3 +1607,15 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .owner-billing [data-schedule] .table-wrap {max-height:45vh}
 .owner-billing [data-schedule] table {min-width:0;width:100%}
 .owner-billing [role=alert] {color:#9e211f}
+
+@media (min-width: 801px) {
+ .board-request-actions th:nth-child(1) {width: 9%}
+ .board-request-actions th:nth-child(2) {width: 12%}
+ .board-request-actions th:nth-child(3) {width: 28%}
+ .board-request-actions th:nth-child(5) {width: 16%}
+}
+.board-request-actions button {white-space: normal; overflow-wrap: anywhere}
+@container (max-width: 47rem) {
+ .board-request-actions td:first-child {display:grid}
+ .board-request-actions td:first-child:before {display:block}
+}

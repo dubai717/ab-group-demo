@@ -38,12 +38,12 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
    return person.id;
   }
   const first=await seed(1,'50000'),second=await seed(2,'3000');
-  async function staff(companyId:string){
+  async function staff(companyId:string,collection=false){
    const username='staff_'+crypto.randomUUID().slice(0,8),password='Synthetic-Staff@2026';
    const {id}=await f.req('POST','/api/users',{nameAr:'موظف تجريبي',nameEn:'Synthetic employee',username,
     email:username+'@example.test',phone:'',status:'Active',jobTitle:'Operations',hireDate:'2025-01-01',
     managerId:f.org.user,companyIds:[companyId],departmentIds:[],password,baseRole:'employee'});
-   await f.req('POST','/api/personnel/employees',{companyId,userId:id,nameAr:browser?'عبدالسلام':'موظف استلام',nameEn:browser?'Abdulsalam':'Synthetic recipient',jobTitle:'Operations',hiredOn:'2025-01-01'});
+   await f.req('POST','/api/personnel/employees',{companyId,userId:id,nameAr:collection?'موظف التحصيل':browser?'عبدالسلام':'موظف استلام',nameEn:collection?'Collector':browser?'Abdulsalam':'Synthetic recipient',jobTitle:'Operations',hiredOn:'2025-01-01'});
    for(const action of ['view','receive_funds','create'])await f.req('POST','/api/users/'+id+'/grants',
     {action:'vehicle_'+action,scope:{type:'company',id:companyId},delegable:false});
    return {id,username,password};
@@ -143,9 +143,34 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
       await f.login(a.username,a.password);
       await f.req('POST',endpoint,body,403);
       await f.login();
-      await f.req('POST',endpoint,body,422);
-      await f.file(vehicle.id,'ownership');
-      await f.file(vehicle.id,'insurance');
+      const collector=await staff(f.co1,true);
+      await f.admin.query(await readFile('supabase/proposed/033_assigned_collection_followup_permission.sql','utf8'));
+      await f.admin.query(`insert into ab.permission_grants(id,tenant_id,user_id,issuer_id,permission_id,scope_type,company_id)
+       select gen_random_uuid(),tenant_id,id,$2,'ledger_assigned_followup','company',$3 from ab.users where id=$1`,[collector.id,f.org.user,f.co1]);
+      const emp=(await f.admin.query('select id from ab.hr_employees where user_id=$1',[a.id])).rows[0].id;
+      const legacy=await f.req('POST','/api/personnel/tasks',{companyId:f.co1,employeeId:emp,title:'Old approval',expectedResult:'Activate registration',dueOn:at});
+      await f.admin.query("update ab.tasks set source_type='vehicle_registration_review',source_id=$1 where id=$2",[id,legacy.id]);
+      await f.login(a.username,a.password);
+      assert(!(await f.req('GET','/api/personnel/tasks')).rows.some((t:any)=>t.id===legacy.id));
+      await f.login();
+      await f.admin.query(`create function ab.pending_test() returns trigger language plpgsql as $$ begin new.scan_status='pending';return new;end $$;
+        create trigger pending_test before insert on ab.vehicle_files for each row execute function ab.pending_test()`);
+      const pendingFile=await f.file(vehicle.id,'ownership');
+      await f.admin.query('drop trigger pending_test on ab.vehicle_files');
+      const ownerRows=async()=> (await f.req('GET','/api/central-dashboard')).panels.alerts.filter((r:any)=>r.requestId===id);
+      const independent=await f.req('POST','/api/personnel/tasks',{companyId:f.co1,employeeId:emp,title:'Separate collection',expectedResult:'Collection verified',dueOn:at});
+      await f.admin.query("update ab.tasks set source_type='collection_account',source_id=$1 where id=$2",[f.client,independent.id]);
+      const other=(await f.req('GET','/api/central-dashboard')).panels.alerts.find((x:any)=>x.id===independent.id);
+      assert.equal(other.customerFileNumber,'5');
+      assert.equal(other.requestId,undefined);
+      await f.admin.query("update ab.tasks set state='Completed',completed_at=now() where id=$1",[independent.id]);
+      const waiting=await ownerRows();
+      assert.equal(waiting.length,1);
+      assert.deepEqual([waiting[0].requestNumber,waiting[0].customerFileNumber,waiting[0].assignee],['7','5','المالك']);
+      const employeeId=(await f.admin.query('select id from ab.hr_employees where user_id=$1',[a.id])).rows[0].id;
+      assert.equal((await f.req('GET',path+'/stage-options')).canAssign,false);
+      await f.req('POST',path+'/stage-assignment',{employeeId},403);
+      const docs=async()=> (await f.admin.query("select t.*,e.user_id from ab.tasks t join ab.hr_employees e on e.id=t.employee_id where t.source_type='vehicle_documents' and source_id=$1",[id])).rows;
       await f.req('GET',endpoint+'?startOn=2026-02-01',undefined,422);
       await f.admin.query(`create sequence ab.rejected_bill; grant usage on sequence ab.rejected_bill to ab_runtime; create function ab.reject_second_bill() returns trigger language plpgsql as $$
        begin if new.kind='finance' and new.source_key like '%:2' then perform nextval('ab.rejected_bill'); raise exception 'synthetic failure';end if;return new;end $$;
@@ -158,7 +183,7 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
         (select count(*)::int from ab.vehicle_events where request_id=v.request_id and kind='custody_settled') settlements
         from ab.vehicles v join ab.vehicle_funds f on f.request_id=v.request_id where v.id=$1`,[vehicle.id])).rows[0];
       assert.deepEqual(await state(),{status:'Pending',state:'Held',bills:0,pending:1,settlements:0});
-      await f.admin.query('drop trigger reject_second on ab.vehicle_invoices');
+      assert.equal((await docs()).length,0);
       await createRequire(import.meta.url)('./owner-billing.browser.cjs')(f,origin,id);
       await f.req('POST',endpoint,body,409);
       const invoices=(await f.admin.query("select due_on::text,amount::text from ab.vehicle_invoices where vehicle_id=$1 and kind='finance' order by due_on",[vehicle.id])).rows;
@@ -168,6 +193,27 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
       assert.deepEqual([after.status,after.state,after.pending,after.settlements],['Active','Settled',0,1]);
       assert.deepEqual(await custody(),[]);
       assert.equal((await f.req('GET',path)).stage,'closure_review');
+      const list=await docs();
+      assert.equal(list.length,1);
+      assert.deepEqual([list[0].user_id,list[0].state],[collector.id,'Open']);
+      assert.equal((await ownerRows()).length,1);
+      const timeline=(await f.req('GET',path+'/action-history')).rows;
+      assert(timeline.some((x:any)=>x.kind==='registered'&&x.nameAr==='عبدالسلام'&&x.at));
+      assert.equal(timeline.filter((x:any)=>x.kind==='contract_confirmed'&&x.owner&&x.at).length,1);
+      await f.login(collector.username,collector.password);
+      await f.req('GET',path+'/action-history',undefined,403);
+      assert((await f.req('GET','/api/personnel/tasks')).rows.some((t:any)=>t.id===list[0].id&&t.payload.vehicleId===vehicle.id&&String(t.payload.customerFileNumber)==='5'));
+      await f.login();
+      const legacyAfter=(await f.admin.query('select state,original_employee_id from ab.tasks where id=$1',[legacy.id])).rows[0];
+      assert.deepEqual(legacyAfter,{state:'Completed',original_employee_id:emp});
+      assert.deepEqual(security(f.secret.key).open(list[0].payload_cipher).documents.map((x:any)=>x.status),['pending','missing']);
+      await f.file(vehicle.id,'insurance');
+      assert.equal((await docs())[0].state,'Open');
+      await f.admin.query("select ab.record_vehicle_scan($1,'clean')",[pendingFile]);
+      await f.req('POST','/api/personnel/followup/'+f.co1,{confirm:true});
+      await f.req('POST','/api/personnel/followup/'+f.co1,{confirm:true});
+      assert.deepEqual((await docs()).map((t:any)=>t.state),['Completed']);
+      assert.equal((await ownerRows())[0].title.split(' / ')[0],'مراجعة الإغلاق النهائي');
       return;
      }
      const personal=createRequire(import.meta.url)('./personal-custody.browser.cjs');
