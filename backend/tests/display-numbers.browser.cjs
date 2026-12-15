@@ -18,7 +18,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
    },locale);
    const control=p.locator('[name=receivedAmount]'),display=p.locator('.numeric-display > span');
    await display.waitFor({timeout:3000});
-   assert.equal(await display.innerText(),'10,000');
+   assert.equal(await display.innerText(),'10,000.00');
    assert.deepEqual(await p.locator('td').allTextContents(),['200,000.55','123456']);
    assert.equal(await p.locator('[name=year]').inputValue(),'2000');
    assert.equal(await control.evaluate(c=>new FormData(c.form).get(c.name)),'10000.000');
@@ -28,6 +28,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
    await control.blur();
    assert.equal(await display.innerText(),'123,456.79');
    assert.equal(await control.evaluate(c=>new FormData(c.form).get(c.name)),'123456.789');
+   await p.evaluate(()=>RegisterExport.run({
+    columns:['amount','balance','count','fileNumber','plate','dueOn','rate'],
+    rows:[['10000.000','0.000','5','0005','0007 ABC','15/12/2026','50%']]
+   },'print'));
+   const printed=p.frameLocator('iframe[title=Report]').locator('td');
+   assert.deepEqual(await printed.allTextContents(),['10,000.00','0.00','5','0005','0007 ABC','15/12/2026','50%']);
    assert.deepEqual(errors,[]);
    await p.close();
   }

@@ -38,8 +38,8 @@
    content.innerHTML='<button class="secondary-btn" data-agent-list type="button">'+t('كل التوجيهات','All directives')+'</button> '+
     '<button class="secondary-btn" data-agent-new type="button">'+t('مدير ← توجيه جديد','Manager ← New directive')+'</button>'+
     (!active&&!context?'<ul>'+data.directives.map(d=>'<li><a href="'+e(link(d.id))+'" data-directive="'+e(d.id)+'">'+
-     e(new Date(d.createdAt).toLocaleDateString())+' · '+e(companyName(d))+' · '+e(d.reference?.number||'—')+' · '+t('مدير','Manager')+' · '+e(status(d.status))+
-     ' · '+e(new Date(d.updatedAt).toLocaleString())+'</a></li>').join('')+'</ul>':'');
+     e(new Date(d.createdAt).toLocaleDateString('en-GB'))+' · '+e(companyName(d))+' · '+e(d.reference?.number||'—')+' · '+t('مدير','Manager')+' · '+e(status(d.status))+
+     ' · '+e(new Date(d.updatedAt).toLocaleString('en-GB'))+'</a></li>').join('')+'</ul>':'');
    content.querySelector('[data-agent-list]').onclick=()=>{context=null;void run(()=>show());};
    content.querySelector('[data-agent-new]').onclick=()=>form(data,null);
    for(const item of content.querySelectorAll('[data-directive]'))item.onclick=event=>{event.preventDefault();void run(()=>show(item.dataset.directive));};
@@ -65,7 +65,7 @@
       active.report.companies.map(co=>'<h5>'+e(co.name)+'</h5><p>'+
        t('المهام المفتوحة والمتأخرة','Open and overdue tasks')+' · '+e(co.openTasks)+' / '+e(co.overdueTasks)+'</p>'+
        co.receivables.map(row=>'<p>'+e(row.currency)+' · '+t('المستحق والمتأخر','Outstanding and overdue')+
-        ' · '+e(row.outstanding)+' / '+e(row.overdue)+'</p>').join('')).join('');
+        ' · '+e(WorkspaceUI.formatNumber(row.outstanding))+' / '+e(WorkspaceUI.formatNumber(row.overdue))+'</p>').join('')).join('');
      view.append(report);
     }
     if(active.mode!=='report'&&active.tasks.some(task=>task.status==='proposed')){

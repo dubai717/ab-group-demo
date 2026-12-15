@@ -89,7 +89,7 @@ const fs=require('node:fs');
 
         await tab('receivables');
         const receivables=page.locator('[data-receivables]');
-        await receivables.getByRole('cell',{name:'100',exact:true}).first().waitFor();
+        await receivables.getByRole('cell',{name:'100.00',exact:true}).first().waitFor();
         await shot(receivables,'receivables');
         await receivables.locator('[data-rb-row]').first().click();
         await receivables.locator('[data-rb=statement]').click();

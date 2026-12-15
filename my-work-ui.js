@@ -24,7 +24,7 @@
    dialog.className='record-form-dialog collection-due-notice';
    dialog.setAttribute('aria-labelledby','collection-due-notice-title');
    dialog.innerHTML=`<h2 id="collection-due-notice-title">${t('مهام التحصيل المستحقة','Due collection tasks')}</h2>
-    <p>${t('عدد المتابعات المستحقة','Follow-ups due')} · ${new Intl.NumberFormat(getLocale()).format(dueCollectionCount)}</p>
+    <p>${t('عدد المتابعات المستحقة','Follow-ups due')} · ${new Intl.NumberFormat('en-US').format(dueCollectionCount)}</p>
     <div class="record-action-row">
      <button type="button" class="primary-btn" data-open-collection-work>${t('عرض المستحقات','View due accounts')}</button>
      <form method="dialog"><button type="submit" class="secondary-btn">${t('إغلاق','Close')}</button></form>
@@ -40,14 +40,14 @@
  async function load(scope){sync();syncPage();if(scope){filters={...filters,companyId:scope.companyId||'',departmentId:scope.departmentId||''};}const n=++epoch;loading=true;error='';try{const q=new URLSearchParams(Object.entries({...filters,bucket}).filter(([,v])=>v));const [result,notices]=await Promise.all([CenterForms.api('my-work?'+q),CenterForms.api('notifications').catch(err=>({error:err.message,rows:[]}))]);if(n===epoch)data={...result,notices:notices.rows.filter(r=>!filters.companyId||r.companyId===filters.companyId),noticeError:notices.error||''};}catch(err){if(n===epoch){data=null;error=err.message;}}finally{if(n===epoch)loading=false;}}
  function performanceCard(performance){
   if(!performance)return '';
-  const format=new Intl.NumberFormat(getLocale());
+  const format=new Intl.NumberFormat('en-US');
   return `<section class="record-section"><h4>${t('أداء التحصيل','Collection performance')}</h4>
    <p>${e(performance.from)} — ${e(performance.to)}</p>
    <p>${t('العملاء المختلفون الذين تمت متابعتهم','Distinct customers contacted')} · ${format.format(performance.customers)}</p>
    <p>${t('المواعيد المنفذة في وقتها','Appointments kept on time')} · ${performance.scheduled?format.format(performance.onTime)+' / '+format.format(performance.scheduled):'—'}</p>
    <p>${t('المواعيد الفائتة','Missed appointments')} · ${format.format(performance.missed)}</p>
    <small>${t('تُحتسب المواعيد المستحقة، مع مهلة 15 دقيقة لتسجيل المتابعة.','Includes due appointments, with a 15-minute grace period to record the follow-up.')}</small>
-   <p>${t('المبالغ المحصّلة فعليًا','Confirmed collections')} · ${performance.collected.map(row=>e(WorkspaceUI.formatNumber(row.amount)+' '+row.currency)).join(' · ')||format.format(0)}</p>
+   <p>${t('المبالغ المحصّلة فعليًا','Confirmed collections')} · ${performance.collected.map(row=>e(WorkspaceUI.formatNumber(row.amount)+' '+row.currency)).join(' · ')||WorkspaceUI.formatNumber(0)}</p>
   </section>`;
  }
  function teamPerformanceCard(performance){

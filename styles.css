@@ -1558,3 +1558,30 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .numeric-formatted > input:not(:focus) { color:transparent!important; -webkit-text-fill-color:transparent!important }
 .numeric-formatted > input:not(:focus) ~ span[aria-hidden="true"] { visibility:visible }
 #ve-register [aria-invalid="true"] { border-color:#a02d24; outline:2px solid #a02d24; outline-offset:2px; scroll-margin-block:6rem }
+
+/* Dashboard task titles can be substantially longer than the other columns. */
+.responsive-records {container-type:inline-size;min-width:0}
+.vehicle-funding-custody th:nth-child(4) {width:32%}
+.vehicle-funding-custody th:nth-child(3) {width:10%}
+.vehicle-funding-custody td:last-child {font-weight:700}
+.responsive-records table {table-layout:fixed;width:100%;min-width:0;white-space:normal}
+.responsive-records :is(td,th),.responsive-records button[data-board-action],.ab-board-dialog>header h2 {
+ white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;line-height:1.6
+}
+.board-task-list th:first-child {width:30%}
+.board-task-list th:nth-child(2) {width:18%}
+.responsive-records button[data-board-action] {height:auto;text-align:start}
+.ab-board-dialog:has(.board-task-list) {flex-direction:column}
+.ab-board-dialog:has(.board-task-list)[open] {display:flex}
+.ab-board-dialog:has(.board-task-list)>header {flex:none;gap:.75rem}
+.ab-board-dialog:has(.board-task-list)>header button {flex:none}
+@container (max-width: 47rem) {
+ .responsive-records :is(table,tbody,tr) {display:block}
+ .responsive-records thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .responsive-records tr {border:1px solid #decabb;border-radius:.65rem;overflow:hidden;margin-bottom:.6rem}
+ .responsive-records td {display:grid;grid-template-columns:36% 1fr;gap:.5rem;text-align:start;padding:.45rem .6rem;border:0}
+ .responsive-records td:before {content:attr(data-label);font-weight:bold}
+ .responsive-records td>div {min-width:0}
+ .responsive-records td:first-child {display:block;background:#eee3d6;color:#461711;font-weight:bold}
+ .responsive-records td:first-child:before {display:none}
+}

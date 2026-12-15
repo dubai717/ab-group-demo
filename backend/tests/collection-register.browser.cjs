@@ -68,7 +68,7 @@ const origin='http://127.0.0.1:3501';
   const success=register.locator('.ld-invoice-success');
   await success.getByText(new RegExp('#'+receipt.number)).waitFor();
   await success.locator('[data-cr=receipt]').click();
-  await page.locator('.ld-collection-dialog[open]').getByText('100 AED',{exact:true}).waitFor();
+  await page.locator('.ld-collection-dialog[open]').getByText('100.00 AED',{exact:true}).waitFor();
   const data=await page.evaluate(()=>ABCentral.api('ledger/collection-register?screen=collect'));
   assert.equal(data.rows.find(row=>row.id===f.collectionCase.invoiceId).outstanding,'200.000');
   assert.equal(data.receipts.filter(row=>row.id===receipt.id).length,1);
