@@ -1585,3 +1585,17 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
  .responsive-records td:first-child {display:block;background:#eee3d6;color:#461711;font-weight:bold}
  .responsive-records td:first-child:before {display:none}
 }
+
+.custody-panel {margin-block:1rem;min-width:0}
+.custody-totals,.custody-group>summary {padding:.8rem 1rem;border-radius:.6rem}
+.custody-totals {display:flex;align-items:center;flex-wrap:wrap;gap:1rem;background:#e3f1e9;color:#124532}
+.custody-totals strong {font-size:1.15rem}
+.custody-group {margin-block:.55rem;border:1px solid #dbc9bd;border-radius:.6rem}
+.custody-group>summary {background:#f5ece4;color:#451812;cursor:pointer}
+.custody-group>summary strong {display:inline-block;margin-inline-start:1rem}
+.custody-panel .responsive-records th:nth-child(4) {width:32%}
+.custody-panel .responsive-records summary {cursor:pointer;text-decoration:underline;text-underline-offset:.2em}
+.custody-panel .responsive-records ul {padding-inline-start:1rem}
+.custody-panel .responsive-records td {vertical-align:top}
+.custody-panel .responsive-records bdi {overflow-wrap:anywhere}
+.custody-panel>h3,.custody-panel>p,.custody-group {margin:.85rem 1rem}

@@ -3,19 +3,32 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
 module.exports=async function verify(f,origin){
  const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
  try{
+  let storageState;
   for(const locale of ['ar','en'])for(const width of [1440,390]){
-   const p=await browser.newPage({viewport:{width,height:960}});
+   const p=await browser.newPage({storageState,viewport:{width,height:960}});
    p.setDefaultTimeout(16000);
    const errors=[];
    p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)});
-   const login=await p.request.post(origin+'/api/login',{headers:{origin,'x-ab-request':'1'},data:{username:f.username,password:f.password}});
-   assert.equal(login.status(),200);
+   if(!storageState){
+    const login=await p.request.post(origin+'/api/login',{headers:{origin,'x-ab-request':'1'},data:{username:f.username,password:f.password}});
+    assert.equal(login.status(),200);
+    storageState=await p.context().storageState();
+   }
    await p.goto(origin);
    await p.locator('.stats-grid').waitFor();
    await p.evaluate(lang=>setLocale(lang),locale);
    const ar=locale==='ar',title=ar?'استكمال التسجيل والمستندات والفوترة #7':'Complete registration, documents and billing #7';
    const name=ar?'عبدالسلام':'Abdulsalam',company=ar?'بولحية للنقل':'Boulahia Transport';
-   const shot=(node,key)=>node.screenshot({path:'work/'+key+'-'+locale+'-'+width+'.png',animations:'disabled'});
+   const shot=async(node,key)=>{
+    await p.waitForLoadState('networkidle');
+    await node.screenshot({path:'work/'+key+'-'+locale+'-'+width+'.png',animations:'disabled'});
+   };
+   await p.waitForLoadState('networkidle');
+   const group=p.locator('.custody-group').filter({hasText:name});
+   await group.locator('summary').first().click();
+   assert.equal(await group.locator('tbody tr').count(),1);
+   await group.locator('td summary').click();
+   await group.getByText(ar?'استلام التمويل':'Funding received',{exact:false}).first().waitFor();
    await p.locator('[data-task-filter=pending]').click();
    const table=p.locator('[data-board-tasks] .board-task-list');
    const button=table.getByRole('button',{name:title,exact:true});
