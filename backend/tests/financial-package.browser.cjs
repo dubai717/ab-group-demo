@@ -200,7 +200,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await p.locator('[data-fp-open="' + f.invoiceId + '"]').waitFor({ state: 'attached' });
         await p.locator('[data-fp-open="' + f.invoiceId + '"]').locator('xpath=ancestor::tr').locator('td').first().click();
         dialog = p.locator('dialog[open]').last();
-        assert((await dialog.innerText()).includes('450.000'));
+        await dialog.getByText(/^450(?: AED)?$/, { exact: true }).first().waitFor();
         await dialog.getByRole('button', { name: /^خصم$|^Discount$/ }).click();
         let edit = p.locator('dialog[open]').last();
         await edit.locator('[name=amount]').fill('10');

@@ -1550,3 +1550,11 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .investor-funding-overview {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.35rem 1rem;margin:.75rem 0;}
 .investor-funding-overview dd {margin:0;font-variant-numeric:tabular-nums;}
 .investor-unpaid-funding {color:var(--danger);font-weight:700;}
+
+/* Show grouped amounts without changing the underlying form value. */
+.numeric-display { display:grid; min-width:0; width:100%; align-items:center }
+.numeric-display > input,.numeric-display > span[aria-hidden="true"] { grid-area:1/1; min-width:0 }
+.numeric-display > span[aria-hidden="true"] { visibility:hidden; pointer-events:none; padding-inline:.8rem; z-index:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; unicode-bidi:isolate }
+.numeric-formatted > input:not(:focus) { color:transparent!important; -webkit-text-fill-color:transparent!important }
+.numeric-formatted > input:not(:focus) ~ span[aria-hidden="true"] { visibility:visible }
+#ve-register [aria-invalid="true"] { border-color:#a02d24; outline:2px solid #a02d24; outline-offset:2px; scroll-margin-block:6rem }

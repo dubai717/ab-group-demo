@@ -42,7 +42,63 @@
  // Shared profile contract: view first, explicit edit, save/cancel, guarded dismissal.
  root.RecordProfile={snapshot(form){return JSON.stringify([...form.elements].filter(n=>n.name).map(n=>[n.name,n.type==='file'?[...n.files].map(f=>[f.name,f.size,f.lastModified]):n.type==='checkbox'?n.checked:n.value]));},capture(form){for(const part of form.closest('.record-drawer')?.querySelectorAll('form')||[form])part.dataset.original=this.snapshot(part);},dirty(form){return !!form&&(form.dataset.profileEditing==='true'||form.dataset.trackChanges==='true')&&[...(form.closest('.record-drawer')?.querySelectorAll('form')||[form])].some(part=>part.dataset.original!==this.snapshot(part));},confirmLeave(form){return !this.dirty(form)||confirm(t('توجد تعديلات غير محفوظة. هل تريد تجاهلها؟','There are unsaved changes. Discard them?'));}};
  addEventListener('beforeunload',event=>{if(['company-form','bk-account-form'].some(id=>RecordProfile.dirty(document.getElementById(id)))){event.preventDefault();event.returnValue='';}});
- root.WorkspaceUI={eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
+ // Operate on decimal strings so large ledger values never pass through Number.
+ function formatNumber(value){
+  const raw=String(value??'');
+  const parts=/^([+-]?)(\d+)(?:\.(\d+))?$/.exec(raw);
+  if(!parts)return raw;
+  const [,sign,integer,fraction='']=parts;
+  const whole=integer.replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  const decimals=fraction;
+  const cents=(decimals+'00').slice(0,2);
+  const round=decimals.length>2&&decimals[2]>='5';
+  if(round){
+   const minor=BigInt(integer+cents)+1n;
+   const remainder=minor%100n;
+   return sign+formatNumber(minor/100n)+(remainder?'.'+String(remainder).padStart(2,'0'):'');
+  }
+  return (cents==='00'&&/^0+$/.test(integer)?'':sign)+whole+(cents==='00'?'':'.'+cents);
+ }
+ // Only financial measures and quantities. Identifiers, dates and free text stay untouched.
+ const measures=/^(?:amount|value|paid|outstanding|credit|debit|net|total|balance|refill|ceiling|threshold|confirmed|cost|income|revenue|profit|loss|tax|vat|price|fees?|count|quantity|salary|rent|commission|principal|interest|capital|deposit|discount|remaining|received|spent|available|returned|reserved|custody|pledged|limit|used|cash|funding|financed|recovered|installmentTotal|downPayment|expectedMonthly|approximateValue|expectedFunding|firstInstallment|lastInstallment|independentFees|capacityTonnes|bankPrincipal|bankMonthly|registrationShareAmount|capitalReceived|actualSpent|totalObligation|opening|closing|collected|refund|arrears|arrearsTotal|overdue|deductions|allowances|gross|subtotal|totalDue|due|bookOutstanding|balanceAfter|balanceBefore|totalPaid|totalOutstanding)$/i;
+ function isMeasure(key){
+  return /^(?:amount|invoice-take|take)-[a-f0-9-]+$/i.test(key)||measures.test(key)||/(?:Amount|Balance|Fee|Fees|Cost|Price|Total|Salary|Capital|Limit|Principal|Count|Funding|Tax|Revenue|Spread|Difference|Installment|Outstanding|Deposit|Paid)$/.test(key)||/_(?:amount|balance|fee|fees|cost|price|total|salary|capital|limit|principal|count|tax|paid|outstanding)$/i.test(key);
+ }
+ const quantityLabel=/(?:^|[\s(/])(?:amounts?|balance|paid|outstanding|debit|credit|cash|income|revenue|profit|cost|price|fees?|total|value|tax|vat|salary|quantity|count|available|reserved|financed|capital|principal|collected|refunded|limit|ceiling|arrears|allowances|deductions|المبلغ|مبلغ|المبالغ|رصيد|الرصيد|إجمالي|الإجمالي|مجموع|المجموع|المستحق|المتبقي|المتاح|المصروف|المحجوز|المدفوع|المحصل|القيمة|قيمة|القسط|الراتب|راتب|الأصل|التكلفة|تكلفة|الربح|الإيراد|الإيرادات|الضريبة|ضريبة|الرسوم|رسوم|الدفعة|مدين|دائن|السقف|الكمية|عدد|العدد|النقد|العمولة|العهدة|التزام|الأقساط|التمويل المطلوب|فرق|رأس المال)(?=$|[\s):/])/i;
+ function displayMeasure(value,key,label=''){
+  if(value==null)return '';
+  const text=String(value);
+  if(/(?:Number|Code|Date|Year|Phone|Reference|Notes|Name)$|(?:^|_)(?:id|number|plate|vin|year|phone|code|reference|notes|name|date)$/i.test(key))return text;
+  if(/^(?:رقم|رمز|تاريخ|معرّف|مرجع|اسم)\s|\b(?:id|number|code|reference|date|year|phone|iban|name)\b/i.test(label))return text;
+  return isMeasure(key)||quantityLabel.test(label)?formatNumber(text):text;
+ }
+ // Overlay only while idle. Native input.value, validation, copying and FormData retain full precision.
+ function displayControl(input){
+  if(input.tagName!=='INPUT'||!['text','number'].includes(input.type)||!isMeasure(input.name))return;
+  let layer=input.parentElement;
+  if(!layer.classList.contains('numeric-display')){
+   if(input===document.activeElement||!input.closest('label')||input.hidden||input.closest('[data-numeric-raw]'))return;
+   layer=document.createElement('span');
+   layer.className='numeric-display';
+   const output=document.createElement('span');
+   output.setAttribute('aria-hidden','true');
+   input.before(layer);
+   layer.append(input,output);
+   const refresh=()=>{
+    const shown=formatNumber(input.value);
+    const changed=shown!==input.value;
+    layer.classList.toggle('numeric-formatted',changed);
+    if(output.textContent!==shown)output.textContent=shown;
+   };
+   input.addEventListener('input',refresh);
+   input.addEventListener('change',refresh);
+   input.addEventListener('blur',refresh);
+   layer.refreshNumber=refresh;
+   input.form?.addEventListener('reset',()=>queueMicrotask(refresh));
+  }
+  layer.refreshNumber?.();
+ }
+ root.WorkspaceUI={formatNumber,displayMeasure,displayControl,eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
 })(globalThis);
 /* Delayed, non-blocking network feedback. Existing server guards and readback stay authoritative. */
 (function(root){'use strict';let pending=0,node=null,showTimer=null,lastControl=null,lastAt=0,message='',idleTimer=null;const leases=new Map(),t=(a,b)=>getLocale()==='ar'?a:b;
@@ -102,18 +158,22 @@
   for(const dl of host.querySelectorAll('dl')){if(dl.closest('[data-field-layout="ignore"]'))continue;
    // Normalize bare dt/dd siblings by moving the original nodes, preserving links and handlers.
    for(const dt of [...dl.children].filter(n=>n.tagName==='DT')){const dd=dt.nextElementSibling;if(dd?.tagName!=='DD')continue;const wrap=document.createElement('div');wrap.className='record-field';dt.before(wrap);wrap.append(dt,dd);}
-   dl.classList.add('record-fields');for(const dd of dl.querySelectorAll(':scope > div > dd')){const wrap=dd.parentElement,label=wrap.querySelector(':scope > dt');if(!label)continue;wrap.classList.add('record-field');label.classList.add('record-field-label');dd.classList.add('record-field-value');if(!dd.hasAttribute('dir'))dd.dir='auto';empty(dd);}
+   dl.classList.add('record-fields');for(const dd of dl.querySelectorAll(':scope > div > dd')){const wrap=dd.parentElement,label=wrap.querySelector(':scope > dt');if(!label)continue;wrap.classList.add('record-field');label.classList.add('record-field-label');dd.classList.add('record-field-value');if(!dd.hasAttribute('dir'))dd.dir='auto';empty(dd);
+    if(!dd.children.length){
+     const shown=root.WorkspaceUI.displayMeasure(dd.textContent,'',label.textContent);
+     if(dd.textContent!==shown)dd.textContent=shown;
+    }}
   }
   for(const body of host.querySelectorAll('.record-data-body')){if(body.classList.contains('record-field-with-docs'))continue;const fields=[...body.children].filter(n=>n.tagName==='DL'),docs=[...body.children].filter(n=>n.matches('.record-related-documents,.staff-document-cards')&&n.children.length);if(!fields.length||!docs.length)continue;const data=document.createElement('div'),files=document.createElement('div');data.className='record-field-data-column';files.className='record-field-document-column';const originals=[...body.childNodes];body.append(data,files);for(const node of originals)(fields.includes(node)?data:files).append(node);body.classList.add('record-field-with-docs');}
   for(const control of host.querySelectorAll('form input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=submit]):not([type=button]),form select,form textarea')){if(control.closest('[data-field-layout="ignore"],.register-search,[data-register-search],[data-ft-search]'))continue;control.classList.add('record-field-control');const labels=[...(control.labels||[])];for(const label of labels)label.classList.add('record-field-label');
-   const readOnly=control.matches(':disabled')||control.readOnly;emptyControl(control,readOnly);if(control.classList.contains('phone-country-select'))continue;const parent=control.closest('.phone-input-field')?.parentElement||control.parentElement;let button=[...parent.children].find(n=>n.dataset.fieldCopyFor===control.name&&n._fieldControl===control);if(!readOnly||control.type==='password'||control.closest('fieldset[disabled]')){button?.remove();continue;}if(!control.value){button?.remove();continue;}if(button)continue;button=document.createElement('button');button.type='button';button.className='record-field-copy ghost-btn';button.dataset.fieldCopyFor=control.name;button._fieldControl=control;button.textContent=t('نسخ','Copy');button.setAttribute('aria-label',t('نسخ قيمة الحقل','Copy field value')+' — '+(labels[0]?.textContent.trim().split('\n')[0]||control.name));button.onclick=ev=>{ev.preventDefault();ev.stopPropagation();void copy(control.tagName==='SELECT'?[...control.selectedOptions].map(o=>o.textContent).join('، '):control.value,button);};if(control.closest('.phone-input-field'))parent.append(button);else control.after(button);parent.classList.add('record-field-copy-host');
+   root.WorkspaceUI.displayControl(control);const readOnly=control.matches(':disabled')||control.readOnly;emptyControl(control,readOnly);if(control.classList.contains('phone-country-select'))continue;const parent=control.closest('.phone-input-field')?.parentElement||control.parentElement;let button=[...parent.children].find(n=>n.dataset.fieldCopyFor===control.name&&n._fieldControl===control);if(!readOnly||control.type==='password'||control.closest('fieldset[disabled]')){button?.remove();continue;}if(!control.value){button?.remove();continue;}if(button)continue;button=document.createElement('button');button.type='button';button.className='record-field-copy ghost-btn';button.dataset.fieldCopyFor=control.name;button._fieldControl=control;button.textContent=t('نسخ','Copy');button.setAttribute('aria-label',t('نسخ قيمة الحقل','Copy field value')+' — '+(labels[0]?.textContent.trim().split('\n')[0]||control.name));button.onclick=ev=>{ev.preventDefault();ev.stopPropagation();void copy(control.tagName==='SELECT'?[...control.selectedOptions].map(o=>o.textContent).join('، '):control.value,button);};if(control.closest('.phone-input-field'))parent.append(button);else control.after(button);parent.classList.add('record-field-copy-host');
   }
 
   // A disabled fieldset must stay disabled. Its copy action belongs outside it.
   for(const group of host.querySelectorAll('form fieldset[disabled]')){if(group.parentElement.closest('fieldset[disabled]'))continue;const parent=group.parentElement;let button=[...parent.children].find(n=>n._fieldCopyGroup===group);if(button)continue;button=document.createElement('button');button.type='button';button.className='record-field-copy ghost-btn';button.dataset.fieldCopyGroup='1';button._fieldCopyGroup=group;button.dataset.copyLabel=t('نسخ الحقول المعروضة','Copy displayed fields');button.textContent=button.dataset.copyLabel;button.onclick=ev=>{ev.preventDefault();ev.stopPropagation();const lines=[...group.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=file]):not([type=checkbox]):not([type=radio]),select,textarea')].filter(n=>!n.classList.contains('phone-country-select')).map(n=>(n.labels?.[0]?.childNodes[0]?.textContent?.trim()||n.name)+': '+(n.tagName==='SELECT'?[...n.selectedOptions].map(o=>o.textContent).join('، '):text(n.value)));void copy(lines.join('\n'),button);};group.after(button);}
   for(const button of host.querySelectorAll('[data-field-copy-group]'))if(!button._fieldCopyGroup?.isConnected||!button._fieldCopyGroup.disabled)button.remove();
  }
- root.RecordFields={field,values,decorate,text,withUnit(value,unit){return missing(value)?null:String(value)+(unit?' '+unit:'');}};if(typeof document==='undefined')return;let pending=false;const schedule=()=>{if(pending)return;pending=true;queueMicrotask(()=>{pending=false;decorate();});};document.addEventListener('input',schedule);document.addEventListener('change',schedule);new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','readonly','lang','dir']});decorate();
+ root.RecordFields={field,values,decorate,text,withUnit(value,unit){return missing(value)?null:root.WorkspaceUI.formatNumber(value)+(unit?' '+unit:'');}};if(typeof document==='undefined')return;let pending=false;const schedule=()=>{if(pending)return;pending=true;queueMicrotask(()=>{pending=false;decorate();});};document.addEventListener('input',schedule);document.addEventListener('change',schedule);new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','readonly','lang','dir']});decorate();
 })(globalThis);
 
 /* Layout-only primitives. Move original nodes; never recreate inputs or document storage. */
