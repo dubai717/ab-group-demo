@@ -1,3 +1,4 @@
+import {government} from './public-relations.js';
 import {provisionActivatedCompanyCashFund} from './group-cash-funds.js';
 import {prepareGroupChart} from './item-accounting-mapping.js';
 import {userEnrollment} from './user-enrollment.js';
@@ -485,6 +486,7 @@ export async function build(options: Options) {
           "invalidReference",
         );
       await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':department:'+d.companyId]);
+      requireOk(!government(d),422,"invalidDepartmentType");
       requireOk(!(await c.query(`select 1 from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where d.company_id=$1 and (lower(trim(d.name))=lower(trim($2)) or lower(trim(s.value->>'nameAr'))=lower(trim($2)) or lower(trim(s.value->>'nameEn'))=lower(trim($2)))`,[d.companyId,d.name])).rowCount,409,'duplicateDepartment');
       const id = randomUUID();
       await c.query(

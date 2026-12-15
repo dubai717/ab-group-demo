@@ -20,7 +20,7 @@ assert.equal(f.origin, 'http://127.0.0.1:3631');
     const path='personnel/departments';
     const {rows}=await ABCentral.api(path);
     const ids=[];
-    for(const typeCode of ['PRO','PR']){
+    for(const typeCode of ['OPS','PR']){
       const old=rows.find(d=>d.typeCode===typeCode&&d.companyId===companyId);
       if(old?.status==='Inactive') await ABCentral.api(path+'/'+old.id+'/status','POST',{status:'Active',revision:old.revision,confirm:true},crypto.randomUUID());
       ids.push(old?.id||(await ABCentral.api(path,'POST',{typeCode,companyId},crypto.randomUUID())).id);
@@ -52,7 +52,7 @@ assert.equal(f.origin, 'http://127.0.0.1:3631');
   p.once('dialog',d=>{message=d.message();return d.accept();});
   assert.equal(await change(gov).textContent(),'تعطيل الوحدة');
   await change(gov).click();
-  assert(message.includes('العلاقات الحكومية'));
+  assert(message.includes('العمليات والتشغيل'));
   await change(gov).filter({hasText:'تفعيل الوحدة'}).waitFor();
   await go('users');
   await p.click('[data-value=user-new]');

@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {personnelFixture} from './personnel-fixture.js';
 import {investorToday} from '../src/investor-registry.js';
 
-for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cycle-browser-personal']:[]),'cycle','cycle-cross','cash','bank'])test((mode.startsWith('cycle')?'Investor custody and cheque settlement '+mode:mode==='cash'?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
+for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cycle-browser-personal','cycle-browser-billing']:[]),'cycle','cycle-cross','cash','bank'])test((mode.startsWith('cycle')?'Investor custody and cheque settlement '+mode:mode==='cash'?'AED 100000 investor receipts above internal ceiling with rollback and retry':'Bank deposits')+' — Investor balances separate group cash, reservations and posted intercompany funding',async()=>{
  const browser=mode.startsWith('cycle-browser');
  const cash=mode!=='bank';
  const f=await personnelFixture();
@@ -129,6 +129,47 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
     await app.listen({host:'127.0.0.1',port:3508});
     try{
      if(mode==='cycle-browser')return await verify({username:f.username,password:f.password,companyId:f.co1},origin);
+     if(mode==='cycle-browser-billing'){
+      const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;
+      await f.login(a.username,a.password);
+      const vehicle=await f.register(id,{vehicleType:'Truck',emirate,plate:'TEST-007',insuranceExpiresOn:'2027-12-01'});
+      const endpoint=path+'/owner-billing';
+      await f.req('GET',endpoint,undefined,403);
+      await f.login();
+      const plan=await f.req('GET',endpoint);
+      assert.equal(plan.minimum,'2026-03-01');
+      assert.equal(plan.rows.length,10);
+      const body={vehicleId:vehicle.id,revision:plan.revision,requestRevision:plan.requestRevision,startOn:'2026-04-01',activate:true,confirm:true};
+      await f.login(a.username,a.password);
+      await f.req('POST',endpoint,body,403);
+      await f.login();
+      await f.req('POST',endpoint,body,422);
+      await f.file(vehicle.id,'ownership');
+      await f.file(vehicle.id,'insurance');
+      await f.req('GET',endpoint+'?startOn=2026-02-01',undefined,422);
+      await f.admin.query(`create sequence ab.rejected_bill; grant usage on sequence ab.rejected_bill to ab_runtime; create function ab.reject_second_bill() returns trigger language plpgsql as $$
+       begin if new.kind='finance' and new.source_key like '%:2' then perform nextval('ab.rejected_bill'); raise exception 'synthetic failure';end if;return new;end $$;
+       create trigger reject_second before insert on ab.vehicle_invoices for each row execute function ab.reject_second_bill()`);
+      await f.req('POST',endpoint,body,422);
+      assert.equal((await f.admin.query('select is_called from ab.rejected_bill')).rows[0].is_called,true);
+      const state=async()=> (await f.admin.query(`select v.status,f.state,
+        (select count(*)::int from ab.vehicle_invoices where vehicle_id=v.id) bills,
+        (select count(*)::int from ab.tasks where source_id=v.request_id and source_type='vehicle_registration' and state='Open') pending,
+        (select count(*)::int from ab.vehicle_events where request_id=v.request_id and kind='custody_settled') settlements
+        from ab.vehicles v join ab.vehicle_funds f on f.request_id=v.request_id where v.id=$1`,[vehicle.id])).rows[0];
+      assert.deepEqual(await state(),{status:'Pending',state:'Held',bills:0,pending:1,settlements:0});
+      await f.admin.query('drop trigger reject_second on ab.vehicle_invoices');
+      await createRequire(import.meta.url)('./owner-billing.browser.cjs')(f,origin,id);
+      await f.req('POST',endpoint,body,409);
+      const invoices=(await f.admin.query("select due_on::text,amount::text from ab.vehicle_invoices where vehicle_id=$1 and kind='finance' order by due_on",[vehicle.id])).rows;
+      assert.deepEqual(invoices.map((x:any)=>x.due_on),Array.from({length:10},(_,i)=>new Date(Date.UTC(2026,3+i,1)).toISOString().slice(0,10)));
+      assert.ok(invoices.every((x:any)=>+x.amount===1000));
+      const after=await state();
+      assert.deepEqual([after.status,after.state,after.pending,after.settlements],['Active','Settled',0,1]);
+      assert.deepEqual(await custody(),[]);
+      assert.equal((await f.req('GET',path)).stage,'closure_review');
+      return;
+     }
      const personal=createRequire(import.meta.url)('./personal-custody.browser.cjs');
      await personal(a,origin,async()=>{
       const emirate=(await f.admin.query('select id from ab.emirates order by id limit 1')).rows[0].id;

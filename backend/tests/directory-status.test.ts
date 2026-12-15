@@ -29,11 +29,11 @@ test('empty unit and linked position status changes require owner confirmation a
  }finally{await f.close();}
 });
 
-test('owner must resolve primary, additional, login and open task links before retiring Government relations',async()=>{
+test('owner must resolve primary, additional, login and open task links before retiring Operations',async()=>{
  const f=await personnelFixture();
  try{
   const base='/api/personnel/departments';
-  const gov=await f.req('POST',base,{companyId:f.co1,typeCode:'PRO'});
+  const gov=await f.req('POST',base,{companyId:f.co1,typeCode:'OPS'});
   const pr=await f.req('POST',base,{companyId:f.co1,typeCode:'PR'});
   const url=base+'/'+gov.id+'/status',body={status:'Inactive',revision:1,confirm:true};
   const person={companyId:f.co1,departmentId:pr.id,nameAr:'موظف تجريبي',nameEn:'Test employee',jobTitle:'Officer',hiredOn:'2026-01-01'};
@@ -44,7 +44,7 @@ test('owner must resolve primary, additional, login and open task links before r
   assert.equal(blocked.error,'departmentInUse');
   assert.equal(blocked.links.employees.length,2);
   assert.equal(blocked.links.tasks[0].title,'Open assignment');
-  await f.req('POST',base+'/'+gov.id,{companyId:f.co1,typeCode:'PRO',status:'Inactive',revision:1},409);
+  await f.req('POST',base+'/'+gov.id,{companyId:f.co1,typeCode:'OPS',status:'Inactive',revision:1},409);
   await f.admin.query("update ab.tasks set state='Closed' where id=$1",[task.id]);
   assert.deepEqual((await f.req('POST',url,body,409)).links.tasks,[]);
   for(const row of [first,other]){
@@ -69,7 +69,7 @@ test('owner must resolve primary, additional, login and open task links before r
   await f.req('POST',url,body);
   const units=(await f.req('GET','/api/bootstrap')).departments;
   assert.equal(units.find((d:any)=>d.id===gov.id).status,'Inactive');
-  assert.equal(units.find((d:any)=>d.id===gov.id).name,'العلاقات الحكومية');
+  assert.equal(units.find((d:any)=>d.id===gov.id).name,'العمليات والتشغيل');
   assert.equal(units.find((d:any)=>d.id===pr.id&&d.status==='Active').name,'العلاقات العامة');
   assert.equal((await f.req('GET','/api/personnel/employees/'+other.id)).departmentId,pr.id);
   const currentUser=(await f.req('GET','/api/bootstrap')).users.find((u:any)=>u.id===login.id);
@@ -82,9 +82,9 @@ test('owner must resolve primary, additional, login and open task links before r
   await f.req('POST','/api/personnel/employees',{...person,additionalDepartmentIds:[gov.id]},422);
   await f.req('POST','/api/personnel/employees',person);
   const history=await f.admin.query('select d.name from ab.user_departments m join ab.departments d on m.department_id=d.id where m.user_id=$1 and not m.active',[login.id]);
-  assert.equal(history.rows[0].name,'العلاقات الحكومية');
+  assert.equal(history.rows[0].name,'العمليات والتشغيل');
   const audit=await f.admin.query("select a.action,d.name from ab.audit_events a join ab.departments d on a.entity_id=d.id::text where d.id=$1 and a.action in ('department_created','department_status_changed')",[gov.id]);
   assert.equal(audit.rows.length,2);
-  assert(audit.rows.every(r=>r.name==='العلاقات الحكومية'));
+  assert(audit.rows.every(r=>r.name==='العمليات والتشغيل'));
  }finally{await f.close();}
 });
