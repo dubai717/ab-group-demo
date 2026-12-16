@@ -12,8 +12,12 @@ test('owner consolidates current PR links once within company boundaries, retain
    await f.admin.query('update ab.settings set value=value||$2::jsonb where key=$1',['department-profile:'+unit.id,{nameAr:'العلاقات الحكومية',nameEn:'Government relations',typeCode:'PRO',code:'PRO'}]);
    return unit.id;
   };
-  const from=await old(f.co1),group=await old(f.co2,'group');
   const {id:to}=await f.req('POST',base,{companyId:f.co1,typeCode:'PR'});
+  const from=await old(f.co1),group=await old(f.co2,'group');
+  const shown=(await f.req('GET',base)).rows.find((d:any)=>d.id===from);
+  assert.equal(shown.nameAr,'العلاقات العامة');
+  assert.equal(shown.nameEn,'Public Relations');
+  assert.equal((await f.admin.query('select name from ab.departments where id=$1',[from])).rows[0].name,'العلاقات الحكومية');
   const login=await f.employee();
   const position=await f.req('POST','/api/personnel/positions',{nameAr:'منصب اختبار',nameEn:'Officer',departmentId:from});
   const rule='dashboard-security-user:'+login.id;

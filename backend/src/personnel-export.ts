@@ -1,3 +1,4 @@
+import {reportDate} from './display-values.js';
 import { z } from 'zod';
 import { requireOk } from './core.js';
 import { hrRight, scope, profile, auditHR } from './personnel-domain.js';
@@ -12,7 +13,7 @@ export function registerPersonnelExport(app: any, route: any, cipher: any) { app
     if (d.search && !Object.values(p).join(' ').toLowerCase().includes(d.search.toLowerCase()))
         continue;
     rows.push([p.number, p.nameAr, p.nameEn, p.companyId, p.jobTitle, p.state, p.hiredOn, p.phone, p.email]);
-} const matrix = [['Employee number', 'Arabic name', 'English name', 'Primary company', 'Job', 'State', 'Hire date', 'Phone', 'Email'], ...rows], escape = (v: any) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch]!)); let body, mime, name; if (d.format === 'csv') {
+} const matrix = [['Employee number', 'Arabic name', 'English name', 'Primary company', 'Job', 'State', 'Hire date', 'Phone', 'Email'], ...rows.map((row:any[])=>row.map(reportDate))], escape = (v: any) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch]!)); let body, mime, name; if (d.format === 'csv') {
     body = '\ufeff' + matrix.map(row => row.map(L.csvCell).join(',')).join('\r\n');
     mime = 'text/csv';
     name = 'personnel.csv';

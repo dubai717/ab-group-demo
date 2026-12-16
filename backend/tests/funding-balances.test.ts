@@ -189,6 +189,19 @@ for(const mode of [...(process.env.AB_CUSTODY_BROWSER==='1'?['cycle-browser','cy
       const invoices=(await f.admin.query("select due_on::text,amount::text from ab.vehicle_invoices where vehicle_id=$1 and kind='finance' order by due_on",[vehicle.id])).rows;
       assert.deepEqual(invoices.map((x:any)=>x.due_on),Array.from({length:10},(_,i)=>new Date(Date.UTC(2026,3+i,1)).toISOString().slice(0,10)));
       assert.ok(invoices.every((x:any)=>+x.amount===1000));
+      const labels=['رسوم تسجيل المركبة','الرسوم الإدارية الشهرية'];
+      const english=['Vehicle registration fee','Monthly Administrative Fees'];
+      for(const locale of ['ar','en']){
+       const report=await f.req('GET','/api/vehicle-report?kind=invoices&companyId='+f.co1+'&locale='+locale);
+       for(const label of locale==='ar'?labels:english)assert.equal(report.rows.filter((r:any)=>r.kind===label).length,1);
+      }
+      const due=await f.req('GET','/api/ledger/receivables?level=invoice&companies='+f.co1+'&customerId='+f.client);
+      for(const [index,label] of labels.entries()){
+       const bills=due.rows.filter((r:any)=>r.itemNameAr===label);
+       assert.equal(bills.length,1);
+       assert.equal(bills[0].itemNameEn,english[index]);
+       assert.equal(bills[0].kind,index===0?'admin':'service');
+      }
       const after=await state();
       assert.deepEqual([after.status,after.state,after.pending,after.settlements],['Active','Settled',0,1]);
       assert.deepEqual(await custody(),[]);

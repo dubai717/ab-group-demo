@@ -1619,3 +1619,33 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
  .board-request-actions td:first-child {display:grid}
  .board-request-actions td:first-child:before {display:block}
 }
+
+[data-date-control] {position:relative;display:block;width:100%;min-width:0}
+[data-date-control]>input[type=text] {width:100%;text-align:left;padding-right:2.4rem;font-variant-numeric:tabular-nums}
+[data-date-control]>input:is([type=date],[type=datetime-local]) {position:absolute;inset:0 0 0 auto;opacity:0;width:2.35rem;min-width:0;height:100%;padding:0;cursor:pointer}
+[data-date-control]>input:is([type=date],[type=datetime-local])::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer}
+[data-date-control]::after {content:"";pointer-events:none;position:absolute;right:.75rem;top:calc(50% - .5rem);width:.9rem;height:.85rem;border:1.5px solid #733b30;border-top:4px double #733b30;border-radius:3px}
+@media print {[data-date-control]::after,[data-date-control]>input:is([type=date],[type=datetime-local]){display:none}}
+.invoice-totals {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.7rem;margin:.8rem 0}
+.invoice-totals div {background:#fff7ee;border:1px solid #ecd6c8;border-radius:.65rem;padding:.75rem}
+.invoice-totals dt {color:#744534;font-size:.87rem}
+.invoice-totals dd {font-weight:700;margin:.4rem 0 0;font-variant-numeric:tabular-nums}
+.invoice-action,.ve-service-forecast {padding:.85rem;margin:.6rem 0;border:1px solid #decabb;border-radius:.6rem}
+.invoice-action summary,.ve-service-forecast summary {cursor:pointer;font-weight:bold;color:#651e1c}
+[data-collection-sections] h5 {font-size:1rem;margin:1rem 0 .5rem}
+[data-collection-sections] .data-table {min-width:0;width:100%}
+[data-collection-sections] .data-table :is(th,td) {padding:.5rem;white-space:normal;overflow-wrap:anywhere}
+[data-collection-sections] .data-table button {white-space:normal}
+@media(max-width:720px){
+ [data-collection-sections] .data-table :is(tbody,tr) {display:block}
+ [data-collection-sections] .data-table thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ [data-collection-sections] .data-table tbody tr+tr {border-top:3px solid #dcbda8}
+ [data-collection-sections] .data-table tbody td {display:flex;gap:1rem;align-items:center;justify-content:space-between;text-align:end}
+ [data-collection-sections] .data-table td[data-column-label]::before {content:attr(data-column-label);font-weight:600;color:#631c17}
+ [data-collection-sections] .data-table td:empty {display:none}
+ [data-collection-sections] .data-table td button {width:100%}
+ #issued-invoices .invoice-totals {grid-template-columns:1fr 1fr;gap:.3rem}
+ #issued-invoices .invoice-totals div {min-width:0;padding:.3rem}
+ #issued-invoices .invoice-totals dd {font-size:.8rem}
+}
+[data-date-control]:has(.record-field-empty-date)>input[type=text],[data-date-control]:has(.record-field-empty-date)::after {visibility:hidden}

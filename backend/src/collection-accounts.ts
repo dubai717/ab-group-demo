@@ -17,9 +17,11 @@ export const collectionAccountsReady=async(c:any):Promise<boolean>=>
 export async function dueCollectionAccounts(c:any,m:any,cipher:any,companies:string[],asOf=today(),customerId?:string,assignedAccounts:{companyId:string;customerId:string;currency:string}[]=[]){
     if(!companies.length||!await collectionAccountsReady(c))return [];
     const source=await receivables(c,m,cipher,{companies:companies.join(','),level:'invoice',asOf,customerId},assignedAccounts);
-    const grouped=new Map<string,any>();
+    const grouped=new Map<string,any>(),seen=new Set<string>();
     for(const row of source.rows){
         if(row.cancelled||row.dueOn>asOf||L.units(row.outstanding)<=0n)continue;
+        if(seen.has(row.id))continue;
+        seen.add(row.id);
         const key=collectionKey(row.companyId,row.customerId,row.currency);
         if(!grouped.has(key))grouped.set(key,{key,companyId:row.companyId,customerId:row.customerId,
             customerName:row.customerName,customerNumber:row.customerNumber,currency:row.currency,dueOn:row.dueOn,
@@ -38,7 +40,7 @@ export async function dueCollectionAccounts(c:any,m:any,cipher:any,companies:str
 }
 
 export async function accountTasks(c:any,cipher:any,companies:string[]){
-    const {rows}=await c.query(`select t.*,e.user_id,e.manager_id,e.state employee_state,e.payload_cipher employee_payload_cipher,cu.company_id customer_company_id,u.status user_status from ab.tasks t
+    const {rows}=await c.query(`select t.*,e.user_id,e.manager_id,e.state employee_state,e.payload_cipher employee_payload_cipher,cu.file_number customer_file,cu.company_id customer_company_id,u.status user_status from ab.tasks t
         join ab.hr_employees e on e.id=t.employee_id join ab.customers cu on cu.id=t.source_id left join ab.users u on u.id=e.user_id
         where t.source_type='collection_account' and t.company_id=any($1::uuid[]) order by t.task_number desc`,[companies]);
     return rows.map((row:any)=>({...row,details:cipher.open(row.payload_cipher)}));

@@ -1,3 +1,4 @@
+import {unitDisplay} from './display-values.js';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
 import {requireOk,ApiError,sha,transaction} from './core.js';
@@ -47,7 +48,7 @@ export function registerViewAs(app:any,{pool,cipher,session,secureCookies,testEn
   const access=await previewAccess(c,s.user_id);
   requireOk(access.owner||access.targets.length,403,'denied');
   const users=(await c.query("select id,username,role_id,status,data from ab.users where $1 or (id=any($2::uuid[]) and status='Active' and role_id<>'owner') order by username,id",[access.owner,access.targets])).rows;
-  const departments=(await c.query("select d.id,d.name from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null")).rows;
+  const departments=(await c.query("select d.id,d.name from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null")).rows.map(unitDisplay);
   const memberships=(await c.query('select user_id,department_id from ab.user_departments where active')).rows;
   const employees=(await c.query("select to_regclass('ab.hr_employees') ok")).rows[0].ok?(await c.query('select user_id,employee_number::text,department_id,payload_cipher from ab.hr_employees where user_id=any($1::uuid[]) order by employee_number',[users.map(u=>u.id)])).rows:[];
   return {rows:users.map(u=>{const staff=employees.filter(e=>e.user_id===u.id),ids=new Set([...memberships.filter(d=>d.user_id===u.id).map(d=>d.department_id),...staff.map(e=>e.department_id)]);return {id:u.id,nameAr:u.data.nameAr||'',nameEn:u.data.nameEn||'',fullName:u.data.fullName||'',username:u.username,roleId:u.role_id,status:u.status,employeeNumber:staff.map(e=>e.employee_number).join(', '),employeeNames:[...new Set(staff.flatMap(e=>{try{const names=cipher.open(e.payload_cipher);return [names.nameAr,names.nameEn].filter(v=>typeof v==='string'&&v.trim());}catch{return [];}}))],departments:departments.filter(d=>ids.has(d.id)).map(d=>({id:d.id,name:d.name})),previewable:u.status==='Active'&&u.role_id!=='owner'&&u.id!==s.user_id};})};
