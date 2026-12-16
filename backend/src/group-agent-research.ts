@@ -9,13 +9,14 @@ export const researchSources=z.array(z.object({
 }).strict()).max(6);
 
 const money=z.string().regex(/^\d{1,12}(\.\d{1,3})?$/).nullable();
+const signedMoney=z.string().regex(/^-?\d{1,12}(\.\d{1,3})?$/).nullable();
 export const researchResult=z.object({
  summary:message,
  findings:z.array(z.object({finding:message,sourceIndexes:z.array(z.number().int().nonnegative()).max(6)}).strict()).max(12),
  opportunities:z.array(z.object({
   name:z.string().trim().min(1).max(200),description:message,fit:message,
   currency:z.string().regex(/^[A-Z]{3}$/).nullable(),
-  capital:money,revenue:money,profit:money,cost:money,
+  capital:money,revenue:money,profit:signedMoney,cost:money,
   risks:message,duration:message,feasibility:z.number().int().min(0).max(100),
   priority:z.enum(['low','medium','high']),confidence:z.enum(['low','medium','high']),
   sourceIndexes:z.array(z.number().int().nonnegative()).max(6),
@@ -35,5 +36,10 @@ export const researchReview=z.object({
 
 export const researchOutcome=z.object({
  operationId:z.uuid(),opportunityIndex:z.number().int().nonnegative(),
- measuredOn:z.iso.date(),actualRevenue:money,actualProfit:money,actualCost:money,lessons:message
+ measuredOn:z.iso.date(),actualRevenue:money,actualProfit:signedMoney,actualCost:money,lessons:message
+}).strict();
+
+export const researchSchedule=z.object({
+ enabled:z.boolean(),companyId:z.uuid(),frequency:z.enum(['weekly','monthly']),
+ firstOn:z.iso.date(),text:message,sources:researchSources
 }).strict();

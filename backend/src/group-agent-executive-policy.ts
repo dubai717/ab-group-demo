@@ -1,0 +1,32 @@
+import {z} from 'zod';
+import {requireOk} from './core.js';
+
+export const executiveRoles=['manager','auditor','collector','marketer'] as const;
+export type ExecutiveRole=typeof executiveRoles[number];
+
+export const executivePolicy=z.object({
+ enabled:z.boolean(),
+ companyIds:z.array(z.uuid()).max(100),
+ actions:z.array(z.enum(['research_draft','research_review'])).max(2),
+ monthlyBudgetMicros:z.number().int().min(0).max(1_000_000_000)
+}).strict();
+
+export const executiveIdentity:Record<ExecutiveRole,string>={
+ manager:'d01a0000-0000-4000-8000-000000000001',
+ auditor:'d01a0000-0000-4000-8000-000000000002',
+ collector:'d01a0000-0000-4000-8000-000000000003',
+ marketer:'d01a0000-0000-4000-8000-000000000004'
+};
+
+export async function readExecutivePolicy(c:any,tenantId:string,role:ExecutiveRole){
+ const row=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',
+  [tenantId,'group-agent-policy:'+role])).rows[0];
+ return row?executivePolicy.parse(row.value):{enabled:false,companyIds:[],actions:[],monthlyBudgetMicros:0};
+}
+
+export async function requireResearchDelegation(c:any,tenantId:string,companyId:string,role:'marketer'|'manager'){
+ const policy=await readExecutivePolicy(c,tenantId,role);
+ const action=role==='marketer'?'research_draft':'research_review';
+ requireOk(policy.enabled&&policy.companyIds.includes(companyId)&&policy.actions.includes(action),403,'agentDelegationRequired');
+ return policy;
+}

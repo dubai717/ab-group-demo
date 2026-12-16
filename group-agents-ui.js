@@ -4,7 +4,7 @@
  const e=value=>CenterForms.esc(value??'');
  const api=(path='',...args)=>CenterForms.api('group-agents'+path,...args);
  const available=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
- const labels={waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
+ const labels={queued:['في قائمة الانتظار','Queued'],running:['قيد التنفيذ','Running'],cancelled:['ملغى','Cancelled'],waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
   'provider-unavailable':['تعذّر الاتصال بمزوّد الذكاء الاصطناعي','AI provider unavailable'],
   'provider-unconfigured':['إعداد مزوّد الذكاء الاصطناعي مطلوب','AI provider configuration required']};
  const status=key=>labels[key]?t(...labels[key]):key;
@@ -36,12 +36,78 @@
    const active=selected?await api('/'+selected):null;
    const companyName=d=>d.companyIds.map(id=>data.companies.find(co=>co.id===id)?.name).filter(Boolean).join('، ')||'—';
    content.innerHTML='<button class="secondary-btn" data-agent-list type="button">'+t('كل التوجيهات','All directives')+'</button> '+
-    '<button class="secondary-btn" data-agent-new type="button">'+t('مدير ← توجيه جديد','Manager ← New directive')+'</button>'+
+    '<button class="secondary-btn" data-agent-new type="button">'+t('مدير ← توجيه جديد','Manager ← New directive')+'</button> '+
+    '<button class="secondary-btn" data-agent-policies type="button">'+t('تفويض الوكلاء','Agent delegation')+'</button>'+
     (!active&&!context?'<ul>'+data.directives.map(d=>'<li><a href="'+e(link(d.id))+'" data-directive="'+e(d.id)+'">'+
      e(new Date(d.createdAt).toLocaleDateString('en-GB'))+' · '+e(companyName(d))+' · '+e(d.reference?.number||'—')+' · '+t('مدير','Manager')+' · '+e(status(d.status))+
      ' · '+e(new Date(d.updatedAt).toLocaleString('en-GB'))+'</a></li>').join('')+'</ul>':'');
    content.querySelector('[data-agent-list]').onclick=()=>{context=null;void run(()=>show());};
    content.querySelector('[data-agent-new]').onclick=()=>form(data,null);
+   content.querySelector('[data-agent-policies]').onclick=()=>void run(async()=>{
+    const section=document.createElement('section');
+    const policies=await api('/policies');
+    content.querySelector('[data-policy-section]')?.remove();
+    section.dataset.policySection='';
+    for(const agent of policies){
+     const settings=document.createElement('form');
+     const action={manager:'research_review',marketer:'research_draft'}[agent.role];
+     settings.innerHTML='<h4>'+e(agent.name)+'</h4>'+
+      '<p>'+e(agent.id)+' · '+e(agent.month)+' · '+t('المبلغ المحجوز بالدولار','Reserved USD')+' '+e(agent.usage.reservedMicros/1e6)+' · '+t('التكلفة المقدّرة من الطلبات المقاسة','Estimated cost from metered calls')+' '+
+      e(agent.usage.estimatedMicros===undefined?'—':agent.usage.estimatedMicros/1e6)+'</p>'+
+      '<label><input type="checkbox" name="enabled" '+(agent.policy.enabled?'checked':'')+'>'+t('مفعّل','Enabled')+'</label>'+
+      '<label>'+t('الشركات المفوضة','Delegated companies')+'<select name="companies" multiple>'+
+      data.companies.map(co=>'<option value="'+e(co.id)+'" '+(agent.policy.companyIds.includes(co.id)?'selected':'')+'>'+e(co.name)+'</option>').join('')+'</select></label>'+
+      (action?'<label><input type="checkbox" name="action" '+(agent.policy.actions.includes(action)?'checked':'')+'>'+
+       (agent.role==='manager'?t('مراجعة البحث','Review research'):t('إعداد البحث','Draft research'))+'</label>':'')+
+      '<label>'+t('الميزانية الشهرية بالدولار','Monthly budget in USD')+
+      '<input name="budget" type="number" min="0" max="1000" step="0.000001" value="'+e(agent.policy.monthlyBudgetMicros/1e6)+'" required></label>'+
+      '<button class="secondary-btn">'+t('حفظ التفويض','Save delegation')+'</button>';
+     settings.onsubmit=event=>{
+      event.preventDefault();
+      const input=new FormData(settings);
+      const button=settings.querySelector('button');
+      button.disabled=true;
+      void run(async()=>{
+       await api('/policies/'+agent.role,'POST',{enabled:input.has('enabled'),companyIds:input.getAll('companies'),
+        actions:input.has('action')?[action]:[],monthlyBudgetMicros:Math.round(Number(input.get('budget'))*1e6)});
+       notice.textContent=t('حُفظ التفويض.','Delegation saved.');
+      }).finally(()=>{button.disabled=false;});
+     };
+     section.append(settings);
+    }
+    const schedule=document.createElement('form');
+    const saved=await api('/research-schedules');
+    schedule.innerHTML='<h4>'+t('جدولة أبحاث مسوق','Schedule marketer research')+'</h4>'+
+     '<ul>'+saved.map(item=>'<li>'+e(data.companies.find(co=>co.id===item.companyId)?.name)+' · '+
+      e(item.frequency==='weekly'?t('أسبوعي','Weekly'):t('شهري','Monthly'))+' · '+e(item.nextOn)+' · '+
+      t(item.enabled?'مفعّل':'متوقف',item.enabled?'Enabled':'Stopped')+'</li>').join('')+'</ul>'+
+     '<label>'+t('الشركة','Company')+'<select name="companyId" required>'+companyOptions(data)+'</select></label>'+
+     '<label>'+t('الدورية','Cadence')+'<select name="frequency"><option value="weekly">'+t('أسبوعي','Weekly')+
+     '</option><option value="monthly">'+t('شهري','Monthly')+'</option></select></label>'+
+     '<label>'+t('تاريخ أول بحث','First research date')+'<input name="firstOn" type="date" required></label>'+
+     '<label><input name="enabled" type="checkbox">'+t('تفعيل الجدول','Enable schedule')+'</label>'+
+     '<label>'+t('موضوع البحث','Research topic')+'<textarea name="text" required maxlength="4000"></textarea></label>'+
+     '<button class="secondary-btn">'+t('حفظ الجدول','Save schedule')+'</button>';
+    const loadSchedule=()=>{
+     const item=saved.find(row=>row.companyId===schedule.elements.companyId.value&&row.frequency===schedule.elements.frequency.value);
+     for(const name of ['firstOn','text'])schedule.elements[name].value=item?.[name]||'';
+     schedule.elements.enabled.checked=Boolean(item?.enabled);
+    };
+    schedule.elements.companyId.onchange=loadSchedule;
+    schedule.elements.frequency.onchange=loadSchedule;
+    schedule.onsubmit=event=>{
+     event.preventDefault();
+     const form=new FormData(schedule),input=Object.fromEntries(form),button=schedule.querySelector('button');
+     const old=saved.find(row=>row.companyId===input.companyId&&row.frequency===input.frequency);
+     button.disabled=true;
+     void run(async()=>{
+      await api('/research-schedules','POST',{...input,enabled:form.has('enabled'),sources:old?.sources||[]});
+      content.querySelector('[data-agent-policies]').click();
+     }).finally(()=>{button.disabled=false;});
+    };
+    section.append(schedule);
+    content.append(section);
+   });
    for(const item of content.querySelectorAll('[data-directive]'))item.onclick=event=>{event.preventDefault();void run(()=>show(item.dataset.directive));};
    if(context&&!active)form(data,null);
    if(active){
@@ -52,7 +118,12 @@
      '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(companyName({companyIds:[task.companyId]}))+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
     if(active.providerFailure){
      const error=document.createElement('p');
-     const reasons={timeout:['انتهت مهلة المزوّد','Provider timed out'],network:['تعذّر الاتصال الشبكي','Provider network error'],
+     const reasons={
+      agentBudgetExceeded:['بلغ الوكيل حد الميزانية','Agent budget exceeded'],
+      agentDelegationRequired:['تفويض البحث مسحوب أو غير مفعّل','Research delegation disabled or revoked'],
+      agentScopeRevoked:['لم يعد نطاق البحث متاحًا','Research scope is no longer active'],
+      agentPricingRequired:['إعداد تسعير النموذج مطلوب','Model pricing configuration required'],
+      timeout:['انتهت مهلة المزوّد','Provider timed out'],network:['تعذّر الاتصال الشبكي','Provider network error'],
       http_rejected:['رفض المزوّد الطلب','Provider rejected the request'],response_json:['استجابة المزوّد ليست JSON صالحًا','Invalid provider response JSON'],
       completion_missing:['لم يصل محتوى قابل للمعالجة','No usable completion'],completion_incomplete:['استجابة المزوّد غير مكتملة','Incomplete completion'],
       plan_json:['محتوى الخطة ليس JSON صالحًا','Invalid plan JSON'],plan_schema:['الخطة تخالف المخطط المطلوب','Plan schema mismatch']};
@@ -92,6 +163,16 @@
        line.textContent=[outcome.measuredOn,t('الإيراد','Revenue')+' '+(outcome.actualRevenue??'—'),
         t('الربح','Profit')+' '+(outcome.actualProfit??'—'),t('التكلفة','Cost')+' '+(outcome.actualCost??'—'),outcome.lessons].join(' · ');
        card.append(line);
+       if(outcome.comparison){
+        const delta=document.createElement('p');
+        const labels={revenue:t('الإيراد','Revenue'),profit:t('الربح','Profit'),cost:t('التكلفة','Cost')};
+        const differences=Object.entries(outcome.comparison).filter(([,value])=>value!==null);
+        if(differences.length){
+         delta.textContent=t('الفرق عن التوقع','Difference from forecast')+' · '+
+          differences.map(([key,value])=>labels[key]+' '+value+' '+opportunity.currency).join(' · ');
+         card.append(delta);
+        }
+       }
       }
       const appendForm=(kind,fields,button)=>{
        const entry=document.createElement('form');
@@ -185,7 +266,19 @@
      view.append(execution);
     }
     content.append(view);
-    if(!active.research?.managerReview)form(data,active);
+    if(['queued','running'].includes(active.status)){
+     const refresh=document.createElement('button');
+     refresh.type='button';
+     refresh.className='secondary-btn';
+     refresh.textContent=t('تحديث حالة التوجيه','Refresh directive status');
+     refresh.onclick=()=>void run(()=>show(active.id));
+     const cancel=document.createElement('button');
+     cancel.type='button';
+     cancel.className='secondary-btn';
+     cancel.textContent=t('إلغاء البحث','Cancel research');
+     cancel.onclick=()=>void run(async()=>{await api('/'+active.id+'/research/cancel','POST',{confirm:true});await show(active.id);});
+     view.append(refresh,cancel);
+    }else if(active.status!=='cancelled'&&!active.research?.managerReview)form(data,active);
    }
   }
   function form(data,directive){

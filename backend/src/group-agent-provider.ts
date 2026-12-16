@@ -19,7 +19,10 @@ export class ProviderFailure extends Error {
 const completion=z.object({choices:z.array(z.object({
  finish_reason:z.string().nullish(),
  message:z.object({content:z.string().nullish(),refusal:z.string().nullish()})
-})).min(1)});
+})).min(1),usage:z.object({
+ prompt_tokens:z.number().int().nonnegative(),
+ completion_tokens:z.number().int().nonnegative()
+}).nullish()});
 const knownFinishReasons=['stop','length','content_filter','tool_calls','function_call'];
 
 // Only the fixed provider host receives the credential. Diagnostics contain no prompts or response bodies.
@@ -43,7 +46,7 @@ export async function previewAgentTask(role:typeof roles[number],description:str
  ],providerTimeoutMs);
 }
 
-export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number){
+export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number,maxCompletionTokens?:number){
  const key=process.env.OPENAI_API_KEY,model=process.env.AB_AGENTS_OPENAI_MODEL;
  if(!key||!model)return null;
  const started=performance.now();
@@ -61,7 +64,7 @@ export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:stri
   response=await fetch('https://api.openai.com/v1/chat/completions',{
    method:'POST',signal,
    headers:{authorization:'Bearer '+key,'content-type':'application/json'},
-   body:JSON.stringify({model,response_format:{type:'json_object'},messages})
+   body:JSON.stringify({model,response_format:{type:'json_object'},messages,...(maxCompletionTokens?{max_completion_tokens:maxCompletionTokens}:{})})
   });
  }catch{
   throw fail(signal.aborted?'timeout':'network');
@@ -85,5 +88,5 @@ export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:stri
  catch{throw fail('plan_json');}
  const result=schema.safeParse(json);
  if(!result.success)throw fail('plan_schema');
- return {plan:result.data,diagnostic:timing()};
+ return {plan:result.data,diagnostic:timing(),usage:parsed.data.usage};
 }
