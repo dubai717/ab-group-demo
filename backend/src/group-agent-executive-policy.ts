@@ -5,18 +5,18 @@ export const executiveRoles=['manager','auditor','collector','marketer'] as cons
 export type ExecutiveRole=typeof executiveRoles[number];
 
 export const actionByRole={
- manager:['research_review','plan_directive'],
- auditor:['audit_review'],
- collector:['collection_followup'],
- marketer:['research_draft','marketing_opportunity']
+ manager:['research_review','plan_directive','manage_manual_task'],
+ auditor:['audit_review','preview_assignment'],
+ collector:['collection_followup','preview_assignment'],
+ marketer:['research_draft','marketing_opportunity','preview_assignment']
 } as const;
-const actions=['research_draft','research_review','plan_directive','audit_review','collection_followup','marketing_opportunity'] as const;
+const actions=['research_draft','research_review','plan_directive','manage_manual_task','manage_manual_task','audit_review','collection_followup','marketing_opportunity','preview_assignment'] as const;
 export type ExecutiveAction=typeof actions[number];
 
 export const executivePolicy=z.object({
  enabled:z.boolean(),
  companyIds:z.array(z.uuid()).max(100),
- actions:z.array(z.enum(actions)).max(2),
+ actions:z.array(z.enum(actions)).max(3),
  monthlyBudgetMicros:z.number().int().min(0).max(1_000_000_000)
 }).strict();
 
@@ -42,3 +42,8 @@ export async function requireExecutiveDelegation(c:any,tenantId:string,companies
 export async function requireResearchDelegation(c:any,tenantId:string,companyId:string,role:'marketer'|'manager'){
  return requireExecutiveDelegation(c,tenantId,[companyId],role,role==='marketer'?'research_draft':'research_review');
 }
+
+export const manualTaskCommand=z.object({
+ taskId:z.uuid(),revision:z.number().int().positive(),
+ employeeId:z.uuid().optional(),dueOn:z.iso.date().optional()
+}).strict().refine(command=>command.employeeId||command.dueOn);

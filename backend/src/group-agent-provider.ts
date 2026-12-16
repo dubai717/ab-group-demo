@@ -43,11 +43,14 @@ const previewRules={
  collector:'Rank the example invoices and explain the priorities using only the supplied synthetic facts.'
 };
 export async function previewAgentTask(role:typeof roles[number],description:string){
- return requestTextJSON(z.object({text:message}).strict(),[
+ return requestTextJSON(z.object({text:message}).strict(),previewAgentMessages(role,description),providerTimeoutMs);
+}
+export function previewAgentMessages(role:typeof roles[number],description:string){
+ return [
   {role:'system',content:'You are the '+role+' specialist in a text-only simulation. '+previewRules[role]+
    ' Address only your own assignment. Omit other specialists’ work, combined summaries, and commentary outside the requested deliverable. Respond in the language of the assignment with JSON containing only a text field. No tools, record access, assignments, outreach, or posting. Never claim to have executed an action.'},
   {role:'user',content:JSON.stringify({description})}
- ],providerTimeoutMs);
+ ];
 }
 
 export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number,maxCompletionTokens?:number){

@@ -57,10 +57,10 @@
     for(const agent of policies){
      const settings=document.createElement('form');
      const actions={
-      manager:{research_review:t('مراجعة البحث','Review research'),plan_directive:t('تحليل التوجيه','Plan directive')},
-      marketer:{research_draft:t('إعداد البحث','Draft research'),marketing_opportunity:t('تسجيل فرصة','Record opportunity')},
-      collector:{collection_followup:t('متابعة التحصيل','Collection follow-up')},
-      auditor:{audit_review:t('مراجعة التدقيق','Audit review')}
+      manager:{research_review:t('مراجعة البحث','Review research'),plan_directive:t('تحليل التوجيه','Plan directive'),manage_manual_task:t('تعديل مهمة يدوية مفتوحة','Update open manual task')},
+      marketer:{research_draft:t('إعداد البحث','Draft research'),marketing_opportunity:t('تسجيل فرصة','Record opportunity'),preview_assignment:t('معاينة التكليف','Preview assignment')},
+      collector:{collection_followup:t('متابعة التحصيل','Collection follow-up'),preview_assignment:t('معاينة التكليف','Preview assignment')},
+      auditor:{audit_review:t('مراجعة التدقيق','Audit review'),preview_assignment:t('معاينة التكليف','Preview assignment')}
      }[agent.role];
      settings.innerHTML='<h4>'+e(agent.name)+'</h4>'+
       '<p>'+e(agent.id)+' · '+e(agent.month)+' · '+t('المبلغ المحجوز بالدولار','Reserved USD')+' '+e(agent.usage.reservedMicros/1e6)+' · '+t('التكلفة المقدّرة من الطلبات المقاسة','Estimated cost from metered calls')+' '+
@@ -130,6 +130,7 @@
     if(active.providerFailure){
      const error=document.createElement('p');
      const reasons={
+      manualTaskChangedOrOutsideScope:['تغيرت المهمة أو خرجت عن نطاق التفويض','Task changed or fell outside delegation'],
       agentBudgetExceeded:['بلغ الوكيل حد الميزانية','Agent budget exceeded'],
       agentDelegationRequired:['تفويض البحث مسحوب أو غير مفعّل','Research delegation disabled or revoked'],
       agentScopeRevoked:['لم يعد نطاق البحث متاحًا','Research scope is no longer active'],
@@ -141,12 +142,39 @@
      error.textContent=reasons[active.providerFailure]?t(...reasons[active.providerFailure]):status(active.status);
      view.append(error);
     }
+    if(active.manualTaskResult){
+     const result=document.createElement('p');
+     result.textContent=t('موعد المهمة بعد التصحيح','Corrected task due date')+' · '+active.manualTaskResult.dueOn;
+     view.append(result);
+    }
     if(active.execution?.length||active.attachments?.length){
      const details=document.createElement('section');
      details.innerHTML=(active.execution?.length?'<h4>'+t('متابعة تنفيذ الموظف','Employee execution')+'</h4><ul>'+
       active.execution.map(task=>'<li>#'+e(task.number)+' · '+e(task.state)+' · '+e(task.completedAt||task.dueOn||'—')+' · '+e(task.lastOutcome||'—')+'</li>').join('')+'</ul>':'')+
       (active.attachments?.length?'<h4>'+t('المستندات المرتبطة','Linked documents')+'</h4><ul>'+
        active.attachments.map(document=>'<li>'+e(document.id)+'</li>').join('')+'</ul>':'');
+     if(root.CommunicationUI?.enabled()&&active.execution?.length){
+      const connect=document.createElement('form');
+      connect.innerHTML='<label>'+t('معرّف محادثة مركز التواصل','Communication thread ID')+'<input name="thread" required></label>'+
+       '<label>'+t('مهمة التنفيذ','Execution task')+'<select name="number">'+active.execution.map(task=>
+        '<option value="'+e(task.number)+'">#'+e(task.number)+'</option>').join('')+'</select></label>'+
+       '<button class="secondary-btn">'+t('ربط المهمة بالمحادثة','Link task to thread')+'</button>';
+      const operations=new Map();
+      connect.onsubmit=event=>{
+       event.preventDefault();
+       const values=new FormData(connect),thread=String(values.get('thread')).trim();
+       if(!/^[a-f0-9-]{36}$/i.test(thread))return;
+       const submit=connect.querySelector('button');
+       submit.disabled=true;
+       void run(async()=>{
+        const number=values.get('number'),key=thread+':'+number;
+        if(!operations.has(key))operations.set(key,crypto.randomUUID());
+        await CenterForms.api('communication/'+encodeURIComponent(thread)+'/link','POST',{number},operations.get(key));
+        notice.textContent=t('رُبطت المهمة في مركز التواصل.','Task linked in Communication Center.');
+       }).finally(()=>{submit.disabled=false;});
+      };
+      details.append(connect);
+     }
      view.append(details);
     }
     if(active.research){
@@ -232,7 +260,7 @@
         ' · '+e(WorkspaceUI.formatNumber(row.outstanding))+' / '+e(WorkspaceUI.formatNumber(row.overdue))+'</p>').join('')).join('');
      view.append(report);
     }
-    if(!['report','executive'].includes(active.mode)&&active.tasks.some(task=>task.status==='proposed')){
+    if(active.mode!=='report'&&!['queued','running','cancelled'].includes(active.status)&&active.tasks.some(task=>task.status==='proposed')){
      const preview=document.createElement('button');
      preview.type='button';
      preview.className='secondary-btn';
@@ -265,7 +293,7 @@
       measurement.textContent=task.result.recommendation+(task.result.comparison||[]).map(row=>' '+row.month+' · '+row.average_hours+' h ('+row.samples+')').join('');
       view.append(measurement);
      }
-     if(task.status!=='proposed'||active.mode==='report')continue;
+     if(task.status!=='proposed'||active.mode==='report'||['queued','running','cancelled'].includes(active.status))continue;
      const execution=document.createElement('form');
      execution.innerHTML='<strong>'+e(task.agent)+'</strong> '+
       (task.role==='collector'&&active.reference?.type==='invoice'?'<label>'+t('معرّف المحصّل المخوّل','Authorized collector ID')+'<input name="employeeId" required></label>':'')+
@@ -318,13 +346,50 @@
      '<label>'+t('مقتطف المصدر','Source excerpt')+'<textarea name="sourceEvidence" maxlength="4000"></textarea></label></fieldset>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
     (!directive?'<label>'+t('معرّفات نسخ المستندات المرتبطة','Linked document version IDs')+
-     '<input name="attachments" maxlength="310"></label>':'')+
+     '<input name="attachments" maxlength="310"></label>'+
+     '<label>'+t('مرفق جديد','New attachment')+'<input name="attachmentFile" type="file" accept=".pdf,.png,.jpg,.jpeg"></label>'+
+     '<button type="button" class="secondary-btn" data-agent-upload>'+t('رفع المرفق','Upload attachment')+'</button>':'')+
+    (!directive&&!context?'<fieldset data-manual-task hidden><legend>'+t('تعديل مهمة يدوية بتفويض قائم','Update a delegated manual task')+'</legend>'+
+     '<label>'+t('معرّف المهمة','Task ID')+'<input name="manualTaskId"></label>'+
+     '<label>'+t('الإصدار الحالي','Current revision')+'<input name="taskRevision" type="number" min="1" step="1"></label>'+
+     '<label>'+t('معرّف الموظف الجديد','New employee ID')+'<input name="taskEmployeeId"></label>'+
+     '<label>'+t('الموعد الجديد','New due date')+'<input type="date" name="taskDueOn"></label></fieldset>':'')+
     '<button type="button" class="secondary-btn" data-assistant-mic aria-pressed="false"><span>'+t('الإملاء الصوتي','Voice dictation')+
     '</span></button><p data-assistant-voice-status role="status"></p>'+
     '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>'+
     (directive&&directive.mode!=='research'?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
    const source=form.querySelector('[data-research-source]');
-   if(source)form.elements.mode.onchange=()=>{source.hidden=form.elements.mode.value!=='research';};
+   if(source)form.elements.mode.onchange=()=>{
+    source.hidden=form.elements.mode.value!=='research';
+    form.querySelector('[data-manual-task]').hidden=form.elements.mode.value!=='executive';
+   };
+   const upload=form.querySelector('[data-agent-upload]');
+   if(upload)upload.onclick=()=>{
+    const selected=context?[context.company.id]:[...form.elements.companyIds.selectedOptions].map(item=>item.value).filter(Boolean);
+    const file=form.elements.attachmentFile.files[0];
+    if(selected.length!==1||!file||file.size>5*1024*1024||!['application/pdf','image/png','image/jpeg'].includes(file.type)){
+     notice.textContent=t('اختر شركة واحدة وملف PDF أو صورة بحجم 5 ميغابايت أو أقل.','Choose one company and a PDF or image no larger than 5 MB.');
+     return;
+    }
+    upload.disabled=true;
+    void run(async()=>{
+     const linked=form.elements.attachments;
+     const ids=linked.value.split(/[\\s,،]+/).filter(Boolean);
+     if(ids.length>=8)throw Error(t('الحد الأقصى ثمانية مرفقات.','Up to eight attachments are allowed.'));
+     const encoded=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onerror=()=>reject(Error(t('تعذرت قراءة الملف.','Could not read the file.')));
+      reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+      reader.readAsDataURL(file);
+     });
+     const uploaded=await CenterForms.api('documents','POST',{companyId:selected[0],category:'other',
+      title:file.name.slice(0,200),date:new Date().toISOString().slice(0,10),name:file.name.slice(0,200),mime:file.type,base64:encoded},crypto.randomUUID());
+     linked.value=[...ids,uploaded.versionId].join(' ');
+     form.elements.attachmentFile.value='';
+     notice.textContent=uploaded.scanStatus==='clean'?t('المرفق جاهز.','Attachment ready.'):
+      t('حُفظ المرفق. انتظر اكتمال فحص المستند قبل إرسال التوجيه.','Attachment saved. Wait for document screening before submitting.');
+    }).finally(()=>{upload.disabled=false;});
+   };
    content.append(form);
    root.DashboardUI?.bindAssistantDictation(dialog,form,()=>dialog.open&&form.isConnected,'text');
    const operationId=crypto.randomUUID();
@@ -332,6 +397,10 @@
     event.preventDefault();
     const input=new FormData(form,event.submitter),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
     const research=input.get('mode')==='research';
+    const correction=input.get('mode')==='executive'&&String(input.get('manualTaskId')||'').trim();
+    const manualTask=correction?{taskId:correction,revision:Number(input.get('taskRevision')),
+     ...(input.get('taskEmployeeId')?{employeeId:String(input.get('taskEmployeeId')).trim()}:{}),
+     ...(input.get('taskDueOn')?{dueOn:input.get('taskDueOn')}:{})}:null;
     const attachments=String(input.get('attachments')||'').split(/[\s,،]+/).filter(Boolean);
     const [title,url,observedOn,evidence]=['sourceTitle','sourceUrl','sourceDate','sourceEvidence'].map(name=>String(input.get(name)||'').trim());
     const refreshSource=input.has('refreshSource');
@@ -344,7 +413,7 @@
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
      const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
-      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{})});
+      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{}),...(manualTask?{manualTask}:{})});
      context=null;
      await show(d.id);
     }).finally(()=>buttons.forEach(button=>button.disabled=false));

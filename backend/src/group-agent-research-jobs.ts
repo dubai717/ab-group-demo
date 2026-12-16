@@ -1,9 +1,10 @@
-import {maxSourceBytes,refreshResearchSources} from './group-agent-public-sources.js';
+import {z} from 'zod';
+import {discoveryEnabled,maxDiscoveredSources,maxSourceBytes,refreshResearchSources} from './group-agent-public-sources.js';
 import {randomUUID} from 'node:crypto';
 import type {Pool} from 'pg';
 import {ApiError,security,transaction} from './core.js';
-import {executiveIdentity,requireExecutiveDelegation,requireResearchDelegation} from './group-agent-executive-policy.js';
-import {agentPlan,managerPlanMessages,ProviderFailure,providerTimeoutMs,requestTextJSON} from './group-agent-provider.js';
+import {type ExecutiveRole,manualTaskCommand,executiveIdentity,requireExecutiveDelegation,requireResearchDelegation} from './group-agent-executive-policy.js';
+import {agentPlan,managerPlanMessages,message,previewAgentMessages,ProviderFailure,providerTimeoutMs,requestTextJSON} from './group-agent-provider.js';
 import {nextReportDate} from './report-jobs.js';
 import {today} from './vehicle-domain.js';
 import {managerResearchReview,researchResult} from './group-agent-research.js';
@@ -11,7 +12,7 @@ import {managerResearchReview,researchResult} from './group-agent-research.js';
 const prefix='group-agent-directive:';
 const leaseMs=60_000;
 const maxCompletionTokens=4096;
-type ResearchRole='marketer'|'manager';
+const agentNames={manager:'مدير',marketer:'مسوق',collector:'محصل',auditor:'مدقق'};
 
 async function save(c:any,cipher:any,row:any,directive:any){
  directive.updatedAt=new Date().toISOString();
@@ -19,11 +20,13 @@ async function save(c:any,cipher:any,row:any,directive:any){
   row.tenant_id,row.key,{...row.value,updatedAt:directive.updatedAt,researchQueue:directive.status,researchLeaseUntil:directive.lease?.expiresAt??null,encrypted:cipher.seal(directive)}
  ]);
 }
-async function auditResearch(c:any,tenantId:string,directive:any,role:ResearchRole,action:string){
+async function auditResearch(c:any,tenantId:string,directive:any,role:ExecutiveRole,action:string){
+ const preview=directive.previewJob;
+ const previewTask=preview?.tasks[preview.results.length];
  await c.query(`insert into ab.audit_events(id,tenant_id,actor_id,actor_type,action,entity_type,entity_id,fields,request_id)
  values($1,$2,$3,'service',$4,'group_agent_directive',$5,$6,$7)`,[
   randomUUID(),tenantId,executiveIdentity[role],action,directive.id,
-  ['requestedBy:'+directive.ownerId,...(directive.companyIds||[directive.companyId]).map((id:string)=>'company:'+id),'service:group-agents/'+role],randomUUID()
+  ['requestedBy:'+directive.ownerId,...(directive.companyIds||[directive.companyId]).map((id:string)=>'company:'+id),'service:group-agents/'+role,...(previewTask?['preview:'+preview.id,'task:'+previewTask.id]:[]),...(directive.manualTask?['task:'+directive.manualTask.taskId]:[])],randomUUID()
  ]);
 }
 async function activeScope(c:any,directive:any){
@@ -33,11 +36,16 @@ async function activeScope(c:any,directive:any){
  }
  return companyIds.length>0;
 }
-function delegate(c:any,tenantId:string,directive:any,role:ResearchRole){
- return directive.mode==='executive'?requireExecutiveDelegation(c,tenantId,directive.companyIds,'manager','plan_directive'):
-  requireResearchDelegation(c,tenantId,directive.companyId,role);
+function delegate(c:any,tenantId:string,directive:any,role:ExecutiveRole){
+ if(directive.previewJob){
+  const task=directive.previewJob.tasks[directive.previewJob.results.length];
+  return requireExecutiveDelegation(c,tenantId,[task.companyId],role,'preview_assignment');
+ }
+ return directive.mode==='executive'?requireExecutiveDelegation(c,tenantId,directive.companyIds,'manager',directive.manualTask?'manage_manual_task':'plan_directive'):
+  requireResearchDelegation(c,tenantId,directive.companyId,role==='marketer'?'marketer':'manager');
 }
-function providerMessages(role:ResearchRole,directive:any,sources=directive.researchSources){
+function providerMessages(role:ExecutiveRole,directive:any,sources=directive.researchSources){
+ if(directive.previewJob){const task=directive.previewJob.tasks[directive.previewJob.results.length];return previewAgentMessages(task.role,task.description);}
  if(directive.mode==='executive')return managerPlanMessages(directive.messages,directive.reference?.type||null,directive.companyScope);
 
  if(role==='marketer')return [
@@ -71,23 +79,50 @@ async function previousCompanyResults(c:any,cipher:ReturnType<typeof security>,t
  return results;
 }
 
+function finishPreview(directive:any,result:any,failure?:string){
+ const job=directive.previewJob;
+ const task=job.tasks[job.results.length];
+ job.results.push({taskId:task.id,role:task.role,agent:agentNames[task.role as ExecutiveRole],companyId:task.companyId,
+  ...(failure?{status:'provider-unavailable',diagnostic:{kind:failure}}:{status:'completed',text:result.plan.text,diagnostic:result.diagnostic})});
+ if(job.results.length<job.tasks.length){directive.status='queued';return;}
+ directive.preview={id:job.id,results:job.results};
+ directive.status=job.priorState;
+ delete directive.previewJob;
+}
 export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security>,tenantId:string,id:string){
  const claim=await transaction(pool,tenantId,executiveIdentity.manager,async c=>{
   const row=(await c.query('select * from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,prefix+id])).rows[0];
   if(!row||!['queued','running'].includes(row.value.researchQueue))return;
   const directive=cipher.open(row.value.encrypted);
-  if(!['research','executive'].includes(directive.mode)||directive.id!==id||directive.lease?.expiresAt>Date.now())return;
-  const role:ResearchRole=directive.mode==='executive'||directive.research?'manager':'marketer';
+  if((!['research','executive'].includes(directive.mode)&&!directive.previewJob)||directive.id!==id||directive.lease?.expiresAt>Date.now())return;
+  const role:ExecutiveRole=directive.previewJob?.tasks[directive.previewJob.results.length].role??(directive.mode==='executive'||directive.research?'manager':'marketer');
   const block=async(reason:string)=>{
    delete directive.lease;
    directive.status='provider-unavailable';
    directive.providerFailure=reason;
+   if(directive.previewJob){
+    await auditResearch(c,tenantId,directive,role,'group_agent_preview_failed');
+    finishPreview(directive,undefined,reason);
+   }
    await save(c,cipher,row,directive);
   };
   if(!await activeScope(c,directive)){await block('agentScopeRevoked');return;}
   let policy;
   try{policy=await delegate(c,tenantId,directive,role);}
   catch(error){if(!(error instanceof ApiError)||error.status!==403)throw error;await block('agentDelegationRequired');return;}
+  if(directive.mode==='executive'&&directive.manualTask){
+   const command=manualTaskCommand.parse(directive.manualTask);
+   const updated=(await c.query('select revision,employee_id,due_on::text from ab.group_agent_update_manual_task($1,$2,$3,$4,$5,$6,$7)',
+    [id,directive.ownerId,directive.companyId,command.taskId,command.revision,command.employeeId||null,command.dueOn||null])).rows[0];
+   if(!updated){await block('manualTaskChangedOrOutsideScope');return;}
+   directive.manualTaskResult={taskId:command.taskId,revision:updated.revision,employeeId:updated.employee_id,dueOn:updated.due_on};
+   directive.result='نفّذ مدير تعديل المهمة اليدوية ضمن التفويض.';
+   directive.status='completed';
+   delete directive.lease;
+   await auditResearch(c,tenantId,directive,'manager','group_agent_manual_task_changed');
+   await save(c,cipher,row,directive);
+   return;
+  }
   const inputRate=Number(process.env.AB_AGENTS_INPUT_USD_PER_MILLION);
   const outputRate=Number(process.env.AB_AGENTS_OUTPUT_USD_PER_MILLION);
   if(!process.env.OPENAI_API_KEY||!process.env.AB_AGENTS_OPENAI_MODEL||
@@ -95,12 +130,13 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
    !Number.isFinite(inputRate)||!Number.isFinite(outputRate)||inputRate<=0||outputRate<=0){
    await block('agentPricingRequired');return;
   }
-  if(role==='marketer')directive.priorResults=await previousCompanyResults(c,cipher,tenantId,directive);
+  if(role==='marketer'&&!directive.previewJob)directive.priorResults=await previousCompanyResults(c,cipher,tenantId,directive);
   const messages=providerMessages(role,directive);
   // Bytes plus framing allowance over-reserves input tokens for the configured text model.
-  const refreshCount=role==='marketer'?directive.researchSources.filter((source:any)=>source.refreshFromUrl).length:0;
+  const refreshCount=role==='marketer'&&!directive.previewJob?directive.researchSources.filter((source:any)=>source.refreshFromUrl).length:0;
   // JSON escaping can use up to six bytes per byte of source text, plus provenance fields.
-  const sourceAllowance=refreshCount*(maxSourceBytes*6+256);
+  const sourceAllowance=refreshCount*(maxSourceBytes*6+256)+
+   (role==='marketer'&&!directive.previewJob&&discoveryEnabled()?maxDiscoveredSources*40000:0);
   const units=Math.ceil((Buffer.byteLength(JSON.stringify(messages))+sourceAllowance+1024)*inputRate+maxCompletionTokens*outputRate);
   const month=new Date().toISOString().slice(0,7);
   const budgetKey='group-agent-usage:'+role+':'+month;
@@ -119,10 +155,11 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
  const {role,directive,leaseId,messages,budgetKey,inputRate,outputRate}=claim;
  let result:any,failure:string|undefined,sourceSnapshots:unknown;
  try{
-  const schema=directive.mode==='executive'?agentPlan:role==='marketer'?researchResult.refine(value=>[...value.findings,...value.opportunities]
-   .every(item=>item.sourceIndexes.every(index=>index<directive.researchSources.length))):
+  if(role==='marketer'&&!directive.previewJob)sourceSnapshots=await refreshResearchSources(directive.researchSources);
+  const sourceCount=Array.isArray(sourceSnapshots)?sourceSnapshots.length:0;
+  const schema=directive.previewJob?z.object({text:message}).strict():directive.mode==='executive'?agentPlan:role==='marketer'?researchResult.refine(value=>[...value.findings,...value.opportunities]
+   .every(item=>item.sourceIndexes.every(index=>index<sourceCount))):
    managerResearchReview.refine(value=>value.opinions.length===directive.research.opportunities.length);
-  if(role==='marketer')sourceSnapshots=await refreshResearchSources(directive.researchSources);
   const authorized=async()=>transaction(pool,tenantId,executiveIdentity[role],async c=>{
    if(!await activeScope(c,directive))return false;
    const row=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[tenantId,prefix+id])).rows[0];
@@ -130,7 +167,7 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
    try{await delegate(c,tenantId,directive,role);return true;}
    catch(error){if(error instanceof ApiError&&error.status===403)return false;throw error;}
   });
-  if(role==='marketer'&&directive.researchSources.some((source:any)=>source.refreshFromUrl)&&!await authorized())
+  if(role==='marketer'&&!directive.previewJob&&(discoveryEnabled()||directive.researchSources.some((source:any)=>source.refreshFromUrl))&&!await authorized())
    failure='agentDelegationRequired';
   const requestMessages=sourceSnapshots?providerMessages(role,directive,sourceSnapshots):messages;
   if(!failure){
@@ -154,7 +191,10 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
   if(!await activeScope(c,current))failure='agentScopeRevoked';
   else try{await delegate(c,tenantId,current,role);}
   catch(error){if(!(error instanceof ApiError)||error.status!==403)throw error;failure='agentDelegationRequired';}
-  if(failure){current.status='provider-unavailable';current.providerFailure=failure;}
+  if(current.previewJob){
+   await auditResearch(c,tenantId,current,role,failure?'group_agent_preview_failed':'group_agent_preview_completed');
+   finishPreview(current,result,failure);
+  }else if(failure){current.status='provider-unavailable';current.providerFailure=failure;}
   else if(current.mode==='executive'){
    const plan=agentPlan.parse(result.plan);
    current.understanding=plan.understanding;
