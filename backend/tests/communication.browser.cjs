@@ -36,6 +36,28 @@ const { chromium } = require("playwright"),
     await p.click("#wa-translate");
     await p.click("#wa-preview button");
     assert.equal(await p.inputValue("#wa-compose textarea"), "سلام Ahmed");
+    // A preinstalled translator must never receive locked references.
+    await p.evaluate(() =>
+      Object.defineProperty(window, "Translator", {
+        configurable: true,
+        value: {
+          availability: async () => "available",
+          create: async () => ({
+            translate: async (text) => {
+              if (/\d/.test(text)) throw Error("unmasked reference");
+              return "معاينة";
+            },
+            destroy() {},
+          }),
+        },
+      }),
+    );
+    await p.selectOption("#wa-source", "en");
+    await p.selectOption("#wa-language", "ar");
+    await p.fill("#wa-compose textarea", "Please review INV-727");
+    await p.click("#wa-translate");
+    await p.click("#wa-preview button");
+    assert.equal(await p.inputValue("#wa-compose textarea"), "معاينة INV-727");
     await p.fill("#wa-compose textarea", "Synthetic <b>message</b>");
     await p.click("#wa-compose button");
     await p.getByText("Synthetic <b>message</b>").first().waitFor();

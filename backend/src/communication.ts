@@ -4,6 +4,8 @@ import {
   localeSchema,
   preference,
   translate,
+  checkedTranslation,
+  translationParts,
 } from "./communication-language.js";
 export { serviceTemplates } from "./communication-language.js";
 import {
@@ -1081,7 +1083,7 @@ export function registerCommunication(
           count(*) filter(where origin='customer' and n.id is not null and r.notification_id is null)::int unread,
           max(w.id) filter(where origin='customer') incoming,
           max(w.id) filter(where origin<>'customer') outgoing,
-          max(w.id) filter(where status<>'failed') latest, max(w.id) last
+          max(w.id) filter(where status<>'failed' and not exists(select 1 from ab.wa_jobs j where j.direction='out' and j.job_key=w.message_id::text and j.state<>'done')) latest, max(w.id) last
         from ab.wa_messages w
         left join ab.finance_notifications n on n.event_key='wa:'||w.message_id and n.user_id=$2 left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=$2
         where w.thread_id=any($1::uuid[]) group by w.thread_id`,
@@ -1271,11 +1273,13 @@ export function registerCommunication(
       const target = localeSchema.parse(
         req.body.locale || preference(cipher.open(r.payload_cipher)).locale,
       );
+      const text = z.string().min(1).max(4096).parse(req.body.text);
+      const translated = translate(text, target);
       return {
-        translated: translate(
-          z.string().max(4096).parse(req.body.text),
-          target,
-        ),
+        translated,
+        parts: translated
+          ? []
+          : translationParts(text, cipher.open(r.payload_cipher).fullName),
       };
     }),
   );
@@ -1291,8 +1295,12 @@ export function registerCommunication(
       const parsed = message.parse(body);
       if (original !== undefined)
         requireOk(
-          translate(z.string().min(1).max(4096).parse(original), language) ===
+          checkedTranslation(
+            z.string().min(1).max(4096).parse(original),
+            language,
             parsed.text,
+            cipher.open(r.payload_cipher).fullName,
+          ),
           422,
           "translationMismatch",
         );
@@ -1327,7 +1335,7 @@ export function registerCommunication(
         c,
         cipher,
         r,
-        "sandbox:" + s.user_id + ":" + key,
+        (liveTenant ? "queued:" : "sandbox:") + s.user_id + ":" + key,
         source,
         record,
         source === "erp" ? s.user_id : null,
@@ -1353,6 +1361,11 @@ export function registerCommunication(
       owner(m);
       const config = (await c.query("select config from ab.wa_settings"))
         .rows[0]?.config || { limit: null, rate: null, freeLimit: null };
+      const queue = (
+        await c.query(
+          "select direction,state,count(*)::int total from ab.wa_jobs where state<>'done' group by direction,state",
+        )
+      ).rows;
       const counts = (
         await c.query(
           `select count(*) filter(where origin='customer')::int incoming,count(*) filter(where origin<>'customer')::int outgoing,
@@ -1386,6 +1399,7 @@ export function registerCommunication(
           )
         ).rows,
         byCategory,
+        queue,
         templates: serviceTemplates,
         counts,
         config,

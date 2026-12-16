@@ -1,3 +1,4 @@
+import { checkedTranslation } from "../src/communication-language.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
@@ -175,4 +176,20 @@ test("durable Graph queue retries rate limit, fences concurrent claims, reconcil
   } finally {
     await f.close();
   }
+});
+
+test("on-device translations preserve customer name, dates, invoice identifiers and amounts", () => {
+  const source = "Please check INV-909 for Noor on 12/02/2026 AED 400.50";
+  const translated =
+    "يرجى التحقق من INV-909 لصالح Noor بتاريخ 12/02/2026 AED 400.50";
+  assert(checkedTranslation(source, "ar", translated, "Noor Khan"));
+  for (const token of ["INV", "INV-909", "Noor", "12/02/2026", "AED", "400.50"])
+    assert(
+      !checkedTranslation(
+        source,
+        "ar",
+        translated.replace(token, "X"),
+        "Noor Khan",
+      ),
+    );
 });

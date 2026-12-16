@@ -50,6 +50,7 @@
     sent: ["مرسلة", "Sent"],
     delivered: ["مستلمة", "Delivered"],
     read: ["مقروءة", "Read"],
+    dead: ["تحتاج مراجعة", "Review required"],
     ready: ["في الطابور", "Queued"],
     working: ["قيد المعالجة", "Processing"],
     dispatching: ["قيد الإرسال", "Sending"],
@@ -248,6 +249,13 @@
       actor !== ABCentral.actor?.id
     )
       return;
+    const languageOptions = (selected) =>
+      Object.entries({ ar: "العربية", en: "English", ur: "اردو", ml: "മലയാളം" })
+        .map(
+          ([id, n]) =>
+            `<option value="${id}" ${selected === id ? "selected" : ""}>${n}</option>`,
+        )
+        .join("");
     detail.innerHTML = `<header>${btn("profile", e(r.name) + " · #" + e(r.file))}<span>${e(t(r.companyAr, r.companyEn))} · <bdi>${e(r.phone)}</bdi></span></header>
  <p>${r.vehicles.map((v) => e(v.plate) + " #" + e(v.fileNumber)).join(" · ")}</p>
  <form id="wa-link"><input required name="number" pattern="[0-9]+" placeholder="${t("رقم المهمة", "Task number")}"><button class="secondary-btn">${t("ربط مهمة", "Link task")}</button>${data.links.map((l) => "#" + e(l.number) + " " + e(l.state)).join(" · ")}</form>
@@ -258,20 +266,17 @@
          Object.entries(x.translations)
            .filter(([, v]) => v && v !== x.text)
            .map(([k, v]) => `<p dir="auto" lang="${k}">${e(v)}</p>`)
-           .join("") || t("تحتاج مراجعة مترجم", "Translator review needed")
+           .join("") ||
+         (x.text
+           ? `<select aria-label="${t("من", "From")}">${languageOptions(data.locale)}</select> → <select aria-label="${t("إلى", "To")}">${languageOptions(getLocale())}</select> <button type="button" class="secondary-btn" data-local="${i}">${t("ترجمة على الجهاز", "Translate on device")}</button><p dir="auto" role="status"></p>`
+           : "")
        }</details>${x.file ? `<button class="secondary-btn" data-file="${i}">${t("تنزيل", "Download")} · ${e(x.file.mime)}</button>` : ""}</article>`,
    )
    .join("")}</div>
  ${!data.assigned ? btn("claim", t("استلام المحادثة", "Claim conversation")) : ""}
  ${data.missingLanguage ? `<p role="status">${t("الإنجليزية مؤقتاً. أكمل لغة التواصل في ملف العميل.", "English for now. Set the preferred language in the customer profile.")}</p>` : ""}
- <label>${t("لغة الرسالة", "Message language")} <select id="wa-language">${Object.entries(
-   { ar: "العربية", en: "English", ur: "اردو", ml: "മലയാളം" },
- )
-   .map(
-     ([id, n]) =>
-       `<option value="${id}" ${data.locale === id ? "selected" : ""}>${n}</option>`,
-   )
-   .join("")}</select></label>
+ <label>${t("لغة النص", "Source language")} <select id="wa-source">${languageOptions(getLocale())}</select></label>
+ <label>${t("لغة الرسالة", "Message language")} <select id="wa-language">${languageOptions(data.locale)}</select></label>
  ${btn("translate", t("معاينة الترجمة", "Preview translation"))}<div id="wa-preview" dir="auto" role="status"></div>
  <form id="wa-compose"><textarea name="text" maxlength="4096" placeholder="${t("رسالة تجريبية", "Test message")}"></textarea>
  <input type="file" name="attachment" accept="image/png,image/jpeg,application/pdf"><small>PNG / JPG / PDF · 512 KB</small>
@@ -341,26 +346,77 @@
       if (original) editor.value = original;
       editor.oninput();
     };
+    const unavailable = t(
+      "لا تتوفر ترجمة محلية لهذا النص. راجعه مع مترجم.",
+      "No local translation available. Ask a translator to review.",
+    );
+    async function localTranslation(text, sourceLanguage, targetLanguage) {
+      const { translated, parts } = await api("/" + id + "/translate", {
+        text,
+        locale: targetLanguage,
+      });
+      if (translated) return translated;
+      const pair = { sourceLanguage, targetLanguage };
+      if (
+        !root.Translator ||
+        sourceLanguage === targetLanguage ||
+        parts.length > 81
+      )
+        return null;
+      // Never trigger a language pack download or a remote translation service.
+      if ((await root.Translator.availability(pair)) !== "available")
+        return null;
+      const translator = await root.Translator.create(pair);
+      try {
+        const output = [];
+        for (const part of parts) {
+          const core = part.value.trim();
+          output.push(part.value);
+          if (!part.locked && core) {
+            const value = await translator.translate(core);
+            output[output.length - 1] = part.value.replace(core, () => value);
+          }
+        }
+        return output.join("");
+      } finally {
+        translator.destroy();
+      }
+    }
+    detail.querySelectorAll("[data-local]").forEach(
+      (b) =>
+        (b.onclick = async () => {
+          const [from, to] = b.parentElement.querySelectorAll("select");
+          b.disabled = true;
+          try {
+            b.nextElementSibling.textContent =
+              (await localTranslation(
+                data.messages[b.dataset.local].text,
+                from.value,
+                to.value,
+              )) || unavailable;
+          } catch {
+            b.nextElementSibling.textContent = unavailable;
+          } finally {
+            b.disabled = false;
+          }
+        }),
+    );
+    $("source").onchange = language.onchange;
     $("translate").onclick = async () => {
       const text = (original || editor.value).trim(),
         locale = language.value;
       try {
-        const { translated } = await api("/" + id + "/translate", {
-          text,
-          locale,
-        });
+        if (!text) return;
+        const source = $("source").value;
+        const translated = await localTranslation(text, source, locale);
         if (
           !editor.isConnected ||
           locale !== language.value ||
+          source !== $("source").value ||
           text !== (original || editor.value).trim()
         )
           return;
-        preview.textContent =
-          translated ||
-          t(
-            "النص خارج العبارات المتاحة. راجعه مع مترجم.",
-            "Outside the local phrasebook. Request translator review.",
-          );
+        preview.textContent = translated || unavailable;
         if (translated && translated !== text) {
           const apply = document.createElement("button");
           apply.className = "secondary-btn";
@@ -454,8 +510,16 @@
     selected = "";
     const seq = ++sequence,
       detail = $("detail"),
-      { config, counts, warning, estimate, templates, unsettled, byCategory } =
-        await api("/report");
+      {
+        config,
+        counts,
+        warning,
+        estimate,
+        templates,
+        unsettled,
+        byCategory,
+        queue,
+      } = await api("/report");
     if (seq !== sequence || !detail.isConnected) return;
     const fields = {
       limit: ["حد الإنفاق الشهري", "Monthly budget"],
@@ -532,7 +596,7 @@
     advance();
     detail.insertAdjacentHTML(
       "beforeend",
-      `<p>${byCategory.map((v) => e(v.category) + " · " + v.messages).join(" | ")}</p><details><summary>${t("قوالب للمراجعة", "Templates for review")}</summary>${Object.values(
+      `<p>${queue.map((v) => (v.direction === "in" ? label("incoming") : t("الصادر", "Outbound")) + " · " + label(v.state) + " " + v.total).join(" | ")}</p><p>${byCategory.map((v) => e(v.category) + " · " + v.messages).join(" | ")}</p><details><summary>${t("قوالب للمراجعة", "Templates for review")}</summary>${Object.values(
         templates,
       )
         .map((v) =>

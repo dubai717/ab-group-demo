@@ -102,3 +102,37 @@ export function translate(text: string, target: (typeof languages)[number]) {
   }
   return result.join("\n");
 }
+
+// The browser only receives translatable spans for its already installed local model.
+// Copy names and numeric references verbatim across both scripts and all locales.
+export function translationParts(text: string, fullName: string) {
+  const names = [fullName, ...fullName.split(/\s+/)]
+    .filter(Boolean)
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const facts = new RegExp(
+    [
+      ...names,
+      /(?<![\p{L}\p{N}])(?:\p{L}{1,32}[-_/#]){0,4}\p{L}*\p{N}[\p{L}\p{N}]*(?:[-_/.,:–][\p{L}\p{N}]+)*/u
+        .source,
+      /\b(?:AED|USD|EUR|INR|PKR)\b|د\.إ|[$€₹]/u.source,
+    ].join("|"),
+    "giu",
+  );
+  return text
+    .split(new RegExp("(" + facts.source + ")", facts.flags))
+    .map((value, i) => ({ value, locked: i % 2 === 1 }));
+}
+export function checkedTranslation(
+  original: string,
+  target: (typeof languages)[number],
+  result: string,
+  fullName: string,
+) {
+  const known = translate(original, target);
+  if (known) return known === result;
+  const facts = (text: string) =>
+    translationParts(text, fullName)
+      .filter((p) => p.locked)
+      .map((p) => p.value);
+  return JSON.stringify(facts(original)) === JSON.stringify(facts(result));
+}
