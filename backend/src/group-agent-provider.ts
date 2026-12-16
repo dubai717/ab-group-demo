@@ -43,7 +43,7 @@ export async function previewAgentTask(role:typeof roles[number],description:str
  ],providerTimeoutMs);
 }
 
-async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number){
+export async function requestTextJSON<T>(schema:z.ZodType<T>,messages:{role:string;content:string}[],timeoutMs:number){
  const key=process.env.OPENAI_API_KEY,model=process.env.AB_AGENTS_OPENAI_MODEL;
  if(!key||!model)return null;
  const started=performance.now();

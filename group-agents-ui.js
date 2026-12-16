@@ -59,6 +59,70 @@
      error.textContent=reasons[active.providerFailure]?t(...reasons[active.providerFailure]):status(active.status);
      view.append(error);
     }
+    if(active.research){
+     const section=document.createElement('section');
+     const study=active.research;
+     const sources=active.researchSources||[];
+     const refs=indexes=>indexes.map(index=>sources[index]?.title).filter(Boolean).join('، ');
+     section.innerHTML='<h4>'+t('دراسة مسوق','Marketer research')+'</h4><p>'+e(study.summary)+'</p>'+
+      '<ul>'+sources.map(source=>'<li>'+e(source.title)+' · '+e(source.observedOn)+' · '+e(source.url||'')+'</li>').join('')+'</ul>'+
+      '<ul>'+study.findings.map(finding=>'<li>'+e(finding.finding)+' · '+e(refs(finding.sourceIndexes))+'</li>').join('')+'</ul>';
+     if(study.managerReview)section.insertAdjacentHTML('beforeend','<h5>'+t('مراجعة المدير','Manager review')+'</h5><p>'+e(study.managerReview.summary)+'</p>');
+     for(const [index,opportunity] of study.opportunities.entries()){
+      const card=document.createElement('article');
+      const info=[
+       [t('الملاءمة','Fit'),opportunity.fit],[t('رأس المال','Capital'),opportunity.capital],
+       [t('الإيرادات','Revenue'),opportunity.revenue],[t('الأرباح','Profit'),opportunity.profit],
+       [t('التكاليف','Costs'),opportunity.cost],[t('العملة','Currency'),opportunity.currency],
+       [t('المخاطر','Risks'),opportunity.risks],[t('المدة','Duration'),opportunity.duration],
+       [t('الجدوى','Feasibility'),opportunity.feasibility],[t('الأولوية','Priority'),opportunity.priority],
+       [t('الثقة','Confidence'),opportunity.confidence],[t('المصادر','Sources'),refs(opportunity.sourceIndexes)],
+       [t('الافتراضات','Assumptions'),opportunity.assumptions],[t('رأي المدير','Manager opinion'),study.managerReview?.opinions[index]],[t('توصية مسوق','Marketer recommendation'),opportunity.recommendation]
+      ];
+      card.innerHTML='<h5>'+e(opportunity.name)+'</h5><p>'+e(opportunity.description)+'</p><dl>'+
+       info.map(([label,value])=>'<dt>'+e(label)+'</dt><dd>'+e(value??'—')+'</dd>').join('')+'</dl>';
+      const decisions=study.reviews[index]||[];
+      for(const decision of decisions){
+       const line=document.createElement('p');
+       line.textContent=[decision.decision,decision.decisionReason].join(' · ');
+       card.append(line);
+      }
+      for(const outcome of study.outcomes[index]||[]){
+       const line=document.createElement('p');
+       line.textContent=[outcome.measuredOn,t('الإيراد','Revenue')+' '+(outcome.actualRevenue??'—'),
+        t('الربح','Profit')+' '+(outcome.actualProfit??'—'),t('التكلفة','Cost')+' '+(outcome.actualCost??'—'),outcome.lessons].join(' · ');
+       card.append(line);
+      }
+      const appendForm=(kind,fields,button)=>{
+       const entry=document.createElement('form');
+       entry.innerHTML=fields+'<button class="secondary-btn">'+button+'</button>';
+       const operationId=crypto.randomUUID();
+       entry.onsubmit=event=>{
+        event.preventDefault();
+        const submit=entry.querySelector('button');
+        submit.disabled=true;
+        const input=Object.fromEntries(new FormData(entry));
+        if(kind==='outcome')for(const key of ['actualRevenue','actualProfit','actualCost'])input[key]=input[key]||null;
+        void run(async()=>{await api('/'+active.id+'/research/'+kind,'POST',{operationId,opportunityIndex:index,...input});await show(active.id);})
+         .finally(()=>{submit.disabled=false;});
+       };
+       card.append(entry);
+      };
+      const field=(name,label)=>'<label>'+label+'<textarea name="'+name+'" required maxlength="4000"></textarea></label>';
+      if(study.managerReview)appendForm('review',
+       '<label>'+t('قرار المالك','Owner decision')+'<select name="decision"><option value="study">'+t('مزيد من الدراسة','Study further')+
+       '</option><option value="approved">'+t('معتمد','Approved')+'</option><option value="rejected">'+t('مرفوض','Rejected')+'</option></select></label>'+
+       field('decisionReason',t('سبب القرار','Decision reason')),t('حفظ القرار','Save decision'));
+      if(decisions.at(-1)?.decision==='approved'){
+       appendForm('outcome','<label>'+t('تاريخ القياس','Measurement date')+'<input type="date" name="measuredOn" required></label>'+
+        [['actualRevenue',t('الإيراد الفعلي','Actual revenue')],['actualProfit',t('الربح الفعلي','Actual profit')],['actualCost',t('التكلفة الفعلية','Actual cost')]]
+         .map(([name,label])=>'<label>'+label+'<input name="'+name+'" inputmode="decimal"></label>').join('')+
+        field('lessons',t('النتيجة والدروس','Outcome and lessons')),t('حفظ النتيجة','Save outcome'));
+      }
+      section.append(card);
+     }
+     view.append(section);
+    }
     if(active.report){
      const report=document.createElement('section');
      report.innerHTML='<h4>'+t('تقرير السجلات','Records report')+' · '+e(active.report.asOf)+'</h4>'+
@@ -121,7 +185,7 @@
      view.append(execution);
     }
     content.append(view);
-    form(data,active);
+    if(!active.research?.managerReview)form(data,active);
    }
   }
   function form(data,directive){
@@ -131,19 +195,35 @@
    form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):t('طلب مركبة','Vehicle request'))+
     ' · <a href="'+e(context.url)+'">'+e(context.number)+'</a> · '+e(context.company.name)+'</p>':'')+
     (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
-    (!directive?'<label><input name="report" type="checkbox">'+t('تقرير فقط','Report only')+'</label>':'')+
+    (!directive?'<label>'+t('نوع التوجيه','Directive type')+'<select name="mode"><option value="plan">'+t('توجيه عام','General directive')+
+    '</option><option value="report">'+t('تقرير فقط','Report only')+'</option>'+
+    (!context?'<option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option>':'')+'</select></label>':'')+
+    (!directive&&!context?'<fieldset data-research-source hidden><legend>'+t('مصدر البحث','Research source')+'</legend>'+
+     '<label>'+t('عنوان المصدر','Source title')+'<input name="sourceTitle" maxlength="200"></label>'+
+     '<label>'+t('رابط المصدر','Source URL')+'<input name="sourceUrl" type="url"></label>'+
+     '<label>'+t('تاريخ المصدر','Source date')+'<input name="sourceDate" type="date"></label>'+
+     '<label>'+t('مقتطف المصدر','Source excerpt')+'<textarea name="sourceEvidence" maxlength="4000"></textarea></label></fieldset>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
     '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>'+
-    (directive?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
+    (directive&&directive.mode!=='research'?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
+   const source=form.querySelector('[data-research-source]');
+   if(source)form.elements.mode.onchange=()=>{source.hidden=form.elements.mode.value!=='research';};
    content.append(form);
    const operationId=crypto.randomUUID();
    form.onsubmit=event=>{
     event.preventDefault();
     const input=new FormData(form,event.submitter),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
+    const research=input.get('mode')==='research';
+    const [title,url,observedOn,evidence]=['sourceTitle','sourceUrl','sourceDate','sourceEvidence'].map(name=>String(input.get(name)||'').trim());
+    const hasSource=title||url||observedOn||evidence;
+    if(research&&(companyIds.length!==1||(hasSource&&!(title&&observedOn&&evidence)))){
+     notice.textContent=t('اختر شركة واحدة وأكمل بيانات المصدر إن أضفته.','Choose one company and complete the source details if supplied.');
+     return;
+    }
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||directive?.mode==='report')?{mode:'report'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence}]}:{})}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{})});
      context=null;
      await show(d.id);

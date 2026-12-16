@@ -1,0 +1,39 @@
+import {z} from 'zod';
+import {message} from './group-agent-provider.js';
+
+export const researchSources=z.array(z.object({
+ title:z.string().trim().min(1).max(200),
+ url:z.url({protocol:/^https?$/}).optional(),
+ observedOn:z.iso.date(),
+ evidence:message
+}).strict()).max(6);
+
+const money=z.string().regex(/^\d{1,12}(\.\d{1,3})?$/).nullable();
+export const researchResult=z.object({
+ summary:message,
+ findings:z.array(z.object({finding:message,sourceIndexes:z.array(z.number().int().nonnegative()).max(6)}).strict()).max(12),
+ opportunities:z.array(z.object({
+  name:z.string().trim().min(1).max(200),description:message,fit:message,
+  currency:z.string().regex(/^[A-Z]{3}$/).nullable(),
+  capital:money,revenue:money,profit:money,cost:money,
+  risks:message,duration:message,feasibility:z.number().int().min(0).max(100),
+  priority:z.enum(['low','medium','high']),confidence:z.enum(['low','medium','high']),
+  sourceIndexes:z.array(z.number().int().nonnegative()).max(6),
+  assumptions:message,recommendation:message
+ }).strict()).max(8)
+}).strict();
+
+export const managerResearchReview=z.object({
+ summary:message,opinions:z.array(message).max(8)
+}).strict();
+
+export const researchReview=z.object({
+ operationId:z.uuid(),opportunityIndex:z.number().int().nonnegative(),
+ decision:z.enum(['study','approved','rejected']),
+ decisionReason:message
+}).strict();
+
+export const researchOutcome=z.object({
+ operationId:z.uuid(),opportunityIndex:z.number().int().nonnegative(),
+ measuredOn:z.iso.date(),actualRevenue:money,actualProfit:money,actualCost:money,lessons:message
+}).strict();
