@@ -1,3 +1,5 @@
+import {challenge,cloudApi} from './whatsapp-cloud.js';
+import {registerPush,deliverPush,attachPushWorker,type BackgroundPush} from './communication-push.js';
 import {government} from './public-relations.js';
 import {provisionActivatedCompanyCashFund} from './group-cash-funds.js';
 import {prepareGroupChart} from './item-accounting-mapping.js';
@@ -18,6 +20,7 @@ import {registerRecordLinks} from './record-links.js';
 import {registerInvestorRatingPolicy} from './investor-rating.js';
 import { projectOwnerSession,registerViewAs,viewAsCookie,isReadOnlyPost } from './view-as.js';
 import { indexDocumentText } from './document-text.js';
+import {registerCommunication, receiveMeta} from './communication.js';
 import { registerCommunications } from './communications.js';
 import { registerCentralDashboard } from './central-dashboard.js';
 import { registerCentralReports } from './central-reports.js';
@@ -75,6 +78,7 @@ import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {registerFinance,bankNotice} from "./finance.js";
 export interface Options {
+  communicationSandbox?: { tenant: string; actor: string; numberId: string; secret: string; verifyToken?:string; push?:BackgroundPush; emulator?:ReturnType<typeof cloudApi> };
   pool: Pool;
   key: string;
   origin: string;
@@ -236,7 +240,7 @@ export async function build(options: Options) {
           uuid(key);
           // A retry can overlap a still-running customer creation after response loss.
           // Serialize its existing receipt before reading the cache, without changing other domains.
-          if (['POST','PATCH'].includes(req.method) && (/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
+          if (['POST','PATCH'].includes(req.method) && (req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
             await c.query('select pg_advisory_xact_lock(hashtext($1))',['customer-save-receipt:'+s.user_id+':'+key]);
           const cached = (
             await c.query(
@@ -288,6 +292,30 @@ export async function build(options: Options) {
   registerCentralReports(app,call,cipher);
   registerCentralDashboard(app,call,cipher);
   registerCommunications(app,call,cipher,options);
+  const sandbox = options.communicationSandbox;
+  if (sandbox) {
+    registerCommunication(app, call, cipher,sandbox.emulator);
+    const push=sandbox.push;
+    registerPush(app,call,cipher,push?.vapid.publicKey);
+    if(push)attachPushWorker(app,()=>transaction(pool,sandbox.tenant,sandbox.actor,
+      c=>deliverPush(c,cipher,push.vapid,push.send)));
+    app.get("/sandbox/whatsapp",async req=>challenge(req.query,sandbox.verifyToken||""));
+    // Encapsulate raw parsing so authenticated JSON routes keep their parser and CSRF checks.
+    await app.register(async (hooks) => {
+      hooks.removeContentTypeParser("application/json");
+      hooks.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 1048576 },
+        (_req, bytes, done) => done(null, bytes));
+      hooks.post("/sandbox/whatsapp", async (req) => {
+        requireOk(Buffer.isBuffer(req.body), 415, "invalidEvent");
+        const raw = req.body;
+        const signature = String(req.headers["x-hub-signature-256"] || "");
+        await transaction(pool, sandbox.tenant, sandbox.actor, (c) =>
+          receiveMeta(c, cipher, raw, signature, sandbox.secret, sandbox.numberId,sandbox.actor,sandbox.emulator?.download));
+        return { received: true };
+      });
+    });
+  }
+
   const {postCashDraft}=registerVehicles(app,call,cipher,options);
   registerRequestDrafts(app,call,cipher,(options as any).requestCreators);
   registerRegisters(app,call,cipher);
@@ -1251,7 +1279,7 @@ export async function build(options: Options) {
       reply
         .type("application/javascript")
         .header("Cache-Control", "no-store")
-        .send('window.AB_CONFIG='+JSON.stringify({central:true,demoBanking:options.demoBankingMode===true})+';'),
+        .send('window.AB_CONFIG='+JSON.stringify({central:true,...(options.communicationSandbox?{communicationSandbox:true}:{}),demoBanking:options.demoBankingMode===true})+';'),
     );
     // Explicit public allowlist: never serve backend/, migrations, .env, .git or node_modules.
     // Only renderer assets from the pinned installed package are exposed; no arbitrary node_modules access.
@@ -1293,6 +1321,7 @@ export async function build(options: Options) {
       "group-agents-ui.js",
       "my-work-ui.js",
       "reports-ui.js",
+      "communication.js", "communication-worker.js",
       "communications-ui.js",
       "record-links.js",
       "marketing-ui.js",
