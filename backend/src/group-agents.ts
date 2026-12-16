@@ -1,8 +1,8 @@
 import {customerCan} from './customers.js';
-import {manualTaskCommand,actionByRole,requireExecutiveDelegation,executiveIdentity,executivePolicy,executiveRoles,readExecutivePolicy,requireResearchDelegation} from './group-agent-executive-policy.js';
+import {managerTaskCreation,manualTaskCommand,actionByRole,requireExecutiveDelegation,executiveIdentity,executivePolicy,executiveRoles,readExecutivePolicy} from './group-agent-executive-policy.js';
 import {researchOutcome,researchReview,researchSchedule,researchSources} from './group-agent-research.js';
 import {marketingAllowed} from './marketing.js';
-import {canTrackCollections} from './collection-accounts.js';
+import {eligibleCollector,canTrackCollections} from './collection-accounts.js';
 import {receivables,receivableTotals} from './receivables.js';
 import {today} from './vehicle-domain.js';
 import {makePlan,message,ProviderFailure,previewAgentTask,roles} from './group-agent-provider.js';
@@ -115,7 +115,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   if(d.mode==='research'){await research(c,m,s,d);return;}
   if(d.mode==='executive'){
    requireOk((await c.query("select to_regprocedure('ab.group_agent_research_scopes()') available")).rows[0].available,503,'agentQueueSchemaPending');
-   await requireExecutiveDelegation(c,s.tenant_id,d.companyIds,'manager',d.manualTask?'manage_manual_task':'plan_directive');
+   await requireExecutiveDelegation(c,s.tenant_id,d.companyIds,'manager',d.manualCreation?'create_manual_task':d.manualTask?'manage_manual_task':'plan_directive');
    d.companyScope=d.companyIds.map((id:string)=>company(m,id));
    d.status='queued';
    delete d.providerFailure;
@@ -205,19 +205,20 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  app.post('/api/group-agents/research-schedules',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
   const config=researchSchedule.parse(req.body);
-  company(m,config.companyId);
-  requireOk(marketingAllowed(m,config.companyId),403,'denied');
+  const ids=[...new Set(config.companyIds||[config.companyId!])].sort();
+  const companyScope=ids.map(id=>company(m,id));
+  requireOk(ids.every(id=>marketingAllowed(m,id)),403,'denied');
   if(config.enabled){
-   await requireResearchDelegation(c,s.tenant_id,config.companyId,'marketer');
-   await requireResearchDelegation(c,s.tenant_id,config.companyId,'manager');
+   await requireExecutiveDelegation(c,s.tenant_id,ids,'marketer','research_draft');
+   await requireExecutiveDelegation(c,s.tenant_id,ids,'manager','research_review');
   }
-  const key='group-agent-research-schedule:'+config.frequency+':'+config.companyId;
+  const key='group-agent-research-schedule:'+config.frequency+':'+ids.join(',');
   const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,key])).rows[0]?.value;
   const nextOn=prior&&cipher.open(prior.encrypted).firstOn===config.firstOn?prior.nextOn:config.firstOn;
-  const stored={enabled:config.enabled,nextOn,encrypted:cipher.seal({...config,ownerId:s.user_id})};
+  const stored={enabled:config.enabled,nextOn,encrypted:cipher.seal({...config,companyScope,ownerId:s.user_id})};
   await c.query('insert into ab.settings(tenant_id,key,value) values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
    [s.tenant_id,key,stored]);
-  await audit(c,s.tenant_id,s.user_id,'group_agent_research_schedule_updated','company',config.companyId,[config.frequency]);
+  await audit(c,s.tenant_id,s.user_id,'group_agent_research_schedule_updated','company',ids.length===1?ids[0]:null,[config.frequency,...ids.map(id=>'company:'+id)]);
   return {...config,nextOn};
  }));
  app.get('/api/group-agents/context',call(async(c:any,m:any,s:any,req:any)=>{
@@ -235,19 +236,20 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   const d=await record(c,m,s,z.uuid().parse(req.params.id));
   if(d.mode!=='executive'||d.manualTask)return d;
   const ids=d.tasks.filter((task:any)=>task.role==='collector'&&task.result?.followupTaskId).map((task:any)=>task.result.followupTaskId);
+  if(d.manualTaskResult?.created)ids.push(d.manualTaskResult.taskId);
   if(!ids.length)return d;
   const execution=(await c.query(`select t.id,t.task_number::text as number,t.state,t.due_on::text as "dueOn",
    t.completed_at as "completedAt",a.outcome as "lastOutcome",a.created_at as "lastAttemptAt"
    from ab.tasks t left join lateral (select outcome,created_at from ab.collection_attempts
     where tenant_id=t.tenant_id and company_id=t.company_id and task_id=t.id order by created_at desc,id desc limit 1) a on true
    where t.tenant_id=$1 and t.company_id=any($2::uuid[]) and t.id=any($3::uuid[])
-   and t.source_type='collection_invoice' order by t.task_number`,
+   and t.source_type in ('collection_invoice','manual') order by t.task_number`,
    [s.tenant_id,d.companyIds,ids])).rows;
   return {...d,execution,status:d.status==='completed'&&execution.some((task:any)=>!['Completed','Closed'].includes(task.state))?'waiting-employee':d.status};
  }));
  app.post('/api/group-agents',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
-  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','strategy','executive']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),reference:reference.optional()}).strict().parse(req.body);
+  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','strategy','executive']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),manualCreation:managerTaskCreation.optional(),reference:reference.optional()}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+input.operationId]);
   const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,prefix+input.operationId])).rows[0];
   if(prior){
@@ -260,6 +262,8 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   for(const id of companyIds)company(m,id);
   const companyId=companyIds.length===1?companyIds[0]:null;
   requireOk(input.mode==='research'?companyIds.length===1&&!linked:input.mode==='strategy'?companyIds.length>=2&&!linked:!input.sources,422,'researchScopeRequired');
+  requireOk(!input.manualTask||!input.manualCreation,422,'manualTaskScopeRequired');
+  if(input.manualCreation)requireOk(input.mode==='executive'&&companyIds.length===1&&!linked,422,'manualTaskScopeRequired');
   if(input.manualTask){
    requireOk(input.mode==='executive'&&companyIds.length===1&&!linked,422,'manualTaskScopeRequired');
    requireOk((await c.query("select 1 from ab.tasks where tenant_id=$1 and company_id=$2 and id=$3 and source_type='manual'",
@@ -276,7 +280,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   requireOk(attachments.length===attachmentIds.length,422,'invalidAttachmentScope');
   const now=new Date().toISOString();
   const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,mode:input.mode==='strategy'?'research':input.mode||'plan',ownerId:s.user_id,
-   reference:linked,attachments,...(input.manualTask?{manualTask:input.manualTask}:{}),...((input.mode==='research'||input.mode==='strategy')?{researchSources:input.sources||[],strategy:input.mode==='strategy'}:{}),createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
+   reference:linked,attachments,...(input.manualTask?{manualTask:input.manualTask}:{}),...(input.manualCreation?{manualCreation:input.manualCreation}:{}),...((input.mode==='research'||input.mode==='strategy')?{researchSources:input.sources||[],strategy:input.mode==='strategy'}:{}),createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
   await note(c,s,d,'group_agent_directive_created','manager');
   await progress(c,m,s,d);
   await save(c,s,d);return d;
@@ -291,6 +295,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   d.status='cancelled';
   delete d.lease;
   delete d.previewJob;
+  delete d.serviceJob;
   d.updatedAt=new Date().toISOString();
   await note(c,s,d,'group_agent_research_cancelled','manager');
   await save(c,s,d);return d;
@@ -378,13 +383,39 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   requireOk(d.mode!=='report',409,'reportReadOnly');
   const task=d.tasks.find((item:any)=>item.id===z.uuid().parse(req.params.taskId));
   requireOk(task&&d.companyIds.includes(task.companyId),404,'notFound');
-  if(task.status==='completed')return d;
+  if(task.status==='completed'||d.serviceJob?.id===task.id)return d;
+  requireOk(!d.serviceJob,409,'agentJobInProgress');
   requireOk(task.status==='proposed'&&!d.previewJob,409,'taskNotReady');
   if(d.mode==='executive'){
    await requireExecutiveDelegation(c,s.tenant_id,[task.companyId],'manager','plan_directive');
    const actions={collector:'collection_followup',auditor:'audit_review',marketer:'marketing_opportunity'} as const;
    const role=z.enum(roles).parse(task.role);
    await requireExecutiveDelegation(c,s.tenant_id,[task.companyId],role,actions[role]);
+   let command;
+   if(role==='collector'){
+    const {employeeId}=z.object({employeeId:z.uuid()}).strict().parse(req.body);
+    requireOk(d.reference?.type==='invoice'&&d.reference.company.id===task.companyId,422,'invoiceReferenceRequired');
+    const staff=(await c.query('select user_id from ab.hr_employees where tenant_id=$1 and company_id=$2 and id=$3',
+     [s.tenant_id,task.companyId,employeeId])).rows[0];
+    const assignee=m.state.users.find((user:any)=>user.id===staff?.user_id);
+    requireOk(await eligibleCollector(c,m,assignee,task.companyId,task.companyId),403,'assignmentDenied');
+    command={recordId:d.reference.id,employeeId,dueOn:task.dueOn||today(),
+     payload:{title:'متابعة تحصيل / Collection follow-up',expectedResult:'Actual settlement or authorized closure',
+      invoiceId:d.reference.id,groupAgent:{directiveId:d.id,taskId:task.id,service:'group-agents/collector'}}};
+   }else if(role==='marketer'){
+    const input=z.object({prospectId:z.uuid(),title:message,source:message.optional(),draft:message.optional()}).strict().parse(req.body);
+    command={recordId:input.prospectId,payload:{prospectId:input.prospectId,title:input.title,stage:'new',estimatedValue:'0',
+     currency:'AED',assignedUserId:s.user_id,notes:[input.source,input.draft].filter(Boolean).join('\n').slice(0,2000)}};
+   }else{
+    z.object({}).strict().parse(req.body);
+    command={recordId:d.reference?.type==='invoice'&&d.reference.company.id===task.companyId?d.reference.id:null};
+   }
+   d.serviceJob={...command,id:task.id,role,action:actions[role],companyId:task.companyId};
+   d.status='queued';
+   d.updatedAt=new Date().toISOString();
+   await note(c,s,d,'group_agent_service_queued',role,task.id,task.companyId);
+   await save(c,s,d);
+   return d;
   }
   const meta={directiveId:d.id,taskId:task.id,service:'group-agents/'+task.role};
   let result;

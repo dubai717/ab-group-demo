@@ -206,7 +206,9 @@ test('marketer research stores scoped evidence and review without launching an o
   await f.login(collector.username,collector.password);
   await f.req('POST',followupUrl,{employeeId:collectorEmployee.id},403);
   await f.login();
-  const delegated=await f.req('POST',followupUrl,{employeeId:collectorEmployee.id});
+  await f.req('POST',followupUrl,{employeeId:collectorEmployee.id});
+  await job(queuedExecutive.id);
+  const delegated=await f.req('GET',executivePath);
   const humanTaskId=delegated.tasks[0].result.followupTaskId;
   assert.equal((await f.req('POST',followupUrl,{employeeId:collectorEmployee.id})).tasks[0].result.followupTaskId,humanTaskId);
   assert.equal(await followupCount(),1);
@@ -226,6 +228,7 @@ test('marketer research stores scoped evidence and review without launching an o
   await f.login();
   await f.req('POST','/api/personnel/tasks/'+humanTaskId+'/action',{action:'complete',note:'Verified synthetic settlement',revision:revision+1});
   await f.req('POST',executivePath+'/tasks/'+planned.tasks[1].id,{});
+  await job(queuedExecutive.id);
   const tracked=await f.req('GET',executivePath);
   assert.equal(tracked.status,'completed');
   assert.equal(tracked.execution[0].state,'Completed');
@@ -270,6 +273,49 @@ test('marketer research stores scoped evidence and review without launching an o
   await job(strategy.id);
   assert.deepEqual(strategyCalls,['marketer','manager']);
   assert.equal((await f.req('GET',path+'/'+strategy.id)).research.managerReview.summary,'Synthetic group review');
+  await policy('manager','create_manual_task',0);
+  const creation=await f.req('POST',path,{operationId:randomUUID(),mode:'executive',companyId:f.co1,
+   text:'إنشاء مهمة ضمن تفويض المدير',manualCreation:{employeeId:collectorEmployee.id,dueOn:'2099-01-01',
+    title:'Synthetic delegated task',expectedResult:'Verified completion'}});
+  await Promise.all([job(creation.id),job(creation.id)]);
+  const created=await f.req('GET',path+'/'+creation.id);
+  assert.equal(created.manualTaskResult.created,true);
+  assert.equal(created.execution[0].state,'Open');
+  assert.equal(created.status,'waiting-employee');
+  assert.equal((await f.admin.query("select count(*)::int n from ab.finance_notifications where entity_id=$1 and user_id=$2",
+   [created.manualTaskResult.taskId,collector.id])).rows[0].n,1);
+
+  await policy('manager','plan_directive',950000);
+  await policy('marketer','marketing_opportunity',0);
+  await f.req('POST','/api/marketing/enable',{enabled:true});
+  const prospect=await f.req('POST','/api/marketing/prospects',{companyId:f.co1,nameAr:'جهة اختبار',nameEn:'Synthetic prospect'});
+  const market=await f.req('POST',path,{operationId:randomUUID(),mode:'executive',companyId:f.co1,text:'أضف فرصة اختبار'});
+  globalThis.fetch=async(request,options)=>{
+   if(String(request)!=='https://api.openai.com/v1/chat/completions')return syntheticFetch(request,options);
+   return Response.json({choices:[{message:{content:JSON.stringify({understanding:'فرصة',question:null,tasks:[
+    {role:'marketer',description:'سجل فرصة على الجهة الحالية',companyId:f.co1,dueOn:null}
+   ]})}}]});
+  };
+  await job(market.id);
+  const marketPath=path+'/'+market.id,marketingPlan=await f.req('GET',marketPath);
+  await f.req('POST',marketPath+'/tasks/'+marketingPlan.tasks[0].id,{prospectId:prospect.id,title:'Synthetic delegated opportunity'});
+  await Promise.all([job(market.id),job(market.id)]);
+  const marketResult=await f.req('GET',marketPath);
+  assert.equal(marketResult.tasks[0].result.serviceIdentity,'d01a0000-0000-4000-8000-000000000004');
+  assert.equal(await count(),initial+1);
+
+  for(const [role,action] of [['manager','research_review'],['marketer','research_draft']])
+   await f.req('POST',path+'/policies/'+role,{enabled:true,companyIds:[f.co1,f.co2],actions:[action],monthlyBudgetMicros:950000});
+  const multiSchedule={enabled:true,companyIds:[f.co2,f.co1],frequency:'monthly',firstOn:'2026-01-01',
+   text:'دراسة المجموعة المجدولة',sources:[]};
+  await f.req('POST',path+'/research-schedules',multiSchedule);
+  const dueMulti=(await f.runtime.query("select * from ab.group_agent_research_schedules() where schedule_key like '%:monthly:%'")).rows[0];
+  await Promise.all([enqueueScheduledResearch(f.runtime,cipher,f.org.tenant,dueMulti.schedule_key),
+   enqueueScheduledResearch(f.runtime,cipher,f.org.tenant,dueMulti.schedule_key)]);
+  const strategic=(await f.req('GET',path)).directives.filter((row:any)=>row.strategy&&row.scheduledFor===multiSchedule.firstOn);
+  assert.equal(strategic.length,1);
+  assert.deepEqual(strategic[0].companyIds,[f.co1,f.co2].sort());
+  assert.equal(strategic[0].status,'queued');
  }finally{
   globalThis.fetch=fetchOriginal;
   for(const [name,value] of Object.entries(original)){

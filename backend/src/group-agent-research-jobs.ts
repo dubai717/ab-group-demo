@@ -3,7 +3,7 @@ import {discoveryEnabled,maxDiscoveredSources,maxSourceBytes,refreshResearchSour
 import {randomUUID} from 'node:crypto';
 import type {Pool} from 'pg';
 import {ApiError,security,transaction} from './core.js';
-import {type ExecutiveRole,manualTaskCommand,executiveIdentity,requireExecutiveDelegation,requireResearchDelegation} from './group-agent-executive-policy.js';
+import {type ExecutiveRole,managerTaskCreation,manualTaskCommand,executiveIdentity,requireExecutiveDelegation} from './group-agent-executive-policy.js';
 import {agentPlan,managerPlanMessages,message,previewAgentMessages,ProviderFailure,providerTimeoutMs,requestTextJSON} from './group-agent-provider.js';
 import {nextReportDate} from './report-jobs.js';
 import {today} from './vehicle-domain.js';
@@ -26,7 +26,7 @@ async function auditResearch(c:any,tenantId:string,directive:any,role:ExecutiveR
  await c.query(`insert into ab.audit_events(id,tenant_id,actor_id,actor_type,action,entity_type,entity_id,fields,request_id)
  values($1,$2,$3,'service',$4,'group_agent_directive',$5,$6,$7)`,[
   randomUUID(),tenantId,executiveIdentity[role],action,directive.id,
-  ['requestedBy:'+directive.ownerId,...(directive.companyIds||[directive.companyId]).map((id:string)=>'company:'+id),'service:group-agents/'+role,...(previewTask?['preview:'+preview.id,'task:'+previewTask.id]:[]),...(directive.manualTask?['task:'+directive.manualTask.taskId]:[])],randomUUID()
+  ['requestedBy:'+directive.ownerId,...(directive.companyIds||[directive.companyId]).map((id:string)=>'company:'+id),'service:group-agents/'+role,...(previewTask?['preview:'+preview.id,'task:'+previewTask.id]:[]),...(directive.serviceJob?['task:'+directive.serviceJob.id,'action:'+directive.serviceJob.action]:[]),...(directive.manualTask?['task:'+directive.manualTask.taskId]:[])],randomUUID()
  ]);
 }
 async function activeScope(c:any,directive:any){
@@ -89,12 +89,48 @@ function finishPreview(directive:any,result:any,failure?:string){
  directive.status=job.priorState;
  delete directive.previewJob;
 }
+async function runServiceOperation(pool:Pool,cipher:ReturnType<typeof security>,tenantId:string,id:string,role:ExecutiveRole){
+ await transaction(pool,tenantId,executiveIdentity[role],async c=>{
+  const row=(await c.query('select * from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,prefix+id])).rows[0];
+  if(!row||row.value.researchQueue!=='queued')return;
+  const directive=cipher.open(row.value.encrypted);
+  const input=directive.manualCreation?managerTaskCreation.parse(directive.manualCreation):null;
+  const job=input?{id,companyId:directive.companyId,role:'manager',action:'create_manual_task',
+   employeeId:input.employeeId,dueOn:input.dueOn,payload:{title:input.title,expectedResult:input.expectedResult}}:directive.serviceJob;
+  if(!job||job.role!==role)return;
+  const result=(await c.query('select ab.group_agent_execute($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as result',
+   [id,directive.ownerId,job.companyId,job.id,role,job.action,job.recordId||null,job.employeeId||null,job.dueOn||null,cipher.seal(job.payload||{})])).rows[0].result;
+  if(!result){
+   directive.status='provider-unavailable';
+   directive.providerFailure='agentOperationDenied';
+   delete directive.serviceJob;
+   await save(c,cipher,row,directive);
+   return;
+  }
+  if(input){
+   directive.manualTaskResult={taskId:result.recordId,created:true,dueOn:input.dueOn,employeeId:input.employeeId};
+   directive.result='أنشأ مدير المهمة المفوضة وأُسندت للموظف.';
+   directive.status='completed';
+  }else{
+   const task=directive.tasks.find((item:any)=>item.id===job.id);
+   task.status='completed';
+   task.result={...result,text:'اكتمل إجراء الوكيل المفوض.',material:(result.findings?.length||0)>0,serviceIdentity:executiveIdentity[role]};
+   directive.status=directive.tasks.every((item:any)=>item.status==='completed')?'completed':'review';
+   directive.result=directive.status==='completed'?'اكتملت إجراءات الوكلاء.':'توجد تكليفات بانتظار المراجعة.';
+  }
+  await auditResearch(c,tenantId,directive,role,'group_agent_service_executed');
+  delete directive.serviceJob;
+  delete directive.providerFailure;
+  await save(c,cipher,row,directive);
+ });
+}
 export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security>,tenantId:string,id:string){
  const claim=await transaction(pool,tenantId,executiveIdentity.manager,async c=>{
   const row=(await c.query('select * from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,prefix+id])).rows[0];
   if(!row||!['queued','running'].includes(row.value.researchQueue))return;
   const directive=cipher.open(row.value.encrypted);
   if((!['research','executive'].includes(directive.mode)&&!directive.previewJob)||directive.id!==id||directive.lease?.expiresAt>Date.now())return;
+  if(directive.manualCreation||directive.serviceJob)return {operationRole:(directive.manualCreation?'manager':directive.serviceJob.role) as ExecutiveRole};
   const role:ExecutiveRole=directive.previewJob?.tasks[directive.previewJob.results.length].role??(directive.mode==='executive'||directive.research?'manager':'marketer');
   const block=async(reason:string)=>{
    delete directive.lease;
@@ -152,6 +188,7 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
   return {role,directive,leaseId,messages,budgetKey,inputRate,outputRate};
  });
  if(!claim)return;
+ if('operationRole' in claim){if(claim.operationRole)await runServiceOperation(pool,cipher,tenantId,id,claim.operationRole);return;}
  const {role,directive,leaseId,messages,budgetKey,inputRate,outputRate}=claim;
  let result:any,failure:string|undefined,sourceSnapshots:unknown;
  try{
@@ -239,7 +276,8 @@ export async function enqueueScheduledResearch(pool:Pool,cipher:ReturnType<typeo
   const row=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,key])).rows[0];
   if(!key.startsWith('group-agent-research-schedule:')||!row?.value.enabled||row.value.nextOn>today())return;
   const config=cipher.open(row.value.encrypted);
-  const context={companyId:config.companyId,ownerId:config.ownerId};
+  const companyIds=[...new Set<string>(config.companyIds||[config.companyId])].sort();
+  const context={companyIds,companyId:companyIds.length===1?companyIds[0]:null,ownerId:config.ownerId};
   const day=Number(config.firstOn.slice(8,10));
   const next=nextReportDate(new Date(row.value.nextOn+'T00:00:00+04:00'),config.frequency,day,new Date());
   if(!next)throw Error('Invalid research cadence');
@@ -247,11 +285,11 @@ export async function enqueueScheduledResearch(pool:Pool,cipher:ReturnType<typeo
   const update=()=>c.query('update ab.settings set value=$3 where tenant_id=$1 and key=$2',[tenantId,key,{...row.value,nextOn}]);
   if(!await activeScope(c,context)){await update();return;}
   try{
-   await requireResearchDelegation(c,tenantId,config.companyId,'marketer');
-   await requireResearchDelegation(c,tenantId,config.companyId,'manager');
+   await requireExecutiveDelegation(c,tenantId,companyIds,'marketer','research_draft');
+   await requireExecutiveDelegation(c,tenantId,companyIds,'manager','research_review');
   }catch(error){if(!(error instanceof ApiError)||error.status!==403)throw error;await update();return;}
   const id=randomUUID(),now=new Date().toISOString();
-  const directive={...context,id,mode:'research',companyIds:[config.companyId],reference:null,
+  const directive={...context,id,mode:'research',strategy:companyIds.length>1,companyScope:config.companyScope,reference:null,
    status:'queued',tasks:[],messages:[{author:'owner',text:config.text}],replies:{},
    createdAt:now,updatedAt:now,researchSources:config.sources,researchPipeline:null,
    scheduledFor:row.value.nextOn,result:null,understanding:null};

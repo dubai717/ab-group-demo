@@ -41,6 +41,6 @@ export const researchOutcome=z.object({
 }).strict();
 
 export const researchSchedule=z.object({
- enabled:z.boolean(),companyId:z.uuid(),frequency:z.enum(['weekly','monthly']),
+ enabled:z.boolean(),companyId:z.uuid().optional(),companyIds:z.array(z.uuid()).min(1).max(20).optional(),frequency:z.enum(['weekly','monthly']),
  firstOn:z.iso.date(),text:message,sources:researchSources
-}).strict();
+}).strict().refine(value=>Boolean(value.companyId)!==Boolean(value.companyIds));
