@@ -30,10 +30,12 @@ module.exports=async function verify(f,origin,id){
   await box.getByRole('button',{name:'بدء الفوترة'}).click();
   await box.locator('[data-schedule] tbody tr').first().waitFor();
   const date=box.locator('input[type=date]');
-  await date.fill('2026-04-01');
+  const visual=box.locator('[data-date-control] input[type=text]');
+  await visual.fill('01/04/2026');
+  assert.equal(await date.inputValue(),'2026-04-01');
   await box.locator('tbody tr').first().getByText('01/04/2026',{exact:true}).waitFor();
   assert.equal(await box.locator('tbody tr').count(),10);
-  await date.blur();
+  await visual.blur();
   assert.equal(await box.locator('tbody td').first().innerText(),'1');
   await box.screenshot({path:'work/billing-plan.png'});
   await box.locator('[data-confirm-billing]').click();
@@ -48,8 +50,25 @@ module.exports=async function verify(f,origin,id){
   await p.locator('#ve-notice').screenshot({path:'work/issued.png'});
   await link.click();
   await p.locator('#issued-invoices tbody tr').first().waitFor();
+  for(const locale of ['ar','en'])for(const width of [1440,390]){
+   await p.setViewportSize({width,height:980});
+   await p.evaluate(lang=>setLocale(lang),locale);
+   const area=p.locator('#issued-invoices');
+   await area.waitFor();
+   const ids=await area.locator('tbody tr td:first-child').allTextContents();
+   assert.equal(ids.length,new Set(ids).size);
+   assert(ids.length>=11);
+   await area.evaluate(el=>{el.style.scrollMarginTop='96px';el.scrollIntoView({block:'start',behavior:'instant'});});
+   assert.match(await area.innerText(),locale==='ar'?/الرسوم الإدارية الشهرية/:/Monthly Administrative Fees/);
+   assert.match(await area.innerText(),locale==='ar'?/رسوم تسجيل المركبة/:/Vehicle registration fee/);
+   await p.waitForLoadState('networkidle');
+   const rect=await area.boundingBox();
+   await p.screenshot({path:'work/invoices-'+locale+'-'+width+'.png',clip:{...rect,y:Math.max(0,rect.y),height:Math.min(690,rect.height)}});
+  }
+  await p.setViewportSize({width:1440,height:980});
   await p.goto(origin);await p.locator('.stats-grid').waitFor();
   await p.evaluate(()=>setLocale('ar'));
+  await p.waitForLoadState('networkidle');
   await urgent.screenshot({path:'work/documents.png'});
   await urgent.locator('[data-board-action="request-history:'+id+'"]').click();
   const dialog=p.locator('.ab-board-dialog').last();

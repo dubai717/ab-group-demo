@@ -5,7 +5,77 @@
  function eventName(kind){const names={custody_partially_settled:['تسوية جزئية للعهدة','Partial custody settlement'],custody_settled:['تسوية العهدة','Custody settled'],request_created:['إنشاء طلب','Request created'],funding_decision:['قرار التمويل','Funding decision'],funds_disbursed:['صرف التمويل','Funding disbursed'],funds_received:['تأكيد استلام التمويل','Funding receipt confirmed'],registered:['تسجيل المركبة','Vehicle registered'],updated:['تحديث بيانات','Details updated'],created:['إنشاء الملف','Record created'],status:['تغيير الحالة','Status changed'],status_changed:['تغيير الحالة','Status changed'],call:['اتصال بالعميل','Customer call'],note:['ملاحظة محفوظة','Saved note'],key_event:['حركة مفتاح','Key movement']};return names[kind]?t(...names[kind]):t('إجراء محفوظ','Recorded activity');}
  function date(value){const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value||''));if(!match)return String(value??'');const d=new Date(value+'T00:00:00Z');return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===value?match[3]+'/'+match[2]+'/'+match[1]:String(value);}
  function dateTime(value){if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(String(value)))return date(value);const d=new Date(value);if(Number.isNaN(d.getTime()))return String(value);const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Dubai',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d).map(p=>[p.type,p.value]));return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`;}
- function displayDates(){for(const host of document.querySelectorAll('.main,dialog')){const walker=document.createTreeWalker(host,NodeFilter.SHOW_TEXT);const nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);for(const node of nodes){if(node.parentElement?.closest('input,textarea,script,style,pre,code,[contenteditable=true]'))continue;const raw=node.textContent.trim();if(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(raw))node.textContent=node.textContent.replace(raw,dateTime(raw));}}}
+ // Keep native ISO controls as the single submitted value, including min/max and picker.
+ const mountedDates=new WeakMap();
+ function mountDate(input){
+  if(mountedDates.has(input)){mountedDates.get(input)();return;}
+  if(input.hidden||input.closest('template,[data-date-control]'))return;
+  const wrap=document.createElement('span'),field=document.createElement('input');
+  wrap.dataset.dateControl='';wrap.dir='ltr';
+  field.type='text';field.className='input';const timed=input.type==='datetime-local';
+  field.placeholder=timed?'DD/MM/YYYY HH:mm':'DD/MM/YYYY';field.maxLength=timed?16:10;
+  const show=value=>timed&&value?date(value.slice(0,10))+' '+value.slice(11,16):date(value);
+  field.inputMode='numeric';field.autocomplete='off';
+  field.setAttribute('aria-label',(input.getAttribute('aria-label')||input.labels?.[0]?.textContent.trim()||input.name||'Date')+' '+field.placeholder);
+  input.before(wrap);wrap.append(input,field);
+  input.tabIndex=-1;
+  const update=()=>{
+   field.disabled=input.disabled;field.readOnly=input.readOnly;field.required=input.required;
+   if(document.activeElement!==field||input.value)field.value=show(input.value);
+  };
+  mountedDates.set(input,update);
+  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+  let typing=false;
+  if(setter&&!Object.hasOwn(input,'value'))Object.defineProperty(input,'value',{...setter,set(value){
+   setter.set.call(this,value);if(!typing){field.setCustomValidity('');field.value=show(this.value);}
+  }});
+  input.addEventListener('input',()=>{if(!typing){field.setCustomValidity('');field.value=show(input.value);}});
+  input.addEventListener('change',update);
+  input.addEventListener('invalid',()=>field.focus());
+  input.addEventListener('focus',()=>{if(!input.matches(':active'))field.focus();});
+  input.form?.addEventListener('reset',()=>queueMicrotask(()=>{field.setCustomValidity('');update();}));
+  field.addEventListener('input',ev=>{
+   ev.stopPropagation();
+   const raw=western(field.value).trim();
+   const digits=raw.replace(/\D/g,'');
+   if(digits.length===(timed?12:8)&&/^[0-9/.: -]+$/.test(raw))
+    field.value=digits.slice(0,2)+'/'+digits.slice(2,4)+'/'+digits.slice(4,8)+(timed?' '+digits.slice(8,10)+':'+digits.slice(10):'');
+   const candidate=field.value.slice(0,10).split('/').reverse().join('-');
+   const valid=!!raw&&/^\d{4}-\d{2}-\d{2}$/.test(candidate)&&date(candidate)===field.value.slice(0,10)&&
+    (!timed||/^ ([01]\d|2[0-3]):[0-5]\d$/.test(field.value.slice(10)));
+   field.setCustomValidity(raw&&!valid?t('أدخل تاريخًا صحيحًا بصيغة DD/MM/YYYY','Enter a valid DD/MM/YYYY date'):'');
+   typing=true;input.value=valid?candidate+(timed?'T'+field.value.slice(11):''):'';
+   if(valid||!raw)input.dispatchEvent(new Event('input',{bubbles:true}));
+   typing=false;
+  });
+  field.addEventListener('change',ev=>{
+   ev.stopPropagation();
+   if(field.validity.customError){field.reportValidity();return;}
+   input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  new MutationObserver(update).observe(input,{attributes:true,attributeFilter:['disabled','readonly','required','value']});
+  update();
+ }
+ function applyDates(host){
+  if(host.nodeType!==1||host.closest('script,style,textarea,code,pre,[contenteditable=true]'))return;
+  if(host.matches('input[type=date],input[type=datetime-local]'))mountDate(host);
+  host.querySelectorAll('input[type=date],input[type=datetime-local]').forEach(mountDate);
+  const walker=document.createTreeWalker(host,NodeFilter.SHOW_TEXT);
+  while(walker.nextNode()){
+   const node=walker.currentNode;
+   if(node.parentElement.closest('script,style,textarea,pre,code,[contenteditable=true],svg'))continue;
+   const label=/^(العلاقات الحكومية|العلاقات العامة|government(al)? relations|public relations)$/i.test(node.data.trim())?t('العلاقات العامة','Public Relations'):node.data;
+   const shown=label.replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))?(?![\w-])/g,dateTime);
+   if(shown!==node.data){if(node.parentElement.tagName==='OPTION'&&!node.parentElement.hasAttribute('value'))node.parentElement.value=node.parentElement.textContent;node.data=shown;}
+  }
+ }
+ function displayDates(){document.querySelectorAll('.main,dialog').forEach(applyDates);}
+ if(typeof MutationObserver!=='undefined'&&typeof document!=='undefined'){
+  const setup=()=>{applyDates(document.body);new MutationObserver(records=>{
+   for(const r of records)for(const n of r.addedNodes)if(n.isConnected)applyDates(n.nodeType===1?n:n.parentElement);
+  }).observe(document.body,{subtree:true,childList:true});};
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else queueMicrotask(setup);
+ }
  const group=p=>p==='roles'?'users':p==='departments'?'companies':p;
  const pending=(ar,en)=>({label:t(ar,en),pending:true});
  function toolbar(page){const p=group(page),commands={companies:[{label:t('قائمة الشركات','Companies'),page:'companies'},{label:t('إضافة شركة','Add company'),action:'company-new'},{label:t('الإدارات','Departments'),page:'departments'},pending('المستندات: من ملف الشركة','Documents: company profile'),pending('التقارير المتقدمة','Advanced reports')],users:[{label:t('قائمة المستخدمين والموظفين','Users & employees'),page:'users'},{label:t('إضافة مستخدم','Add user'),action:'user-new'},{label:t('الأدوار والصلاحيات','Roles & permissions'),page:'roles'},pending('الملفات: من ملف المستخدم','Files: user profile'),pending('التقارير المتقدمة','Advanced reports')],bankAccounts:[{label:t('الإدارة المالية والخزينة','Finance & treasury'),page:'financialManagement'},{label:t('الحسابات البنكية','Bank accounts'),tab:'accounts'},{label:t('إضافة حساب','Add account'),action:'bank-new'},...['movements','cheques','custody','reconciliation','expenses','reports','chart','notifications'].map(tab=>({label:FinanceWorkbench.label(tab),tab}))],customers:[{label:t('سجل العملاء','Customer register'),customer:'list'},{label:t('إضافة عميل','Add customer'),customer:'new'},{label:t('المسودات','Drafts'),customer:'drafts'},{label:t('استيراد البيانات','Import data'),customer:'import'}],vehicles:['list','requests','pending','circulars','reports','configuration','import'].map(vehicle=>({label:({list:t('سجل المركبات','Vehicle register'),requests:t('الطلبات والتمويل','Requests & funding'),pending:t('الإجراءات المعلقة','Pending'),circulars:t('التعاميم','Circulars'),reports:t('التقارير','Reports'),configuration:t('الإعدادات','Configuration'),import:t('استيراد البيانات','Import data')})[vehicle],vehicle}))}[p];if(!commands)return '';const allowed=getSidebarItems(getCurrentUser());

@@ -47,7 +47,8 @@ async function collectionNotice(c:any,s:any,companyId:string,userId:string,taskI
 const collectionTaskInput=z.object({invoiceId:uuid,employeeId:uuid,dueOn:z.iso.date().optional()}).strict();
 export async function createCollectionFollowupTask(c:any,m:any,s:any,cipher:any,input:z.infer<typeof collectionTaskInput>,agent?:{directiveId:string;taskId:string;service:string}){
  const d={...input,dueOn:input.dueOn||today()};
-        const i = await bill(c, m, d.invoiceId); requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
+        const i = await bill(c, m, d.invoiceId); requireOk(i.dueOn<=today(),409,'invoiceNotDue');
+        requireOk(V.units(i.legalOutstanding) > 0n, 409, 'invoiceSettled');
         requireOk(taskRight(m, 'create', i.company_id));
         const e = (await c.query('select id,company_id,user_id,state from ab.hr_employees where id=$1', [d.employeeId])).rows[0];
         if(agent){

@@ -1,3 +1,4 @@
+import {unitDisplay} from './display-values.js';
 import {companyAuditFields} from './company-audit.js';
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -79,7 +80,7 @@ export async function model(c: PoolClient, actorId: string, cipher: Cipher) {
     revision: r.revision,
   }));
   const departments = reads[3].rows.map(
-    (r) => ({
+    (r) => unitDisplay({
       id: r.id,
       name: r.name, status:r.status,revision:r.revision,nameAr:r.name_ar,nameEn:r.name_en,
       companyId: r.company_id,

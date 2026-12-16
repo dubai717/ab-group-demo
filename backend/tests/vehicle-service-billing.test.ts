@@ -4,6 +4,15 @@ import {serviceBillingProjection,dueMonthPolicy} from '../src/vehicle-service-bi
 import {personnelFixture} from './personnel-fixture.js';
 import {security,transaction} from '../src/core.js';
 import {recurring,today} from '../src/vehicle-domain.js';
+test('monthly administrative fee starts with first installment, survives maturity and respects a stop',()=>{
+ const terms={startOn:'2027-02-01',originalEnd:'2027-11-01',serviceMonthly:'300',serviceBillingPolicy:dueMonthPolicy};
+ const project=(day:string)=>serviceBillingProjection(terms,day);
+ assert.equal(project('2026-12-15').forecast[0].dueOn,'2027-02-01');
+ assert.deepEqual(project('2027-01-31').due,[]);
+ assert.equal(project('2027-02-01').due[0].amount,'300');
+ assert.equal(project('2027-12-16').due[0].dueOn,'2027-12-01');
+ assert.deepEqual(serviceBillingProjection(terms,'2028-01-01',[{amount:'0',effectiveOn:'2028-01-01',revision:1}]).due,[]);
+});
 test('current-month service dues are separate from twelve nonposted forecasts and legacy contracts',()=>{
  const c={serviceBillingPolicy:dueMonthPolicy,startOn:'2027-01-01',serviceMonthly:'300'};
  const p=serviceBillingProjection(c,'2027-03-17');assert.deepEqual(p.due,[{dueOn:'2027-03-01',amount:'300',rateRevision:0,sourceKey:'service:2027-03-01',period:'2027-03'}]);

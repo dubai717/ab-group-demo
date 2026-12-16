@@ -21,7 +21,7 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             assert.equal(login.statusCode,200);
             const headers={origin:'http://127.0.0.1:3100','x-ab-request':'1',cookie:String(login.headers['set-cookie']).split(';')[0]};
             const boot=await f.app.inject({method:'GET',url:'/api/bootstrap',headers});
-            return {employee,request:async(method:any,url:string,payload?:any,status=200,key=crypto.randomUUID())=>{
+            return {employee,user,request:async(method:any,url:string,payload?:any,status=200,key=crypto.randomUUID())=>{
                 const response=await f.app.inject({method,url,payload,headers:{...headers,'x-csrf-token':boot.json().csrfToken,
                     'idempotency-key':key}});
                 assert.equal(response.statusCode,status,response.body);
@@ -36,13 +36,16 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             customers.push(customerId);
             await f.bill('300',f.items.loan,{customerId,issuedOn:'2026-01-01',dueOn:'2026-01-0'+(i+1)});
         }
+        const futureBill=await f.bill('600',f.items.loan,{customerId:customers[0],issuedOn:day,dueOn:'2099-02-01'});
+        await f.req('POST','/api/collections/tasks',{invoiceId:futureBill.id,employeeId:a.employee.id},409);
         const companyInvoice=await f.bill('300',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:day,dueOn:day});
         const dispatch=(staff:typeof a,customerId?:string)=>staff.request('POST','/api/collections/dispatch',
             customerId?{account:{companyId:f.co1,customerId,currency:'AED'}}:{});
         const workList=(staff:typeof a)=>staff.request('GET','/api/my-work?bucket=collections');
         for(const staff of [a,b]){
             const before=await workList(staff);
-            assert(before.rows.some((row:any)=>row.customerId===customers[0]&&row.claimable));
+            assert(before.rows.some((row:any)=>row.customerId===customers[0]&&row.claimable&&row.outstanding==='300.000'));
+            assert(!before.rows.some((row:any)=>row.sourceId===futureBill.id));
             assert(before.rows.some((row:any)=>row.customerId===customers[1]&&row.claimable));
             assert(!before.rows.some((row:any)=>row.companyId===f.co2));
             assert.equal(before.performance.collectionTasks,0);
@@ -76,13 +79,25 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             {chainVersion:2,phoneId:'test-phone',outcome:'answered',note:'Synthetic call',...fields});
         const follow=await contact(a,first.taskId,{nextAt:new Date(Date.now()+3600_000).toISOString(),followupType:'payment'});
         assert.equal(follow.nextTaskId,null);
+        if(process.env.AB_ERP_BROWSER==='1'){
+            const {build}=await import('../src/app.js');
+            const {createRequire}=await import('node:module');
+            const origin='http://127.0.0.1:3517';
+            const app=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=> 'clean'});
+            await app.listen({host:'127.0.0.1',port:3517});
+            try{await createRequire(import.meta.url)('./erp-collections.browser.cjs')(a.user,origin);}
+            finally{await app.close();}
+        }
         assert((await workList(b)).rows.some((row:any)=>row.id===first.taskId&&row.shared&&row.lastOutcome==='answered'));
         const third=await dispatch(a,customers[2]);
         assert.equal((await details(a,third.taskId)).customer.id,customers[2]);
         const receipt=(await details(a,third.taskId)).receiptInvoices[0];
         await a.request('POST','/api/ledger/collections/invoices',{taskId:third.taskId,companyId:f.co1,
             customerId:customers[2],currency:'AED',receivedOn:day,actualCashReceived:true,invoices:[{invoiceId:receipt.id,amount:'100'}]});
-        assert(!(await a.request('GET','/api/my-work?bucket=collections')).rows.some((row:any)=>row.id===first.taskId));
+        const scheduled=await workList(a);
+        assert(scheduled.rows.some((row:any)=>row.id===first.taskId&&row.collectionStage==='active'));
+        assert.equal(scheduled.counts.collections,new Set(scheduled.rows.map((row:any)=>row.id)).size);
+        assert(!(await a.request('GET','/api/my-work?bucket=all')).rows.some((row:any)=>row.sourceType==='collection_account'));
         const cipher=security(f.secret.key);
         // Age fixtures in this isolated database without waiting for the clock.
         const ageAppointment=async(taskId:string,attemptId:string,elapsed:number)=>{

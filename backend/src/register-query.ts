@@ -1,4 +1,5 @@
 // Pure read-side filtering. Callers must select/authorize their complete source first.
+import {reportDate} from './display-values.js';
 import {createRequire} from 'node:module';
 import {z} from 'zod';
 import {requireOk} from './core.js';
@@ -17,7 +18,7 @@ export function filterRegister(rows:any[],q:any,fields?:string[],typeOverrides:R
 }
 export function registerResponse(rows:any[],q:any,fields:string[],name:string){const keyed=rows.map((r,i)=>({...r,_registerKey:String(r.id??(r.holder_id&&r.currency&&r.kind?[r.holder_id,r.currency,r.kind].join(':'):i))})),r=filterRegister(keyed,q,fields),total=r.rows.length,page=q.page||0,selected=q.full==='true'?r.rows:r.rows.slice(page*200,(page+1)*200),result={...r,rows:selected.map((row:any)=>Object.fromEntries(['_registerKey',...fields].map(k=>[k,row[k]??null]))),total,page,pageSize:q.full==='true'?20000:200,complete:q.full==='true'};
  if(!q.format||q.format==='json')return result;
- const matrix=selected.map((row:any)=>fields.map(k=>row[k]==null?'':typeof row[k]==='object'?JSON.stringify(row[k]):String(row[k])));
+ const matrix=selected.map((row:any)=>fields.map(k=>row[k]==null?'':typeof row[k]==='object'?JSON.stringify(row[k]):String(reportDate(row[k]))));
  if(q.format==='print')return {...result,columns:fields,matrix};
  const cell=(v:any)=>/^[\s]*[=+@\-\t\r]/.test(String(v))?"'"+v:String(v),xml=(v:string)=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}as any)[c]);const values=[fields,...matrix].map(r=>r.map(cell));
  return {...result,filename:name+(q.format==='csv'?'.csv':'.xml'),mime:q.format==='csv'?'text/csv;charset=utf-8':'application/vnd.ms-excel',data:q.format==='csv'?'\uFEFF'+values.map(r=>r.map((v:string)=>'"'+v.replaceAll('"','""')+'"').join(',')).join('\r\n'):'<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Register"><Table>'+values.map(r=>'<Row>'+r.map((v:string)=>'<Cell><Data ss:Type="String">'+xml(v)+'</Data></Cell>').join('')+'</Row>').join('')+'</Table></Worksheet></Workbook>'};
