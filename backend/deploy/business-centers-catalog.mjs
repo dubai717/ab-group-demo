@@ -44,6 +44,15 @@ export function assignedCollectorPermissionMigration(root='.'){
  need(envelope,'ASSIGNED_COLLECTOR_PERMISSION_TRANSACTION_ENVELOPE');
  return {name:collectorPermissionName,path:collectorPermissionPath,sha256,tables:[],sql:envelope[1]};
 }
+export function groupAgentResearchJobsMigration(root='.'){
+ const path='supabase/proposed/034_group_agent_research_jobs.sql';
+ const sha256='1561aca96c62f0cf4aa3982d123786c576f85b3f8e604db6ca79ff0549d5607e';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'GROUP_AGENT_RESEARCH_JOBS_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'GROUP_AGENT_RESEARCH_JOBS_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
