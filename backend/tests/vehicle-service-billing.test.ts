@@ -47,3 +47,11 @@ test('new cash workflow activates only one current fee, retains forecasts, dedup
   assert.equal((await run(next.toISOString().slice(0,10))).issued,0);
  }finally{await f.close();}
 });
+
+test('month end clamps only the short month and includes the upcoming date in forecasts',()=>{
+ const terms={startOn:'2027-01-31',serviceMonthly:'300',serviceBillingPolicy:dueMonthPolicy};
+ const before=serviceBillingProjection(terms,'2027-02-27');
+ assert.equal(before.due.length,0);
+ assert.deepEqual(before.forecast.slice(0,2).map(r=>r.dueOn),['2027-02-28','2027-03-31']);
+ assert.equal(serviceBillingProjection(terms,'2028-02-29').due[0].dueOn,'2028-02-29');
+});

@@ -684,7 +684,8 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         else await customer(c,m,d.customerId,d.companyId,d.vehicleId||undefined);
         await open(c,d.companyId,d.receivedOn);
         let selected = d.items;
-        let due = (await invoices(c, d)).filter((i: any) => invoiceRows.length||i.vehicle_id === (d.vehicleId || null));
+        let due = (await invoices(c, d)).filter((i: any) => (invoiceRows.length||i.vehicle_id === (d.vehicleId || null))&&
+            (i.kind!=='service'||i.dueOn<=today()&&i.dueOn<=d.receivedOn));
         if(invoiceRows.length){requireOk(new Set(invoiceRows.map(a=>a.invoiceId)).size===invoiceRows.length,422,'duplicate');selected=invoiceRows.map(a=>{const b=due.find((i:any)=>i.id===a.invoiceId);requireOk(b&&L.units(a.amount)>0n&&L.units(a.amount)<=L.units(b.outstanding)&&L.units(b.written_off)===0n,409,'allocationChanged');return{itemId:b.item_id,amount:a.amount,invoiceId:b.id,vehicleId:b.vehicle_id};});}
         const customPolicy=!legacyPolicy&&!d.contractingCompanyId&&!d.vehicleId&&await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId):null;
         if(customPolicy)due=orderDues(due,customPolicy);

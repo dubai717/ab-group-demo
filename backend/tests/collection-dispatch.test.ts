@@ -10,24 +10,7 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
     try{
         for(const file of ['032_collection_account_followups','033_assigned_collection_followup_permission'])
             await f.admin.query(await readFile('supabase/proposed/'+file+'.sql','utf8'));
-        const staff=async(label:string)=>{
-            const user=await f.employee();
-            const employee=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:user.id,
-                nameAr:label,nameEn:label,jobTitle:'Collector',hiredOn:'2026-01-01'});
-            for(const action of ['ledger_assigned_followup','ledger_collect'])
-                await f.req('POST','/api/users/'+user.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
-            const login=await f.app.inject({method:'POST',url:'/api/login',payload:{username:user.username,password:user.password},
-                headers:{origin:'http://127.0.0.1:3100','x-ab-request':'1'}});
-            assert.equal(login.statusCode,200);
-            const headers={origin:'http://127.0.0.1:3100','x-ab-request':'1',cookie:String(login.headers['set-cookie']).split(';')[0]};
-            const boot=await f.app.inject({method:'GET',url:'/api/bootstrap',headers});
-            return {employee,user,request:async(method:any,url:string,payload?:any,status=200,key=crypto.randomUUID())=>{
-                const response=await f.app.inject({method,url,payload,headers:{...headers,'x-csrf-token':boot.json().csrfToken,
-                    'idempotency-key':key}});
-                assert.equal(response.statusCode,status,response.body);
-                return response.json();
-            }};
-        };
+        const staff=(label:string)=>collector(f,label);
         const a=await staff('Fast collector'),b=await staff('Second collector'),idle=await staff('Idle collector');
         const day=today(),customers:string[]=[];
         for(let i=0;i<5;i++){
@@ -228,4 +211,68 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
             [{currency:'AED',amount:'775.000'}]);
 
     }finally{await f.close();}
+});
+
+async function collector(f:Awaited<ReturnType<typeof businessCentersFixture>>,label:string){
+    const user=await f.employee();
+    const employee=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:user.id,
+        nameAr:label,nameEn:label,jobTitle:'Collector',hiredOn:'2026-01-01'});
+    for(const action of ['ledger_assigned_followup','ledger_collect'])
+        await f.req('POST','/api/users/'+user.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+    const login=await f.app.inject({method:'POST',url:'/api/login',payload:{username:user.username,password:user.password},
+        headers:{origin:'http://127.0.0.1:3100','x-ab-request':'1'}});
+    assert.equal(login.statusCode,200);
+    const headers={origin:'http://127.0.0.1:3100','x-ab-request':'1',cookie:String(login.headers['set-cookie']).split(';')[0]};
+    const boot=await f.app.inject({method:'GET',url:'/api/bootstrap',headers});
+    return {employee,user,request:async(method:any,url:string,payload?:any,status=200,key=crypto.randomUUID())=>{
+        const response=await f.app.inject({method,url,payload,headers:{...headers,'x-csrf-token':boot.json().csrfToken,
+            'idempotency-key':key}});
+        assert.equal(response.statusCode,status,response.body);
+        return response.json();
+    }};
+};
+
+test('collector reconciles four due invoices to three mutually exclusive accounts in authorized scope',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  for(const file of ['032_collection_account_followups','033_assigned_collection_followup_permission'])
+   await f.admin.query(await readFile('supabase/proposed/'+file+'.sql','utf8'));
+  const actor=await collector(f,'Reconciliation fixture');
+  const customers:string[]=[];
+  for(let i=0;i<3;i++){
+   const profile={companyId:f.co1,fullName:'Isolated '+i,type:'owner',status:'Active',
+    phones:[{id:'test-phone',number:'+97150000021'+i,status:'valid'}]};
+   customers.push((await f.req('POST','/api/customers',{profile})).id);
+  }
+  const bill=(customerId:string,amount:string,dueOn=today())=>f.bill(amount,f.items.loan,{customerId,issuedOn:today(),dueOn});
+  await bill(customers[0],'300');
+  await bill(customers[1],'300');
+  await bill(customers[1],'600');
+  await bill(customers[2],'300');
+  await bill(customers[2],'1000','2099-02-01');
+  await f.bill('500',f.items.loan,{companyId:f.co2,customerId:f.client2,issuedOn:today(),dueOn:today()});
+  const start=(customerId:string)=>actor.request('POST','/api/collections/dispatch',{account:{companyId:f.co1,customerId,currency:'AED'}});
+  const first=await start(customers[0]);
+  await actor.request('POST','/api/collections/tasks/'+first.taskId+'/attempts',{chainVersion:2,phoneId:'test-phone',outcome:'off'});
+  await start(customers[2]);
+  const list=()=>actor.request('GET','/api/my-work?bucket=collections');
+  const before=await list();
+  assert.equal(before.counts.collections,3);
+  assert.equal(before.rows.filter((r:any)=>r.collectionStage==='due').length,0);
+  const cipher=security(f.secret.key);
+  const task=(await f.admin.query('select payload_cipher from ab.tasks where id=$1',[first.taskId])).rows[0];
+  await f.admin.query('update ab.tasks set payload_cipher=$2 where id=$1',
+   [first.taskId,cipher.seal({...cipher.open(task.payload_cipher),dueAt:new Date(Date.now()-60000).toISOString()})]);
+  const view=await list();
+  assert.equal(view.counts.collections,view.rows.length);
+  assert.equal(view.rows.length,3);
+  assert.equal(view.summary.total,0);
+  assert.equal(view.rows.reduce((total:number,r:any)=>total+Number(r.outstanding),0),1500);
+  const account=(i:number)=>view.rows.find((r:any)=>r.customerId===customers[i]);
+  assert.deepEqual(customers.map((_,i)=>[account(i).collectionStage,account(i).outstanding]),
+   [['due','300.000'],['ready','900.000'],['active','300.000']]);
+  assert.equal(account(0).lastOutcome,'off');
+  assert.equal(account(1).claimable,true);
+  assert(view.rows.every((r:any)=>r.companyId===f.co1&&r.currency==='AED'));
+ }finally{await f.close()}
 });

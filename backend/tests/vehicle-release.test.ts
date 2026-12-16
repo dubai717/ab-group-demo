@@ -12,3 +12,42 @@ test('same-service billing worker runs only for explicitly enabled companies, re
  // Use November for initial billing so the December rollover cannot affect fixture setup.
  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-28T08:00:00Z')});
  await f.contract(v.id,{principal:'0',total:'0',startOn:'2027-01-01',serviceMonthly:'10'});assert.equal((await vehicleBillingTick(f.runtime,security(f.secret.key),'2026-12-01')).issued,0);await f.req('POST','/api/vehicle-configuration',{companyId:f.co1,graceDays:45,expiryDays:30,recoveryDays:10,automaticBilling:true});assert.equal((await vehicleBillingTick(f.runtime,security(f.secret.key),'2026-12-01')).issued,0);assert.equal((await vehicleBillingTick(f.runtime,security(f.secret.key),'2027-01-01')).issued,1);assert.equal((await vehicleBillingTick(f.runtime,security(f.secret.key),'2027-01-15')).issued,0);assert.equal(Number((await f.admin.query("select count(*) n from ab.audit_events where action='vehicle_recurring_billing' and actor_type='service'")).rows[0].n),1);}finally{await f.close();}});
+
+test('automatic billing respects the approved day, activation boundary and vehicle status',async t=>{
+ const f=await vehicleFixture();
+ try{
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-16T08:00:00Z')});
+  const vehicles=[];
+  const run=(date:string)=>vehicleBillingTick(f.runtime,security(f.secret.key),date);
+  const configure=(automaticBilling:boolean)=>f.req('POST','/api/vehicle-configuration',{companyId:f.co1,graceDays:45,expiryDays:30,recoveryDays:10,automaticBilling});
+  for(const day of ['01','15','28']){
+   const request=await f.request(),v=await f.register(request.id);
+   await f.fund(request.id);
+   await f.contract(v.id,{startOn:'2027-02-'+day,serviceMonthly:'300'});
+   vehicles.push(v.id);
+   const profile=await f.read(v.id);
+   assert.deepEqual(profile.invoices.map((i:any)=>i.dueOn),['02','03','04'].map(m=>'2027-'+m+'-'+day));
+   assert.equal(profile.serviceProjection.forecast[0].dueOn,'2027-02-'+day);
+  }
+  await configure(true);
+  for(const date of ['2027-01-31','2027-02-01','2027-02-14','2027-02-15','2027-02-27','2027-02-28']){
+   const expected=['01','15','28'].includes(date.slice(-2))?1:0;
+   assert.equal((await run(date)).issued,expected);
+   assert.equal((await run(date)).issued,0);
+  }
+  for(const [index,id] of vehicles.entries()){
+   const fees=(await f.read(id)).invoices.filter((i:any)=>i.kind==='service');
+   assert.equal(fees.length,1);
+   assert.equal(fees[0].dueOn,'2027-02-'+['01','15','28'][index]);
+   await f.req('POST','/api/vehicles/'+id+'/allocate',{invoiceId:fees[0].id,operationId:crypto.randomUUID(),amount:'1'},409);
+  }
+  assert.equal((await run('2027-05-28')).issued,3);
+  await configure(false);
+  t.mock.timers.setTime(Date.parse('2027-06-16T08:00:00Z'));
+  await configure(true);
+  assert.equal((await run('2027-06-16')).issued,0);
+  assert.equal((await run('2027-06-28')).issued,1);
+  await f.admin.query("update ab.vehicles set status='Terminated' where company_id=$1",[f.co1]);
+  assert.equal((await run('2027-07-28')).issued,0);
+ }finally{await f.close();}
+});

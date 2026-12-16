@@ -31,6 +31,12 @@ module.exports=async function verify(f,origin,id){
   await box.locator('[data-schedule] tbody tr').first().waitFor();
   const date=box.locator('input[type=date]');
   const visual=box.locator('[data-date-control] input[type=text]');
+  for(const day of ['01','15','28']){
+   await visual.fill(day+'/02/2027');
+   assert.equal(await date.inputValue(),'2027-02-'+day);
+   await box.locator('[data-schedule] tbody tr').first().getByText(day+'/02/2027',{exact:true}).waitFor();
+   await box.locator('[data-schedule] tbody tr').nth(1).getByText(day+'/03/2027',{exact:true}).waitFor();
+  }
   await visual.fill('01/04/2026');
   assert.equal(await date.inputValue(),'2026-04-01');
   await box.locator('tbody tr').first().getByText('01/04/2026',{exact:true}).waitFor();

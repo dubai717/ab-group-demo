@@ -1,16 +1,22 @@
 import {requireOk} from './core.js';
 export const dueMonthPolicy='due_month_only_v1';
-function month(value:string,offset=0){const [y,m]=value.split('-').map(Number);return new Date(Date.UTC(y,m-1+offset,1)).toISOString().slice(0,10);}
+import {createRequire} from 'node:module';
+const {installmentDate}=createRequire(import.meta.url)('../../vehicle-policy.js');
 // Forecasts are data projections, never invoice rows or customer balances.
 export function serviceBillingProjection(contract:any,asOf:string,amendments:any[]=[]){
  if(contract.serviceBillingPolicy!==dueMonthPolicy)return{policy:'legacy',due:[],forecast:[],historicalPolicyUnchanged:true};
- const start=contract.startOn,amount=String(contract.serviceMonthly),current=month(asOf);
+ const start=contract.startOn,amount=String(contract.serviceMonthly);
  if(!start)return{policy:dueMonthPolicy,due:[],forecast:[],historicalPolicyUnchanged:true};
  const rates=[...amendments].sort((a,b)=>a.effectiveOn.localeCompare(b.effectiveOn)||a.revision-b.revision);
  const at=(date:string)=>{const rate=rates.filter(r=>r.effectiveOn<=date).at(-1);return{amount:String(rate?.amount??amount),rateRevision:rate?.revision||0};};
- const value=at(current),due=start<=current&&/[1-9]/.test(value.amount)?[{dueOn:current,...value,sourceKey:'service:'+current,period:current.slice(0,7)}]:[];
- let first=month(current,1);if(start>first)first=start;
- const forecast=Array.from({length:12},(_,i)=>({dueOn:month(first,i),...at(month(first,i)),period:month(first,i).slice(0,7),forecast:true,posted:false})).filter(r=>/[1-9]/.test(r.amount));
+ const offset=Math.max(0,(Number(asOf.slice(0,4))-Number(start.slice(0,4)))*12+Number(asOf.slice(5,7))-Number(start.slice(5,7)));
+ const current=installmentDate(start,offset),value=at(current);
+ const due=current<=asOf&&/[1-9]/.test(value.amount)?[{dueOn:current,...value,sourceKey:'service:'+current,period:current.slice(0,7)}]:[];
+ const first=offset+(current<=asOf?1:0);
+ const forecast=Array.from({length:12},(_,i)=>{
+  const dueOn=installmentDate(start,first+i);
+  return {dueOn,...at(dueOn),period:dueOn.slice(0,7),forecast:true,posted:false};
+ }).filter(r=>/[1-9]/.test(r.amount));
  return{policy:dueMonthPolicy,due,forecast,historicalPolicyUnchanged:true};
 }
 

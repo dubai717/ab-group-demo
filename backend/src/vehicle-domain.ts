@@ -16,22 +16,24 @@ export async function monthlyTerms(c:any,vehicle:string,contract:any){
  const first=(await c.query("select min(due_on)::text first from ab.vehicle_invoices where vehicle_id=$1 and kind='finance'",[vehicle])).rows[0].first;
  return {...contract,startOn:first||contract.startOn,serviceBillingPolicy:dueMonthPolicy};
 }
-export async function recurring(c:any,cipher:any,s:any,co:string,asOf=today()){
+export async function recurring(c:any,cipher:any,s:any,co:string,asOf=today(),options:{vehicleId?:string;notBefore?:string}={}){
  let issued=0;const year=Number(asOf.slice(0,4))+(asOf.slice(5,7)==='12'?1:0);
- const rows=(await c.query("select * from ab.vehicles where company_id=$1 and status in('Active','Pending')",[co])).rows;
+ const rows=(await c.query("select * from ab.vehicles where company_id=$1 and status in('Active','Pending') and ($2::uuid is null or id=$2)",[co,options.vehicleId||null])).rows;
  for(const v of rows){const contracts=(await c.query('select * from ab.vehicle_contracts where vehicle_id=$1 order by created_at desc,id desc limit 1',[v.id])).rows;const contract=contracts[0];if(contract){const d=cipher.open(contract.payload_cipher);if(d.startOn){
  const eligible=v.status==='Active'&&(await c.query("select 1 from ab.customers where id=$1 and status='Active'",[v.customer_id])).rowCount;
  if(eligible){
   const fees=await monthlyTerms(c,v.id,d);
   for(const row of serviceBillingProjection(fees,asOf,await serviceFeeAmendments(c,cipher,v.id,contract.id)).due){
+   if(options.notBefore&&row.dueOn<options.notBefore)continue;
    await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['vehicle-service:'+v.id+':'+row.period]);
-   if((await c.query("select 1 from ab.vehicle_invoices where vehicle_id=$1 and kind='service' and due_on>=$2::date and due_on<$2::date+interval '1 month'",[v.id,row.dueOn])).rowCount)continue;
+   if((await c.query("select 1 from ab.vehicle_invoices where vehicle_id=$1 and kind='service' and due_on>=$2::date and due_on<$2::date+interval '1 month'",[v.id,row.period+'-01'])).rowCount)continue;
    await issue(c,cipher,s,v,'service',row.sourceKey,row.dueOn,row.amount,{contractId:contract.id,recurring:true,billingPolicy:dueMonthPolicy,rateRevision:row.rateRevision},contract.id);issued++;
   }
  }
  }}
+ if(options.vehicleId)continue;
  const circulars=(await c.query('select * from ab.vehicle_circulars where company_id=$1 and effective_on<=$2',[co,asOf])).rows;
- for(const circular of circulars){const r=cipher.open(circular.payload_cipher);if(r.types.length&&!r.types.includes(cipher.open(v.payload_cipher).vehicleType))continue;if(!r.feeStart||!r.monthlyFee||V.units(r.monthlyFee)===0n||!r.legalBasis||!r.notificationEvidence)continue;const result=(await c.query('select state from ab.vehicle_circular_results where vehicle_id=$1 and circular_id=$2 order by created_at desc,id desc limit 1',[v.id,circular.id])).rows[0];if(result&&['Completed','Exempted'].includes(result.state))continue;let cursor=r.feeStart;let safety=0;while(cursor<=asOf&&++safety<240){const old=(await c.query('select id from ab.vehicle_invoices where vehicle_id=$1 and source_key=$2',[v.id,'circular:'+circular.id+':'+cursor])).rows[0];await issue(c,cipher,s,v,'circular','circular:'+circular.id+':'+cursor,cursor,r.monthlyFee,{circularId:circular.id,legalBasis:r.legalBasis});if(!old)issued++;cursor=V.month(cursor,1);}
+ for(const circular of circulars){const r=cipher.open(circular.payload_cipher);if(r.types.length&&!r.types.includes(cipher.open(v.payload_cipher).vehicleType))continue;if(!r.feeStart||!r.monthlyFee||V.units(r.monthlyFee)===0n||!r.legalBasis||!r.notificationEvidence)continue;const result=(await c.query('select state from ab.vehicle_circular_results where vehicle_id=$1 and circular_id=$2 order by created_at desc,id desc limit 1',[v.id,circular.id])).rows[0];if(result&&['Completed','Exempted'].includes(result.state))continue;let cursor=options.notBefore&&r.feeStart<options.notBefore?asOf.slice(0,7)+'-01':r.feeStart;if(options.notBefore&&cursor<options.notBefore)continue;let safety=0;while(cursor<=asOf&&++safety<240){const old=(await c.query('select id from ab.vehicle_invoices where vehicle_id=$1 and source_key=$2',[v.id,'circular:'+circular.id+':'+cursor])).rows[0];await issue(c,cipher,s,v,'circular','circular:'+circular.id+':'+cursor,cursor,r.monthlyFee,{circularId:circular.id,legalBasis:r.legalBasis});if(!old)issued++;cursor=V.month(cursor,1);}
  }
  }return {issued,throughYear:year};
 }
