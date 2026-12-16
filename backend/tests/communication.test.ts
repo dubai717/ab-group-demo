@@ -161,10 +161,15 @@ test("communication sandbox", async (t) => {
       async () => {
         await f.login(f.worker.username, f.worker.password);
         assert.deepEqual(
-          (await list()).rows.map((x: any) => x.id),
-          [one],
+          (await list()).rows.map((x: any) => x.id).sort(),
+          [one, three].sort(),
         );
-        for (const key of [two, three]) {
+        await f.req("POST", base + "/" + three + "/claim", {});
+        assert.equal(
+          (await f.req("GET", base + "/" + three)).assigned,
+          f.worker.id,
+        );
+        for (const key of [two]) {
           await f.req("GET", base + "/" + key, undefined, 403);
           await f.req(
             "POST",

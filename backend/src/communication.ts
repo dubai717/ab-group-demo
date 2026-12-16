@@ -1,3 +1,15 @@
+import {
+  serviceTemplates,
+  languages,
+  localeSchema,
+  preference,
+  translate,
+} from "./communication-language.js";
+export { serviceTemplates } from "./communication-language.js";
+import {
+  requireExecutiveDelegation,
+  executiveIdentity,
+} from "./group-agent-executive-policy.js";
 import { randomUUID } from "node:crypto";
 import type { cloudApi } from "./whatsapp-cloud.js";
 import { audit, model } from "./data.js";
@@ -64,35 +76,10 @@ export function canChat(m: any, r: any) {
         customerCan(m, "view", r.company_id) &&
         customerCan(m, "followup", r.company_id) &&
         (["general_manager", "regional_manager"].includes(a.roleId) ||
+          !r.assigned_to ||
           r.assigned_to === a.id)))
   );
 }
-export const serviceTemplates = {
-  invoice: [
-    "صدرت فاتورة لملفكم رقم {{1}}. التفاصيل في بوابة العميل.",
-    "An invoice was issued for file {{1}}. See your customer portal.",
-  ],
-  registration: [
-    "اقترب موعد تجديد تسجيل المركبة للملف {{1}}.",
-    "Vehicle registration renewal is approaching for file {{1}}.",
-  ],
-  insurance: [
-    "اقترب انتهاء وثيقة التأمين للملف {{1}}.",
-    "The insurance policy for file {{1}} expires soon.",
-  ],
-  missing_documents: [
-    "توجد مستندات مطلوبة للملف {{1}}. يرجى مراجعة البوابة الآمنة.",
-    "Documents are required for file {{1}}. Please check the secure portal.",
-  ],
-  order_status: [
-    "تغيرت حالة الطلب للملف {{1}}. راجع البوابة للتفاصيل.",
-    "The request status for file {{1}} changed. Check the portal for details.",
-  ],
-  appointment: [
-    "تذكير بموعد الخدمة المحجوز للملف {{1}}.",
-    "Reminder of the service appointment booked for file {{1}}.",
-  ],
-};
 async function lockReply(c: any, id: string, expected: string | null) {
   await c.query(
     "select thread_id from ab.wa_routes where thread_id=$1 for update",
@@ -186,7 +173,7 @@ export async function bindContact(
 async function notify(c: any, cipher: any, r: any, messageId: string) {
   const targets = (
     await c.query(
-      "select id from ab.users where status='Active' and (role_id in ('owner','general_manager','regional_manager') or id=$1)",
+      "select id from ab.users where status='Active' and ($1::uuid is null or role_id in ('owner','general_manager','regional_manager') or id=$1)",
       [r.assigned_to],
     )
   ).rows;
@@ -263,7 +250,14 @@ export async function append(
   const id = randomUUID();
   await c.query(
     "insert into ab.communication_messages(id,tenant_id,thread_id,sender_id,channel,body_cipher,created_at) values($1,$2,$3,$4,'whatsapp',$5,coalesce($6,clock_timestamp()))",
-    [id, r.tenant_id, r.id, sender, cipher.seal(data), created || null],
+    [
+      id,
+      r.tenant_id,
+      r.id,
+      sender,
+      cipher.seal({ ...data, file: undefined }),
+      created || null,
+    ],
   );
   await c.query(
     "insert into ab.wa_delivery(tenant_id,message_id,external_id,origin,kind,status,paid,category,estimated_aed) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
@@ -279,13 +273,18 @@ export async function append(
       price?.estimate ?? null,
     ],
   );
+  if (data.file)
+    await c.query(
+      "insert into ab.wa_media(tenant_id,message_id,payload_cipher) values(ab.tenant(),$1,$2)",
+      [id, cipher.seal(data.file)],
+    );
   if (origin === "customer") await notify(c, cipher, r, id);
   if (sender)
     await audit(
       c,
       r.tenant_id,
       sender,
-      "whatsapp_simulated",
+      "whatsapp_recorded",
       "communication",
       r.id,
       ["sender", "channel"],
@@ -382,15 +381,11 @@ async function ingest(
     created,
   );
 }
-export async function receiveMeta(
-  c: any,
-  cipher: any,
+export function validateMeta(
   raw: Buffer,
   signature: string,
   secret: string,
   numberId: string,
-  actor: string,
-  download?: (id: string) => Promise<NonNullable<Message["file"]>>,
 ) {
   requireOk(
     secret &&
@@ -410,6 +405,94 @@ export async function receiveMeta(
     "invalidEvent",
   );
   for (const entry of envelope.entry)
+    for (const change of entry.changes)
+      requireOk(
+        change.value.metadata.phone_number_id === numberId,
+        403,
+        "denied",
+      );
+  return envelope;
+}
+export async function verifyDispatch(
+  c: any,
+  cipher: any,
+  id: string,
+  data: any,
+) {
+  const r = (
+    await c.query(
+      "select t.*,w.sender_id,w.origin,w.created_at from ab.wa_threads t join ab.wa_messages w on w.thread_id=t.id where w.message_id=$1",
+      [id],
+    )
+  ).rows[0];
+  requireOk(
+    r &&
+      canChat(await model(c, r.sender_id, cipher), r) &&
+      cipher.open(r.phone_cipher).phone === data.to,
+    403,
+    "denied",
+  );
+  await verifyDestination(c, cipher, r);
+  requireOk(
+    (
+      await c.query(
+        "select message_id from ab.wa_messages where thread_id=$1 order by id desc limit 1",
+        [r.id],
+      )
+    ).rows[0].message_id === id,
+    403,
+    "superseded",
+  );
+  if (r.origin === "erp")
+    requireOk(
+      (
+        await c.query(
+          "select 1 from ab.wa_messages where thread_id=$1 and origin='customer' and created_at between now()-interval '24 hours' and now()",
+          [r.id],
+        )
+      ).rowCount,
+      403,
+      "templateRequired",
+    );
+  else {
+    const a = (
+      await c.query("select value from ab.settings where key=$1", [
+        data.approvalKey,
+      ])
+    ).rows[0]?.value;
+    requireOk(
+      a?.owner === true &&
+        a.optIn === true &&
+        a.template === true &&
+        a.policy === true &&
+        a.content === data.content,
+      403,
+      "approvalRequired",
+    );
+    requireOk(
+      (
+        await c.query(
+          `select 1 from ab.wa_settings where (config->>'rate')::numeric>0 and (config->>'limit')::numeric >= (select sum(greatest(coalesce(actual_aed,estimated_aed,0),(config->>'rate')::numeric)) from ab.wa_messages where paid and ${month}) and exists(select 1 from ab.wa_messages where message_id=$1 and ${month})`,
+          [id],
+        )
+      ).rowCount,
+      403,
+      "spendingLimit",
+    );
+  }
+}
+export async function receiveMeta(
+  c: any,
+  cipher: any,
+  raw: Buffer,
+  signature: string,
+  secret: string,
+  numberId: string,
+  actor: string,
+  download?: (id: string) => Promise<NonNullable<Message["file"]>>,
+) {
+  const envelope = validateMeta(raw, signature, secret, numberId);
+  for (const entry of envelope.entry)
     for (const change of entry.changes) {
       const v = change.value;
       requireOk(v.metadata.phone_number_id === numberId, 403, "denied");
@@ -418,6 +501,18 @@ export async function receiveMeta(
           const status = z
             .enum(["sent", "delivered", "read", "failed"])
             .parse(st.status);
+          const correlation = z.uuid().safeParse(st.biz_opaque_callback_data);
+          if (correlation.success) {
+            const job = await c.query(
+              "update ab.wa_jobs set state='done',payload_cipher=null where direction='out' and job_key=$1 and state in ('uncertain','dispatching') returning job_key",
+              [correlation.data],
+            );
+            if (job.rowCount)
+              await c.query(
+                "update ab.wa_delivery set external_id=$2 where message_id=$1",
+                [correlation.data, z.string().min(1).max(256).parse(st.id)],
+              );
+          }
           await c.query(
             `update ab.wa_delivery set status=case when status='sent' or (status='delivered' and $2='read') then $2 else status end,
  paid=coalesce($3,paid),category=coalesce($4,category) where external_id=$1 and origin<>'customer'`,
@@ -480,22 +575,55 @@ export function registerCommunication(
   authenticated: any,
   cipher: any,
   simulation?: ReturnType<typeof cloudApi>,
+  liveTenant?: string,
 ) {
   const call = (handler: any) =>
     authenticated(async (c: any, m: any, s: any, req: any) => {
+      requireOk(!liveTenant || liveTenant === s.tenant_id, 403, "denied");
       requireOk(!s.viewAs && req.query?.asUserId === undefined, 403, "denied");
       if (req.method !== "GET") z.uuid().parse(req.headers["idempotency-key"]);
       return handler(c, m, s, req);
     });
   // Only an offline Graph emulator is bound by the test harness. Never dispatch
   // from a database transaction to a live provider.
-  async function simulate(
+  async function dispatch(
     c: any,
     id: string | undefined,
     r: any,
     payload: Parameters<ReturnType<typeof cloudApi>["send"]>[1],
   ) {
-    if (!id || !simulation) return;
+    if (!id) return;
+    if (liveTenant) {
+      const extra =
+        "template" in payload
+          ? {
+              approvalKey:
+                "wa-approval:" +
+                r.id +
+                ":" +
+                payload.template.slice(3) +
+                ":" +
+                payload.locale,
+              content:
+                serviceTemplates[
+                  payload.template.slice(3) as keyof typeof serviceTemplates
+                ][languages.indexOf(payload.locale)],
+            }
+          : {};
+      await c.query(
+        "insert into ab.wa_jobs(tenant_id,direction,job_key,payload_cipher) values(ab.tenant(),'out',$1,$2)",
+        [
+          id,
+          cipher.seal({
+            to: cipher.open(r.phone_cipher).phone,
+            input: payload,
+            ...extra,
+          }),
+        ],
+      );
+      return;
+    }
+    if (!simulation) return;
     const external = await simulation.send(
       cipher.open(r.phone_cipher).phone,
       payload,
@@ -602,6 +730,31 @@ export function registerCommunication(
     }),
   );
   app.post(
+    base + "/:id/claim",
+    call(async (c: any, m: any, s: any, req: any) => {
+      const r = await thread(c, m, req);
+      requireOk(
+        !r.assigned_to || r.assigned_to === s.user_id,
+        409,
+        "alreadyClaimed",
+      );
+      await c.query(
+        "update ab.wa_routes set assigned_to=$2 where thread_id=$1",
+        [r.id, s.user_id],
+      );
+      await audit(
+        c,
+        s.tenant_id,
+        s.user_id,
+        "whatsapp_claimed",
+        "communication",
+        r.id,
+        ["assigned_to"],
+      );
+      return { ok: true };
+    }),
+  );
+  app.post(
     base + "/:id/assign",
     call(async (c: any, m: any, s: any, req: any) => {
       owner(m);
@@ -678,22 +831,26 @@ export function registerCommunication(
         auditor: "audit_review",
         collector: "collection_followup",
         marketer: "marketing_opportunity",
-      }[role];
-      const policy = (
-        await c.query(
-          "select value from ab.settings where tenant_id=$1 and key=$2",
-          [s.tenant_id, "group-agent-policy:" + role],
-        )
-      ).rows[0]?.value;
-      requireOk(
-        policy?.enabled === true &&
-          Array.isArray(policy.companyIds) &&
-          policy.companyIds.includes(r.company_id) &&
-          Array.isArray(policy.actions) &&
-          policy.actions.includes(action),
-        403,
-        "agentDelegationRequired",
+      }[role] as
+        | "plan_directive"
+        | "audit_review"
+        | "collection_followup"
+        | "marketing_opportunity";
+      await requireExecutiveDelegation(
+        c,
+        s.tenant_id,
+        [r.company_id],
+        role,
+        action,
       );
+      if (role !== "manager")
+        await requireExecutiveDelegation(
+          c,
+          s.tenant_id,
+          [r.company_id],
+          "manager",
+          "plan_directive",
+        );
       const counts = (
         await c.query(
           "select count(*)::int total, count(*) filter(where status='failed')::int failed from ab.wa_messages where thread_id=$1",
@@ -709,7 +866,103 @@ export function registerCommunication(
         r.id,
         [role, action],
       );
-      return { role, action, counts, send: false, personalData: false };
+      const { locale } = preference(cipher.open(r.payload_cipher));
+      const suggestion = {
+        manager: r.assigned_to ? "review_assignment" : "claim_conversation",
+        auditor: counts.failed ? "review_failures" : "review_complete",
+        collector: "verify_invoice_manually",
+        marketer: "review_consent",
+      }[role];
+      if (req.body.directiveId) {
+        const directiveId = z.uuid().parse(req.body.directiveId);
+        const key = "group-agent-directive:" + directiveId;
+        const row = (
+          await c.query(
+            "select value from ab.settings where tenant_id=$1 and key=$2 for update",
+            [s.tenant_id, key],
+          )
+        ).rows[0];
+        requireOk(row?.value.encrypted, 404, "notFound");
+        const d = cipher.open(row.value.encrypted);
+        requireOk(
+          d.id === directiveId &&
+            d.ownerId === s.user_id &&
+            d.mode === "executive" &&
+            d.companyIds.length === 1 &&
+            d.companyIds[0] === r.company_id,
+          403,
+          "denied",
+        );
+        requireOk(
+          d.status === "review" &&
+            !d.previewJob &&
+            !d.serviceJob &&
+            d.messages.length < 40,
+          409,
+          "directiveNotReady",
+        );
+        requireOk(
+          role === "manager" ||
+            d.tasks.some(
+              (task: any) =>
+                task.role === role &&
+                task.companyId === r.company_id &&
+                task.status === "proposed",
+            ),
+          403,
+          "agentTaskRequired",
+        );
+        // Add a bounded non-personal observation to the same encrypted #208 directive.
+        // Never modify task execution status, provider jobs or customer data.
+        const text = [
+          "WhatsApp",
+          role,
+          suggestion,
+          "total=" + counts.total,
+          "failed=" + counts.failed,
+          "language=" + locale,
+        ].join(" · ");
+        const ref = cipher.digest(r.id + ":" + text);
+        if (!d.messages.some((x: any) => x.communicationRef === ref)) {
+          d.messages.push({ author: "manager", text, communicationRef: ref });
+          d.updatedAt = new Date().toISOString();
+          await c.query(
+            "update ab.settings set value=$3 where tenant_id=$1 and key=$2",
+            [
+              s.tenant_id,
+              key,
+              {
+                ...row.value,
+                updatedAt: d.updatedAt,
+                encrypted: cipher.seal(d),
+              },
+            ],
+          );
+          await audit(
+            c,
+            s.tenant_id,
+            s.user_id,
+            "group_agent_communication_review",
+            "group_agent_directive",
+            d.id,
+            [
+              "agent:" + executiveIdentity[role],
+              "company:" + r.company_id,
+              action,
+            ],
+          );
+        }
+      }
+      return {
+        role,
+        action,
+        agent: executiveIdentity[role],
+        suggestion,
+        locale,
+        counts,
+        send: false,
+        personalData: false,
+      };
     }),
   );
   app.post(
@@ -720,7 +973,9 @@ export function registerCommunication(
       const d = z
         .object({
           event: z.enum(useCases),
-          locale: z.enum(["ar", "en"]),
+          locale: localeSchema.default(
+            preference(cipher.open(r.payload_cipher)).locale,
+          ),
           expectedLast: z.string().nullable(),
         })
         .strict()
@@ -730,7 +985,12 @@ export function registerCommunication(
           "select value from ab.settings where tenant_id=$1 and key=$2",
           [
             s.tenant_id,
-            "wa-sandbox-approval:" + r.id + ":" + d.event + ":" + d.locale,
+            (liveTenant ? "wa-approval:" : "wa-sandbox-approval:") +
+              r.id +
+              ":" +
+              d.event +
+              ":" +
+              d.locale,
           ],
         )
       ).rows[0]?.value;
@@ -742,7 +1002,13 @@ export function registerCommunication(
       });
       requireOk(decision.eligible, 403, "approvalRequired");
       const templates = serviceTemplates[d.event];
-      const preview = templates[d.locale === "ar" ? 0 : 1].replace(
+      requireOk(
+        !liveTenant ||
+          approvals.content === templates[languages.indexOf(d.locale)],
+        403,
+        "approvalRequired",
+      );
+      const preview = templates[languages.indexOf(d.locale)].replace(
         "{{1}}",
         r.file_number,
       );
@@ -759,13 +1025,13 @@ export function registerCommunication(
           s.user_id,
           { category: "utility", estimate: price },
         );
-        await simulate(c, id, r, {
+        await dispatch(c, id, r, {
           template: "ab_" + d.event,
           locale: d.locale,
           reference: r.file_number,
         });
       });
-      return { simulated: true, enabled: false };
+      return { simulated: !liveTenant, enabled: false };
     }),
   );
   app.post(
@@ -886,20 +1152,35 @@ export function registerCommunication(
       const r = await thread(c, m, req);
       const messages = (
         await c.query(
-          "select * from ab.wa_messages where thread_id=$1 order by id",
+          "select w.*,a.payload_cipher attachment,j.state job from ab.wa_messages w left join ab.wa_media a on a.message_id=w.message_id and a.expires_at>now() left join ab.wa_jobs j on j.direction='out' and j.job_key=w.message_id::text where w.thread_id=$1 order by w.id",
           [r.id],
         )
       ).rows.map((x: any) => ({
         id: x.id,
         origin: x.origin,
         kind: x.kind,
-        status: x.status,
+        status:
+          !x.job || x.job === "done"
+            ? x.status
+            : x.job === "dead"
+              ? "failed"
+              : x.job,
         sender: x.sender_id,
         senderName:
           m.state.users.find((u: any) => u.id === x.sender_id)?.username ||
           null,
         date: x.created_at,
         ...cipher.open(x.payload_cipher),
+        file:
+          x.attachment && (!x.job || x.job === "done")
+            ? cipher.open(x.attachment)
+            : undefined,
+        translations: Object.fromEntries(
+          languages.map((l) => [
+            l,
+            translate(cipher.open(x.payload_cipher).text, l),
+          ]),
+        ),
       }));
       const links = [];
       for (const link of (
@@ -918,6 +1199,7 @@ export function registerCommunication(
       return {
         messages,
         links,
+        ...preference(cipher.open(r.payload_cipher)),
         assigned: r.assigned_to,
         staff:
           m.actor.roleId === "owner"
@@ -983,16 +1265,58 @@ export function registerCommunication(
     }),
   );
   app.post(
+    base + "/:id/translate",
+    call(async (c: any, m: any, s: any, req: any) => {
+      const r = await thread(c, m, req);
+      const target = localeSchema.parse(
+        req.body.locale || preference(cipher.open(r.payload_cipher)).locale,
+      );
+      return {
+        translated: translate(
+          z.string().max(4096).parse(req.body.text),
+          target,
+        ),
+      };
+    }),
+  );
+  app.post(
     base + "/:id/message",
     call(async (c: any, m: any, s: any, req: any) => {
       const r = await thread(c, m, req);
-      const { origin, expectedLast, ...body } = req.body;
+      const { origin, expectedLast, locale, original, ...body } = req.body;
+      requireOk(!liveTenant || origin === "erp", 403, "simulationDisabled");
+      const language = localeSchema.parse(
+        locale || preference(cipher.open(r.payload_cipher)).locale,
+      );
+      const parsed = message.parse(body);
+      if (original !== undefined)
+        requireOk(
+          translate(z.string().min(1).max(4096).parse(original), language) ===
+            parsed.text,
+          422,
+          "translationMismatch",
+        );
+      const record = {
+        ...parsed,
+        locale: language,
+        original: original || undefined,
+      };
       if (origin !== "erp") owner(m);
       const source = z.enum(["customer", "phone", "erp"]).parse(origin);
       const key = z.uuid().parse(req.headers["idempotency-key"]);
       if (source === "erp") {
         await verifyDestination(c, cipher, r);
         await lockReply(c, r.id, expectedLast);
+        if (
+          !r.assigned_to &&
+          !["owner", "general_manager", "regional_manager"].includes(
+            m.actor.roleId,
+          )
+        )
+          await c.query(
+            "update ab.wa_routes set assigned_to=$2 where thread_id=$1",
+            [r.id, s.user_id],
+          );
         const eligible = await c.query(
           "select 1 from ab.wa_messages where thread_id=$1 and origin='customer' and created_at between now()-interval '24 hours' and clock_timestamp()",
           [r.id],
@@ -1005,11 +1329,11 @@ export function registerCommunication(
         r,
         "sandbox:" + s.user_id + ":" + key,
         source,
-        message.parse(body),
+        record,
         source === "erp" ? s.user_id : null,
       );
-      if (source === "erp") await simulate(c, id, r, message.parse(body));
-      return { simulated: true };
+      if (source === "erp") await dispatch(c, id, r, message.parse(body));
+      return { simulated: !liveTenant };
     }),
   );
   app.post(

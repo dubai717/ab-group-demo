@@ -278,7 +278,7 @@ test("035 and 019 share one channel history", async (t) => {
     await t.test(
       "a revoked assignee loses both thread and inbox metadata",
       async () => {
-        await f.req("POST", path + "/assign", { user: null });
+        await f.req("POST", path + "/assign", { user: f.org.user });
         await f.login(f.worker.username, f.worker.password);
         await f.req("GET", path, undefined, 403);
         assert(
@@ -365,6 +365,28 @@ test("035 and 019 share one channel history", async (t) => {
     await t.test(
       "agent delegation is company-specific, aggregate-only, no sends",
       async () => {
+        const directiveId = crypto.randomUUID();
+        const directive = {
+          id: directiveId,
+          ownerId: f.org.user,
+          mode: "executive",
+          companyIds: [f.co1],
+          status: "review",
+          messages: [],
+          tasks: ["auditor", "collector", "marketer"].map((role) => ({
+            role,
+            companyId: f.co1,
+            status: "proposed",
+          })),
+        };
+        await f.admin.query(
+          "insert into ab.settings(tenant_id,key,value) values($1,$2,$3)",
+          [
+            f.org.tenant,
+            "group-agent-directive:" + directiveId,
+            { encrypted: f.cipher.seal(directive), researchQueue: "review" },
+          ],
+        );
         for (const [role, action] of Object.entries({
           manager: "plan_directive",
           auditor: "audit_review",
@@ -388,6 +410,22 @@ test("035 and 019 share one channel history", async (t) => {
           const result = await f.req("POST", path + "/agent-preview", { role });
           assert.equal(result.send, false);
           assert.equal(result.personalData, false);
+          for (let i = 0; i < 2; i++)
+            await f.req("POST", path + "/agent-preview", { role, directiveId });
+          const rec = (
+            await f.admin.query("select value from ab.settings where key=$1", [
+              "group-agent-directive:" + directiveId,
+            ])
+          ).rows[0].value;
+          assert.equal(rec.researchQueue, "review");
+          assert.equal(
+            f.cipher
+              .open(rec.encrypted)
+              .messages.filter((m: any) =>
+                m.text.includes(" · " + role + " · "),
+              ).length,
+            1,
+          );
           await f.req(
             "POST",
             root + "/" + f.threads[1] + "/agent-preview",

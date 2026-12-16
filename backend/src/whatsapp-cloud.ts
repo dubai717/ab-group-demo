@@ -48,7 +48,10 @@ export function cloudApi(opts: Options) {
       redirect: "error",
       signal: AbortSignal.timeout(12000),
     });
-    requireOk(response.ok, 502, "metaRequestFailed");
+    if (!response.ok)
+      throw Object.assign(new Error("metaRequestFailed"), {
+        graphStatus: response.status,
+      });
     return response;
   }
   async function download(mediaId: string): Promise<CloudFile> {
@@ -92,8 +95,13 @@ export function cloudApi(opts: Options) {
     to: string,
     input:
       | { text: string; file?: CloudFile }
-      | { template: string; locale: "ar" | "en"; reference: string },
+      | {
+          template: string;
+          locale: "ar" | "en" | "ur" | "ml";
+          reference: string;
+        },
     correlation: string,
+    beforeDispatch?: () => Promise<void>,
   ) {
     const payload: any = {
       messaging_product: "whatsapp",
@@ -149,6 +157,7 @@ export function cloudApi(opts: Options) {
         body: z.string().trim().min(1).max(4096).parse(input.text),
       };
     }
+    await beforeDispatch?.();
     const result = await (
       await request(sender + "/messages", {
         method: "POST",

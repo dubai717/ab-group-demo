@@ -1,3 +1,4 @@
+import {worker,queueInbound,type Transport} from "./whatsapp-worker.js";
 import {challenge,cloudApi} from './whatsapp-cloud.js';
 import {registerPush,deliverPush,attachPushWorker,type BackgroundPush} from './communication-push.js';
 import {government} from './public-relations.js';
@@ -78,6 +79,7 @@ import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {registerFinance,bankNotice} from "./finance.js";
 export interface Options {
+  communicationTransport?:Transport & {push?:BackgroundPush};
   communicationSandbox?: { tenant: string; actor: string; numberId: string; secret: string; verifyToken?:string; push?:BackgroundPush; emulator?:ReturnType<typeof cloudApi> };
   pool: Pool;
   key: string;
@@ -232,7 +234,7 @@ export async function build(options: Options) {
       if(req.body)req.body=normalizeContactPayload(req.body);
       return transaction(pool, s.tenant_id, s.user_id, async (c) => {
         // Personnel exports are never cached. Manual invoice replays recheck scope and read the invoice itself.
-        const key = s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
+        const key = /^\/api\/communication\/[a-f0-9-]+\/(translate|agent-preview)$/.test(req.url.split("?")[0]) || s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
         const fingerprint = cipher.digest(
           req.method + req.url + JSON.stringify(req.body || null),
         );
@@ -292,25 +294,41 @@ export async function build(options: Options) {
   registerCentralReports(app,call,cipher);
   registerCentralDashboard(app,call,cipher);
   registerCommunications(app,call,cipher,options);
-  const sandbox = options.communicationSandbox;
+  const live=options.communicationTransport;
+  requireOk(!live||!options.communicationSandbox,500,'ambiguousTransport')
+  const sandbox = options.communicationSandbox||live;
+  const webhookPath=live?"/webhooks/whatsapp":"/sandbox/whatsapp";
+  if(live){
+    const queue=worker(pool,cipher,live)
+    let busy=false
+    const interval=setInterval(async()=>{
+      if(busy)return
+      busy=true
+      try{await queue.sweep();for(let i=0;i<10&&await queue.tick();i++){}}
+      catch{app.log.warn("Communication worker deferred")}
+      finally{busy=false}
+    },5000)
+    interval.unref()
+    app.addHook("onClose",async()=>{clearInterval(interval)})
+  }
   if (sandbox) {
-    registerCommunication(app, call, cipher,sandbox.emulator);
+    registerCommunication(app, call, cipher,options.communicationSandbox?.emulator,live?.tenant);
     const push=sandbox.push;
     registerPush(app,call,cipher,push?.vapid.publicKey);
     if(push)attachPushWorker(app,()=>transaction(pool,sandbox.tenant,sandbox.actor,
       c=>deliverPush(c,cipher,push.vapid,push.send)));
-    app.get("/sandbox/whatsapp",async req=>challenge(req.query,sandbox.verifyToken||""));
+    app.get(webhookPath,async req=>challenge(req.query,sandbox.verifyToken||""));
     // Encapsulate raw parsing so authenticated JSON routes keep their parser and CSRF checks.
     await app.register(async (hooks) => {
       hooks.removeContentTypeParser("application/json");
       hooks.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 1048576 },
         (_req, bytes, done) => done(null, bytes));
-      hooks.post("/sandbox/whatsapp", async (req) => {
+      hooks.post(webhookPath, async (req) => {
         requireOk(Buffer.isBuffer(req.body), 415, "invalidEvent");
         const raw = req.body;
         const signature = String(req.headers["x-hub-signature-256"] || "");
         await transaction(pool, sandbox.tenant, sandbox.actor, (c) =>
-          receiveMeta(c, cipher, raw, signature, sandbox.secret, sandbox.numberId,sandbox.actor,sandbox.emulator?.download));
+          live?queueInbound(c,cipher,live,raw,signature):receiveMeta(c, cipher, raw, signature, sandbox.secret, sandbox.numberId,sandbox.actor,options.communicationSandbox?.emulator?.download));
         return { received: true };
       });
     });
@@ -1279,7 +1297,7 @@ export async function build(options: Options) {
       reply
         .type("application/javascript")
         .header("Cache-Control", "no-store")
-        .send('window.AB_CONFIG='+JSON.stringify({central:true,...(options.communicationSandbox?{communicationSandbox:true}:{}),demoBanking:options.demoBankingMode===true})+';'),
+        .send('window.AB_CONFIG='+JSON.stringify({central:true,...(options.communicationSandbox?{communicationSandbox:true}:live?{communicationLive:true}:{}),demoBanking:options.demoBankingMode===true})+';'),
     );
     // Explicit public allowlist: never serve backend/, migrations, .env, .git or node_modules.
     // Only renderer assets from the pinned installed package are exposed; no arbitrary node_modules access.

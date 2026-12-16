@@ -30,6 +30,12 @@ const { chromium } = require("playwright"),
     await p.selectOption("#wa-filter", "incoming");
     await p.fill("#wa-search", "000000000");
     await p.click(".wa-row");
+    assert.equal(await p.inputValue("#wa-language"), "en");
+    await p.selectOption("#wa-language", "ur");
+    await p.fill("#wa-compose textarea", "Hello Ahmed");
+    await p.click("#wa-translate");
+    await p.click("#wa-preview button");
+    assert.equal(await p.inputValue("#wa-compose textarea"), "سلام Ahmed");
     await p.fill("#wa-compose textarea", "Synthetic <b>message</b>");
     await p.click("#wa-compose button");
     await p.getByText("Synthetic <b>message</b>").first().waitFor();

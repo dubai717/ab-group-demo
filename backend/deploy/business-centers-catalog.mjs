@@ -86,3 +86,23 @@ export function whatsappMigration(root='.'){
  need(envelope,'WHATSAPP_TRANSACTION_ENVELOPE');
  return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
 }
+
+// Coordination pin from #208. Only checked in a combined checkout.
+export function groupAgentResearchJobsMigration(root='.'){
+ const path='supabase/proposed/034_group_agent_research_jobs.sql';
+ const sha256='5bd16894b3801d19ab233dd68fafa9abe734ce26c599e68928019152542fc826';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'GROUP_AGENT_RESEARCH_JOBS_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'GROUP_AGENT_RESEARCH_JOBS_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
+export function whatsappQueueMigration(root='.'){
+ const path='supabase/proposed/036_whatsapp_queue.sql';
+ const sha256='599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'WHATSAPP_QUEUE_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'WHATSAPP_QUEUE_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}

@@ -8,6 +8,9 @@ export async function communicationFixture() {
   await f.admin.query(
     await readFile("supabase/proposed/035_whatsapp.sql", "utf8"),
   );
+  await f.admin.query(
+    await readFile("supabase/proposed/036_whatsapp_queue.sql", "utf8"),
+  );
   const cipher = security(f.secret.key);
   const employee = await f.employee();
   for (const action of ["customer_view", "customer_followup"])
