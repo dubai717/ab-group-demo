@@ -16,9 +16,22 @@ export async function monthlyTerms(c:any,vehicle:string,contract:any){
  const first=(await c.query("select min(due_on)::text first from ab.vehicle_invoices where vehicle_id=$1 and kind='finance'",[vehicle])).rows[0].first;
  return {...contract,startOn:first||contract.startOn,serviceBillingPolicy:dueMonthPolicy};
 }
+// An activation date is a lower bound, never a replacement billing day.
+// Missed circular fees require separate review; neither runner backfills them.
+async function dueCirculars(c:any,cipher:any,co:string,asOf:string,notBefore?:string){
+ if(notBefore&&asOf<notBefore)return [];
+ const {rows}=await c.query('select id,payload_cipher from ab.vehicle_circulars where company_id=$1 and effective_on<=$2 order by id',[co,asOf]);
+ return rows.map((row:any)=>({id:row.id,terms:cipher.open(row.payload_cipher)})).filter(({terms:r}:any)=>{
+  if(!r.feeStart||r.feeStart>asOf||!r.monthlyFee||V.units(r.monthlyFee)===0n||!r.legalBasis||!r.notificationEvidence)return false;
+  const months=(Number(asOf.slice(0,4))-Number(r.feeStart.slice(0,4)))*12+
+   Number(asOf.slice(5,7))-Number(r.feeStart.slice(5,7));
+  return V.installmentDate(r.feeStart,months)===asOf;
+ });
+}
 export async function recurring(c:any,cipher:any,s:any,co:string,asOf=today(),options:{vehicleId?:string;notBefore?:string}={}){
  let issued=0;const year=Number(asOf.slice(0,4))+(asOf.slice(5,7)==='12'?1:0);
- const rows=(await c.query("select * from ab.vehicles where company_id=$1 and status in('Active','Pending') and ($2::uuid is null or id=$2)",[co,options.vehicleId||null])).rows;
+ const circulars=options.vehicleId?[]:await dueCirculars(c,cipher,co,asOf,options.notBefore);
+ const rows=(await c.query("select * from ab.vehicles where company_id=$1 and status in('Active','Pending') and ($2::uuid is null or id=$2) order by id",[co,options.vehicleId||null])).rows;
  for(const v of rows){const contracts=(await c.query('select * from ab.vehicle_contracts where vehicle_id=$1 order by created_at desc,id desc limit 1',[v.id])).rows;const contract=contracts[0];if(contract){const d=cipher.open(contract.payload_cipher);if(d.startOn){
  const eligible=v.status==='Active'&&(await c.query("select 1 from ab.customers where id=$1 and status='Active'",[v.customer_id])).rowCount;
  if(eligible){
@@ -32,8 +45,22 @@ export async function recurring(c:any,cipher:any,s:any,co:string,asOf=today(),op
  }
  }}
  if(options.vehicleId)continue;
- const circulars=(await c.query('select * from ab.vehicle_circulars where company_id=$1 and effective_on<=$2',[co,asOf])).rows;
- for(const circular of circulars){const r=cipher.open(circular.payload_cipher);if(r.types.length&&!r.types.includes(cipher.open(v.payload_cipher).vehicleType))continue;if(!r.feeStart||!r.monthlyFee||V.units(r.monthlyFee)===0n||!r.legalBasis||!r.notificationEvidence)continue;const result=(await c.query('select state from ab.vehicle_circular_results where vehicle_id=$1 and circular_id=$2 order by created_at desc,id desc limit 1',[v.id,circular.id])).rows[0];if(result&&['Completed','Exempted'].includes(result.state))continue;let cursor=options.notBefore&&r.feeStart<options.notBefore?asOf.slice(0,7)+'-01':r.feeStart;if(options.notBefore&&cursor<options.notBefore)continue;let safety=0;while(cursor<=asOf&&++safety<240){const old=(await c.query('select id from ab.vehicle_invoices where vehicle_id=$1 and source_key=$2',[v.id,'circular:'+circular.id+':'+cursor])).rows[0];await issue(c,cipher,s,v,'circular','circular:'+circular.id+':'+cursor,cursor,r.monthlyFee,{circularId:circular.id,legalBasis:r.legalBasis});if(!old)issued++;cursor=V.month(cursor,1);}
+ for(const circular of circulars){
+  const r=circular.terms;
+  if(r.types.length&&!r.types.includes(cipher.open(v.payload_cipher).vehicleType))continue;
+  const prefix='circular:'+circular.id+':',period=asOf.slice(0,7);
+  // A manual run and the worker can race. Preserve even an earlier, shifted
+  // invoice for this period for review instead of creating another charge.
+  await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[prefix+v.id+':'+period]);
+  const existing=await c.query(`select 1 from ab.vehicle_invoices
+   where vehicle_id=$1 and kind='circular' and source_key like $2
+   and due_on >= $3::date and due_on < $3::date + interval '1 month' limit 1`,
+   [v.id,prefix+'%',period+'-01']);
+  if(existing.rowCount)continue;
+  const result=(await c.query('select state from ab.vehicle_circular_results where vehicle_id=$1 and circular_id=$2 order by created_at desc,id desc limit 1',[v.id,circular.id])).rows[0];
+  if(result&&['Completed','Exempted'].includes(result.state))continue;
+  await issue(c,cipher,s,v,'circular',prefix+asOf,asOf,r.monthlyFee,{circularId:circular.id,legalBasis:r.legalBasis});
+  issued++;
  }
  }return {issued,throughYear:year};
 }
