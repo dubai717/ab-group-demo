@@ -5,7 +5,8 @@ export const researchSources=z.array(z.object({
  title:z.string().trim().min(1).max(200),
  url:z.url({protocol:/^https?$/}).optional(),
  observedOn:z.iso.date(),
- evidence:message
+ evidence:message,
+ refreshFromUrl:z.boolean().optional()
 }).strict()).max(6);
 
 const money=z.string().regex(/^\d{1,12}(\.\d{1,3})?$/).nullable();

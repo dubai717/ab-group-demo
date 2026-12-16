@@ -10,7 +10,7 @@ test('marketer research stores scoped evidence and review without launching an o
  const f=await businessCentersFixture();
  const fetchOriginal=globalThis.fetch;
  const env={OPENAI_API_KEY:'synthetic',AB_AGENTS_OPENAI_MODEL:'synthetic',AB_AGENTS_PRICED_MODEL:'synthetic',
-  AB_AGENTS_INPUT_USD_PER_MILLION:'1',AB_AGENTS_OUTPUT_USD_PER_MILLION:'2'};
+  AB_AGENTS_INPUT_USD_PER_MILLION:'1',AB_AGENTS_OUTPUT_USD_PER_MILLION:'2',AB_AGENTS_RESEARCH_SOURCE_HOSTS:'example.test'};
  const original=Object.fromEntries(Object.keys(env).map(name=>[name,process.env[name]]));
  try{
   Object.assign(process.env,env);
@@ -19,12 +19,18 @@ test('marketer research stores scoped evidence and review without launching an o
   const policy=(role:string,action:string,monthlyBudgetMicros:number)=>f.req('POST',path+'/policies/'+role,{
    enabled:true,companyIds:[f.co1],actions:[action],monthlyBudgetMicros
   });
-  await policy('manager','research_review',100000);
-  await policy('marketer','research_draft',100000);
+  await policy('manager','research_review',250000);
+  await policy('marketer','research_draft',250000);
   const cipher=security(f.secret.key);
   const job=(id:string)=>runResearchJob(f.runtime,cipher,f.org.tenant,id);
-  let calls=0;
+  let calls=0,sourceReads=0,priorComparisons=0;
   globalThis.fetch=async(input,options)=>{
+   if(String(input)==='https://example.test/study'){
+    sourceReads++;
+    assert.equal(options?.redirect,'error');
+    assert(!new Headers(options?.headers).has('authorization'));
+    return new Response('Synthetic public excerpt',{headers:{'content-type':'text/plain'}});
+   }
    if(String(input)!=='https://api.openai.com/v1/chat/completions')return fetchOriginal(input,options);
    calls++;
    // Any lock surviving the HTTP boundary would block this tenant transaction.
@@ -34,7 +40,9 @@ test('marketer research stores scoped evidence and review without launching an o
     return Response.json({choices:[{message:{content:JSON.stringify({summary:'Review estimates',opinions:['Study assumptions']})}}],usage:{prompt_tokens:40,completion_tokens:20}});
    const source=JSON.parse(body.messages[1].content);
    assert.equal(source.sources[0].title,'Synthetic market study');
+   assert.equal(source.sources[0].externalExcerpt,'Synthetic public excerpt');
    assert(!('companyId' in source));
+   priorComparisons=source.priorResults.length;
    return Response.json({choices:[{message:{content:JSON.stringify({
     summary:'Synthetic demand signal',
     findings:[{finding:'Potential demand',sourceIndexes:[0]}],
@@ -45,7 +53,7 @@ test('marketer research stores scoped evidence and review without launching an o
    })}}]});
   };
   const input={operationId:randomUUID(),mode:'research',companyId:f.co1,text:'دراسة فرص اصطناعية',
-   sources:[{title:'Synthetic market study',url:'https://example.test/study',observedOn:'2026-01-01',evidence:'Synthetic evidence'}]};
+   sources:[{title:'Synthetic market study',url:'https://example.test/study',observedOn:'2026-01-01',evidence:'Synthetic evidence',refreshFromUrl:true}]};
   const count=async()=>(await f.admin.query('select count(*)::int n from ab.marketing_opportunities')).rows[0].n;
   const initial=await count();
   await f.req('POST',path,{...input,companyIds:[f.co1,f.co2]},422);
@@ -64,6 +72,8 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.deepEqual(await f.req('POST',path,input),directive);
   await job(directive.id);
   assert.equal(calls,2);
+  assert.equal(sourceReads,1);
+  assert.equal(directive.research.sourceSnapshots[0].refreshStatus,'refreshed');
   const usage=await f.req('GET',path+'/policies');
   assert.equal(usage.find((row:any)=>row.role==='marketer').usage.calls,1);
   assert.equal(usage.find((row:any)=>row.role==='manager').usage.estimatedMicros,80);
@@ -72,13 +82,13 @@ test('marketer research stores scoped evidence and review without launching an o
   await job(blocked.id);
   assert.equal((await f.req('GET',path+'/'+blocked.id)).providerFailure,'agentBudgetExceeded');
   assert.equal(calls,2);
-  await policy('marketer','research_draft',100000);
+  await policy('marketer','research_draft',250000);
   const revoked=await f.req('POST',path,{...input,operationId:randomUUID()});
-  await f.req('POST',path+'/policies/marketer',{enabled:false,companyIds:[f.co1],actions:['research_draft'],monthlyBudgetMicros:100000});
+  await f.req('POST',path+'/policies/marketer',{enabled:false,companyIds:[f.co1],actions:['research_draft'],monthlyBudgetMicros:250000});
   await job(revoked.id);
   assert.equal((await f.req('GET',path+'/'+revoked.id)).providerFailure,'agentDelegationRequired');
   assert.equal(calls,2);
-  await policy('marketer','research_draft',100000);
+  await policy('marketer','research_draft',250000);
   const schedule={enabled:true,companyId:f.co1,frequency:'weekly',firstOn:'2026-01-01',text:input.text,sources:input.sources};
   const schedulePath=path+'/research-schedules';
   await f.req('POST',schedulePath,schedule);
@@ -124,6 +134,9 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.equal(measured.research.outcomes[0][0].actualProfit,'400');
   assert.deepEqual(measured.research.outcomes[0][0].comparison,{revenue:'-100.000',profit:'-100.000',cost:'0.000'});
   assert.equal(await count(),initial);
+  const learned=await f.req('POST',path,{...input,operationId:randomUUID()});
+  await job(learned.id);
+  assert.equal(priorComparisons,1);
   const collector=await f.employee();
   const collectorEmployee=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:collector.id,
    nameAr:'محصل اختبار',nameEn:'Synthetic collector',jobTitle:'Collections',hiredOn:'2025-01-01'});
@@ -138,7 +151,7 @@ test('marketer research stores scoped evidence and review without launching an o
   const proof=await f.proof(),otherProof=await f.proof(f.co2);
   await f.admin.query("update ab.document_versions set scan_status='clean' where id=any($1::uuid[])",[[proof,otherProof]]);
 
-  await policy('manager','plan_directive',100000);
+  await policy('manager','plan_directive',250000);
   await policy('collector','collection_followup',0);
   await policy('auditor','audit_review',0);
   const executiveInput={operationId:randomUUID(),mode:'executive',text:'راجع هذه الفاتورة',reference:{type:'invoice',id:invoice.id}};

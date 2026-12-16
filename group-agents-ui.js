@@ -152,10 +152,10 @@
     if(active.research){
      const section=document.createElement('section');
      const study=active.research;
-     const sources=active.researchSources||[];
+     const sources=study.sourceSnapshots||active.researchSources||[];
      const refs=indexes=>indexes.map(index=>sources[index]?.title).filter(Boolean).join('، ');
      section.innerHTML='<h4>'+t('دراسة مسوق','Marketer research')+'</h4><p>'+e(study.summary)+'</p>'+
-      '<ul>'+sources.map(source=>'<li>'+e(source.title)+' · '+e(source.observedOn)+' · '+e(source.url||'')+'</li>').join('')+'</ul>'+
+      '<ul>'+sources.map(source=>'<li>'+e(source.title)+' · '+e(source.observedOn)+' · '+e(source.url||'')+(source.refreshStatus?' · '+e(source.refreshStatus)+' '+e(source.checkedAt||''):'')+'</li>').join('')+'</ul>'+
       '<ul>'+study.findings.map(finding=>'<li>'+e(finding.finding)+' · '+e(refs(finding.sourceIndexes))+'</li>').join('')+'</ul>';
      if(study.managerReview)section.insertAdjacentHTML('beforeend','<h5>'+t('مراجعة المدير','Manager review')+'</h5><p>'+e(study.managerReview.summary)+'</p>');
      for(const [index,opportunity] of study.opportunities.entries()){
@@ -313,6 +313,7 @@
     (!directive&&!context?'<fieldset data-research-source hidden><legend>'+t('مصدر البحث','Research source')+'</legend>'+
      '<label>'+t('عنوان المصدر','Source title')+'<input name="sourceTitle" maxlength="200"></label>'+
      '<label>'+t('رابط المصدر','Source URL')+'<input name="sourceUrl" type="url"></label>'+
+     '<label><input type="checkbox" name="refreshSource">'+t('تحديث المصدر العام المعتمد','Refresh approved public source')+'</label>'+
      '<label>'+t('تاريخ المصدر','Source date')+'<input name="sourceDate" type="date"></label>'+
      '<label>'+t('مقتطف المصدر','Source excerpt')+'<textarea name="sourceEvidence" maxlength="4000"></textarea></label></fieldset>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
@@ -333,15 +334,16 @@
     const research=input.get('mode')==='research';
     const attachments=String(input.get('attachments')||'').split(/[\s,،]+/).filter(Boolean);
     const [title,url,observedOn,evidence]=['sourceTitle','sourceUrl','sourceDate','sourceEvidence'].map(name=>String(input.get(name)||'').trim());
-    const hasSource=title||url||observedOn||evidence;
-    if(research&&(companyIds.length!==1||(hasSource&&!(title&&observedOn&&evidence)))){
+    const refreshSource=input.has('refreshSource');
+    const hasSource=title||url||observedOn||evidence||refreshSource;
+    if(research&&(companyIds.length!==1||(hasSource&&!(title&&observedOn&&evidence&&(!refreshSource||url))))){
      notice.textContent=t('اختر شركة واحدة وأكمل بيانات المصدر إن أضفته.','Choose one company and complete the source details if supplied.');
      return;
     }
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{})});
      context=null;
      await show(d.id);
