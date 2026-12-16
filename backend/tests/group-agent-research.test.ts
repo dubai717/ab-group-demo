@@ -176,6 +176,7 @@ test('marketer research stores scoped evidence and review without launching an o
     tasks:[{role:'collector',description:'تابع الفاتورة',companyId:f.co1,dueOn:null},
      {role:'auditor',description:'راجع المستندات',companyId:f.co1,dueOn:null}]})}}]});
   };
+  const collectionPlanner=globalThis.fetch;
   await job(queuedExecutive.id);
   const executivePath=path+'/'+queuedExecutive.id,planned=await f.req('GET',executivePath);
   assert.equal(planned.status,'review');
@@ -234,6 +235,37 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.equal(tracked.execution[0].state,'Completed');
   assert.equal(tracked.tasks[1].result.collectionEvidence[0].allocated,'900.000');
   assert.equal(tracked.tasks[1].result.collectionEvidence[0].attempts,1);
+  const automaticInvoice=await f.bill('950');
+  const automaticInput={operationId:randomUUID(),mode:'executive',text:'تابع هذه الفاتورة ثم دققها',
+   autoEmployeeId:collectorEmployee.id,reference:{type:'invoice',id:automaticInvoice.id}};
+  await policy('manager','plan_directive',0);
+  const budgetAttempt=await f.req('POST',path,{operationId:randomUUID(),mode:'plan',companyId:f.co1,text:'توجيه قديم'});
+  await job(budgetAttempt.id);
+  assert.equal((await f.req('GET',path+'/'+budgetAttempt.id)).providerFailure,'agentBudgetExceeded');
+  await f.req('POST',path+'/policies/manager',{enabled:false,companyIds:[f.co1],actions:['plan_directive'],monthlyBudgetMicros:950000});
+  await f.req('POST',path,{operationId:randomUUID(),companyId:f.co1,text:'توجيه قديم بلا تفويض'},403);
+  await policy('manager','plan_directive',950000);
+  globalThis.fetch=collectionPlanner;
+  const automatic=await f.req('POST',path,automaticInput);
+  await job(automatic.id);
+  await job(automatic.id);
+  const assigned=await f.req('GET',path+'/'+automatic.id);
+  assert.equal(assigned.status,'waiting-employee');
+  const automaticTask=assigned.execution[0].id;
+  await job(automatic.id);
+  assert.equal((await f.req('GET',path+'/'+automatic.id)).tasks[1].status,'proposed');
+  await f.req('POST','/api/ledger/collections/invoices',{companyId:f.co1,customerId:f.client,currency:'AED',
+   receivedOn:f.date,actualCashReceived:true,invoices:[{invoiceId:automaticInvoice.id,amount:'950'}]});
+  const automaticRevision=(await f.req('GET','/api/collections/tasks/'+automaticTask)).task.revision;
+  await f.login(collector.username,collector.password);
+  await f.req('POST','/api/personnel/tasks/'+automaticTask+'/action',{action:'submit',note:'Synthetic outcome',revision:automaticRevision});
+  await f.login();
+  await f.req('POST','/api/personnel/tasks/'+automaticTask+'/action',{action:'complete',note:'Verified synthetic settlement',revision:automaticRevision+1});
+  await job(automatic.id);
+  await job(automatic.id);
+  const finalAutomatic=await f.req('GET',path+'/'+automatic.id);
+  assert.equal(finalAutomatic.status,'completed');
+  assert.equal(finalAutomatic.tasks[1].result.collectionEvidence[0].allocated,'950.000');
   assert.equal(tracked.execution[0].id,humanTaskId);
   assert.equal(tracked.tasks[1].status,'completed');
   const manual=await f.req('POST','/api/personnel/tasks',{companyId:f.co1,employeeId:collectorEmployee.id,
@@ -316,6 +348,38 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.equal(strategic.length,1);
   assert.deepEqual(strategic[0].companyIds,[f.co1,f.co2].sort());
   assert.equal(strategic[0].status,'queued');
+  for(const [role,actions] of [['manager',['plan_directive','research_review']],['collector',['collection_report']],['auditor',['audit_review']]] as const)
+   await f.req('POST',path+'/policies/'+role,{enabled:true,companyIds:[f.co1,f.co2],actions,monthlyBudgetMicros:950000});
+  for(const [kind,frequency] of [['collection','daily'],['oversight','weekly'],['research','monthly']] as const){
+   const scheduleId=randomUUID();
+   const schedule={scheduleId,enabled:true,kind,frequency,companyId:f.co1,firstOn:'2026-01-02',at:'08:30',text:'تقرير اصطناعي',sources:[]};
+   const savedSchedule=await f.req('POST',path+'/research-schedules',schedule);
+   assert.equal(savedSchedule.nextAt,'2026-01-02T04:30:00.000Z');
+   const key='group-agent-research-schedule:'+scheduleId;
+   await Promise.all([enqueueScheduledResearch(f.runtime,cipher,f.org.tenant,key),enqueueScheduledResearch(f.runtime,cipher,f.org.tenant,key)]);
+   const schedules=await f.req('GET',path+'/research-schedules');
+   const latest=schedules.find((row:any)=>row.scheduleId===scheduleId);
+   assert(latest.nextAt>savedSchedule.nextAt);
+   assert(latest.nextAt.endsWith('04:30:00.000Z'));
+   if(kind==='research'){
+    globalThis.fetch=async(request,options)=>{
+     if(String(request)!=='https://api.openai.com/v1/chat/completions')return syntheticFetch(request,options);
+     const body=JSON.parse(String(options?.body));
+     const output=body.messages[0].content.startsWith('You are AB Group manager')?{summary:'Review report',opinions:[]}:
+      {summary:'Monthly development',findings:[],opportunities:[]};
+     return Response.json({choices:[{message:{content:JSON.stringify(output)}}]});
+    };
+   }
+   await job(latest.lastRun.id);
+   if(kind==='research')await job(latest.lastRun.id);
+   const report=await f.req('GET',path+'/'+latest.lastRun.id);
+   assert.equal(report.status,kind==='research'?'review':'completed');
+   if(kind==='collection')assert(Array.isArray(report.tasks[0].result.balances));
+   const rescheduled=await f.req('POST',path+'/research-schedules',{...schedule,firstOn:'2026-01-03',at:'11:00',enabled:false});
+   assert.equal(rescheduled.nextAt,'2026-01-03T07:00:00.000Z');
+   await enqueueScheduledResearch(f.runtime,cipher,f.org.tenant,key);
+   assert.equal((await f.req('GET',path+'/research-schedules')).filter((row:any)=>row.scheduleId===scheduleId).length,1);
+  }
  }finally{
   globalThis.fetch=fetchOriginal;
   for(const [name,value] of Object.entries(original)){

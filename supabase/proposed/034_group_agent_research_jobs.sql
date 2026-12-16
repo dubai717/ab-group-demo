@@ -5,9 +5,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ab AS $$
  SELECT s.tenant_id,substring(s.key from 23)::uuid
  FROM ab.settings s
  WHERE s.key ~ '^group-agent-directive:[0-9a-f-]{36}$'
- AND (s.value->>'researchQueue'='queued' OR (
+ AND (s.value->>'researchQueue' IN ('queued','waiting-employee') OR (
   s.value->>'researchQueue'='running' AND (s.value->>'researchLeaseUntil')::bigint <= extract(epoch from now())*1000))
- ORDER BY s.value->>'updatedAt',s.tenant_id,s.key
+ ORDER BY (s.value->>'researchQueue'='waiting-employee'),s.value->>'updatedAt',s.tenant_id,s.key
  LIMIT 50
 $$;
 REVOKE ALL ON FUNCTION ab.group_agent_research_scopes() FROM PUBLIC;
@@ -40,7 +40,7 @@ RETURNS TABLE(tenant_id uuid,schedule_key text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ab AS $$
  SELECT s.tenant_id,s.key FROM ab.settings s
  WHERE s.key LIKE 'group-agent-research-schedule:%' AND s.value->>'enabled'='true'
- AND s.value->>'nextOn'<=(timezone('Asia/Dubai',now())::date)::text
+ AND coalesce((s.value->>'nextAt')::timestamptz,(s.value->>'nextOn')::date::timestamp AT TIME ZONE 'Asia/Dubai')<=now()
  ORDER BY s.value->>'nextOn',s.tenant_id,s.key LIMIT 50
 $$;
 REVOKE ALL ON FUNCTION ab.group_agent_research_schedules() FROM PUBLIC;
@@ -84,16 +84,30 @@ BEGIN
  principal=CASE
   WHEN $5='manager' AND $6='create_manual_task' THEN 'd01a0000-0000-4000-8000-000000000001'
   WHEN $5='auditor' AND $6='audit_review' THEN 'd01a0000-0000-4000-8000-000000000002'
-  WHEN $5='collector' AND $6='collection_followup' THEN 'd01a0000-0000-4000-8000-000000000003'
+  WHEN $5='collector' AND $6 IN ('collection_followup','collection_report') THEN 'd01a0000-0000-4000-8000-000000000003'
   WHEN $5='marketer' AND $6='marketing_opportunity' THEN 'd01a0000-0000-4000-8000-000000000004'
  END;
  IF principal IS NULL OR current_setting('ab.actor',true) IS DISTINCT FROM principal
  OR NOT coalesce(ab.group_agent_research_scope_active($2,$3),false)
  OR NOT EXISTS(SELECT 1 FROM ab.settings s WHERE s.tenant_id=ab.tenant()
    AND s.key='group-agent-directive:'||$1 AND s.value->>'ownerId'=$2::text AND s.value->>'researchQueue'='queued')
+ OR ($5<>'manager' AND NOT EXISTS(SELECT 1 FROM ab.settings s WHERE s.tenant_id=ab.tenant() AND s.key='group-agent-policy:manager'
+   AND s.value->>'enabled'='true' AND s.value->'companyIds' ? $3::text AND s.value->'actions' ? 'plan_directive'))
  OR NOT EXISTS(SELECT 1 FROM ab.settings s WHERE s.tenant_id=ab.tenant() AND s.key='group-agent-policy:'||$5
    AND s.value->>'enabled'='true' AND s.value->'companyIds' ? $3::text AND s.value->'actions' ? $6)
  THEN RETURN NULL; END IF;
+ IF $6='collection_report' THEN
+  WITH balances AS (
+   SELECT i.currency,i.due_on,greatest(i.amount-ab.financial_allocation_total(i.id)
+    -coalesce((SELECT sum(a.amount) FROM ab.vehicle_invoice_adjustments a WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id),0),0) AS balance
+   FROM ab.vehicle_invoices i WHERE i.tenant_id=ab.tenant() AND i.company_id=$3
+  ), totals AS (
+   SELECT currency,sum(balance)::text AS outstanding,coalesce(sum(balance) FILTER(WHERE due_on<timezone('Asia/Dubai',now())::date),0)::text AS overdue
+   FROM balances GROUP BY currency
+  )
+  SELECT jsonb_build_object('balances',coalesce(jsonb_agg(to_jsonb(totals)),'[]'::jsonb)) INTO outcome FROM totals;
+  RETURN outcome;
+ END IF;
  IF $6='audit_review' THEN
   WITH scoped AS (
    SELECT o.id,o.kind,o.effective_on,o.document_version_id,
@@ -159,4 +173,13 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ab.group_agent_execute(uuid,uuid,uuid,uuid,text,text,uuid,uuid,date,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ab.group_agent_execute(uuid,uuid,uuid,uuid,text,text,uuid,uuid,date,text) TO ab_runtime;
+CREATE OR REPLACE FUNCTION ab.group_agent_followup_ready(owner_id uuid,company_id uuid,invoice_id uuid,task_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ab AS $$
+ SELECT current_setting('ab.actor',true)='d01a0000-0000-4000-8000-000000000001'
+ AND ab.group_agent_research_scope_active($1,$2)
+ AND EXISTS(SELECT 1 FROM ab.tasks t WHERE t.tenant_id=ab.tenant() AND t.company_id=$2
+  AND t.id=$4 AND t.source_id=$3 AND t.source_type='collection_invoice' AND t.state IN ('Completed','Closed'))
+$$;
+REVOKE ALL ON FUNCTION ab.group_agent_followup_ready(uuid,uuid,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ab.group_agent_followup_ready(uuid,uuid,uuid,uuid) TO ab_runtime;
 COMMIT;

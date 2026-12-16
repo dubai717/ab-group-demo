@@ -7,10 +7,10 @@ export type ExecutiveRole=typeof executiveRoles[number];
 export const actionByRole={
  manager:['research_review','plan_directive','manage_manual_task','create_manual_task'],
  auditor:['audit_review','preview_assignment'],
- collector:['collection_followup','preview_assignment'],
+ collector:['collection_followup','preview_assignment','collection_report'],
  marketer:['research_draft','marketing_opportunity','preview_assignment']
 } as const;
-const actions=['research_draft','research_review','plan_directive','manage_manual_task','create_manual_task','audit_review','collection_followup','marketing_opportunity','preview_assignment'] as const;
+const actions=['research_draft','research_review','plan_directive','manage_manual_task','create_manual_task','audit_review','collection_followup','collection_report','marketing_opportunity','preview_assignment'] as const;
 export type ExecutiveAction=typeof actions[number];
 
 export const executivePolicy=z.object({

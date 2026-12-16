@@ -41,6 +41,9 @@ export const researchOutcome=z.object({
 }).strict();
 
 export const researchSchedule=z.object({
- enabled:z.boolean(),companyId:z.uuid().optional(),companyIds:z.array(z.uuid()).min(1).max(20).optional(),frequency:z.enum(['weekly','monthly']),
- firstOn:z.iso.date(),text:message,sources:researchSources
-}).strict().refine(value=>Boolean(value.companyId)!==Boolean(value.companyIds));
+ scheduleId:z.uuid().optional(),kind:z.enum(['research','collection','oversight']).default('research'),
+ enabled:z.boolean(),companyId:z.uuid().optional(),companyIds:z.array(z.uuid()).min(1).max(20).optional(),frequency:z.enum(['daily','weekly','monthly','custom']),
+ firstOn:z.iso.date(),at:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).default('00:00'),
+ intervalDays:z.number().int().min(1).max(365).optional(),endOn:z.iso.date().optional(),text:message,sources:researchSources
+}).strict().refine(value=>(Boolean(value.companyId)!==Boolean(value.companyIds))&&
+ (value.frequency!=='custom'||!!value.intervalDays)&&(!value.endOn||value.endOn>=value.firstOn));

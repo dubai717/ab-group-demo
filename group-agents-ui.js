@@ -59,7 +59,7 @@
      const actions={
       manager:{research_review:t('مراجعة البحث','Review research'),plan_directive:t('تحليل التوجيه','Plan directive'),manage_manual_task:t('تعديل مهمة يدوية مفتوحة','Update open manual task'),create_manual_task:t('إنشاء مهمة يدوية وإسنادها','Create and assign manual task')},
       marketer:{research_draft:t('إعداد البحث','Draft research'),marketing_opportunity:t('تسجيل فرصة','Record opportunity'),preview_assignment:t('معاينة التكليف','Preview assignment')},
-      collector:{collection_followup:t('متابعة التحصيل','Collection follow-up'),preview_assignment:t('معاينة التكليف','Preview assignment')},
+      collector:{collection_followup:t('متابعة التحصيل','Collection follow-up'),preview_assignment:t('معاينة التكليف','Preview assignment'),collection_report:t('تقرير التحصيل','Collection report')},
       auditor:{audit_review:t('مراجعة التدقيق','Audit review'),preview_assignment:t('معاينة التكليف','Preview assignment')}
      }[agent.role];
      settings.innerHTML='<h4>'+e(agent.name)+'</h4>'+
@@ -87,40 +87,61 @@
      section.append(settings);
     }
     const schedule=document.createElement('form');
+    const newScheduleId=crypto.randomUUID();
     const saved=await api('/research-schedules');
-    schedule.innerHTML='<h4>'+t('جدولة أبحاث مسوق','Schedule marketer research')+'</h4>'+
+    schedule.innerHTML='<h4>'+t('التوجيهات والتقارير الدورية','Recurring directives and reports')+'</h4>'+
+     '<label>'+t('الجدول المراد تعديله','Schedule to edit')+'<select name="editSchedule"><option value="">'+t('جدول جديد','New schedule')+'</option>'+
+     saved.filter(item=>item.scheduleId).map(item=>'<option value="'+e(item.scheduleId)+'">'+e(item.text)+'</option>').join('')+'</select></label>'+
      '<ul>'+saved.map(item=>'<li>'+e((item.companyIds||[item.companyId]).map(id=>data.companies.find(co=>co.id===id)?.name).filter(Boolean).join('، '))+' · '+
-      e(item.frequency==='weekly'?t('أسبوعي','Weekly'):t('شهري','Monthly'))+' · '+e(item.nextOn)+' · '+
+      e(item.frequency)+' · '+e(item.nextAt?new Date(item.nextAt).toLocaleString(undefined,{timeZone:'Asia/Dubai'}):item.nextOn)+(item.lastRun?.id?' · <a href="'+e(link(item.lastRun.id))+'">'+t('آخر تشغيل','Last run')+' · '+e(status(item.lastRun.status))+'</a>':'')+(item.lastRun?.failure?' · '+e(item.lastRun.failure):'')+' · '+
       t(item.enabled?'مفعّل':'متوقف',item.enabled?'Enabled':'Stopped')+'</li>').join('')+'</ul>'+
      '<label>'+t('الشركة','Company')+'<select name="companies" multiple required>'+companyOptions(data)+'</select></label>'+
-     '<label>'+t('الدورية','Cadence')+'<select name="frequency"><option value="weekly">'+t('أسبوعي','Weekly')+
-     '</option><option value="monthly">'+t('شهري','Monthly')+'</option></select></label>'+
-     '<label>'+t('تاريخ أول بحث','First research date')+'<input name="firstOn" type="date" required></label>'+
+     '<label>'+t('نوع التقرير','Report type')+'<select name="kind"><option value="research">'+t('تطوير الأعمال','Business development')+
+     '</option><option value="collection">'+t('التحصيل','Collections')+'</option><option value="oversight">'+t('الرقابة','Oversight')+'</option></select></label>'+
+     '<label>'+t('الدورية','Cadence')+'<select name="frequency"><option value="daily">'+t('يومي','Daily')+
+     '</option><option value="weekly">'+t('أسبوعي','Weekly')+'</option><option value="monthly">'+t('شهري','Monthly')+
+     '</option><option value="custom">'+t('كل عدد محدد من الأيام','Custom days')+'</option></select></label>'+
+     '<label>'+t('عدد الأيام للدورية المخصصة','Custom interval days')+'<input name="intervalDays" type="number" min="1" max="365"></label>'+
+     '<label>'+t('تاريخ أول تنفيذ','First run date')+'<input name="firstOn" type="date" required></label>'+
+     '<label>'+t('الوقت بتوقيت الإمارات','Time in UAE')+'<input name="at" type="time" value="00:00" required></label>'+
+     '<label>'+t('تاريخ الانتهاء','End date')+'<input name="endOn" type="date"></label>'+
      '<label><input name="enabled" type="checkbox">'+t('تفعيل الجدول','Enable schedule')+'</label>'+
      '<label>'+t('موضوع البحث','Research topic')+'<textarea name="text" required maxlength="4000"></textarea></label>'+
-     '<button class="secondary-btn">'+t('حفظ الجدول','Save schedule')+'</button>';
+     '<p>'+t('الاستلام داخل النظام في مركز توجيهات المالك','Delivered in the owner directive center')+'</p>'+
+     '<button type="button" class="secondary-btn" data-assistant-mic aria-pressed="false"><span>'+t('إملاء موضوع التقرير','Dictate report topic')+'</span></button>'+
+     '<p role="status" data-assistant-voice-status></p><button class="secondary-btn">'+t('حفظ الجدول','Save schedule')+'</button>';
     const selectedCompanies=()=>[...schedule.elements.companies.selectedOptions].map(option=>option.value).filter(Boolean).sort();
-    const matchingSchedule=()=>saved.find(row=>(row.companyIds||[row.companyId]).slice().sort().join(',')===selectedCompanies().join(',')&&row.frequency===schedule.elements.frequency.value);
+    const matchingSchedule=()=>saved.find(row=>row.scheduleId&&row.scheduleId===schedule.elements.editSchedule.value)||saved.find(row=>!row.scheduleId&&(row.companyIds||[row.companyId]).slice().sort().join(',')===selectedCompanies().join(',')&&row.frequency===schedule.elements.frequency.value&&(row.kind||'research')===schedule.elements.kind.value);
     const loadSchedule=()=>{
      const item=matchingSchedule();
-     for(const name of ['firstOn','text'])schedule.elements[name].value=item?.[name]||'';
+     for(const name of ['firstOn','text','endOn','intervalDays','at'])schedule.elements[name].value=item?.[name]||(name==='at'?'00:00':'');
      schedule.elements.enabled.checked=Boolean(item?.enabled);
     };
-    schedule.elements.companies.onchange=loadSchedule;
-    schedule.elements.frequency.onchange=loadSchedule;
+    schedule.elements.editSchedule.onchange=()=>{
+     const loaded=saved.find(row=>row.scheduleId===schedule.elements.editSchedule.value);
+     if(loaded){
+      for(const item of schedule.elements.companies.options)item.selected=(loaded.companyIds||[loaded.companyId]).includes(item.value);
+      schedule.elements.kind.value=loaded.kind||'research';
+      schedule.elements.frequency.value=loaded.frequency;
+     }
+     loadSchedule();
+    };
     schedule.onsubmit=event=>{
      event.preventDefault();
      const form=new FormData(schedule),button=schedule.querySelector('button'),companyIds=selectedCompanies();
      if(!companyIds.length)return;
      const old=matchingSchedule();
+     const scheduleId=old?.scheduleId||(old?undefined:newScheduleId);
      button.disabled=true;
      void run(async()=>{
-      await api('/research-schedules','POST',{companyIds,frequency:form.get('frequency'),firstOn:form.get('firstOn'),
+      await api('/research-schedules','POST',{...(scheduleId?{scheduleId}:{}),companyIds,kind:form.get('kind'),frequency:form.get('frequency'),firstOn:form.get('firstOn'),at:form.get('at'),
+       ...(form.get('endOn')?{endOn:form.get('endOn')}:{}),...(form.get('intervalDays')?{intervalDays:Number(form.get('intervalDays'))}:{}),
        text:form.get('text'),enabled:form.has('enabled'),sources:old?.sources||[]});
       content.querySelector('[data-agent-policies]').click();
      }).finally(()=>{button.disabled=false;});
     };
     section.append(schedule);
+    root.DashboardUI?.bindAssistantDictation(dialog,schedule,()=>dialog.open&&schedule.isConnected,'text');
     content.append(section);
    });
    for(const item of content.querySelectorAll('[data-directive]'))item.onclick=event=>{event.preventDefault();void run(()=>show(item.dataset.directive));};
@@ -145,6 +166,33 @@
       plan_json:['محتوى الخطة ليس JSON صالحًا','Invalid plan JSON'],plan_schema:['الخطة تخالف المخطط المطلوب','Plan schema mismatch']};
      error.textContent=reasons[active.providerFailure]?t(...reasons[active.providerFailure]):status(active.status);
      view.append(error);
+    }
+    for(const task of active.tasks.filter(row=>Array.isArray(row.result?.balances))){
+     const report=document.createElement('p');
+     report.textContent=task.result.balances.map(row=>row.currency+' '+t('المستحق','Outstanding')+' '+row.outstanding+
+      ' · '+t('المتأخر','Overdue')+' '+row.overdue).join('، ');
+     view.append(report);
+    }
+    if(root.CommunicationUI?.enabled()&&active.result){
+     const translation=document.createElement('form');
+     translation.innerHTML='<label>'+t('معرّف محادثة التواصل','Communication thread ID')+'<input name="thread" required></label>'+
+      '<label>'+t('لغة معاينة الملخص','Summary preview language')+'<select name="locale">'+
+      '<option value="ar">العربية</option><option value="en">English</option><option value="ur">اردو</option>'+
+      '<option value="ml">മലയാളം</option></select></label>'+
+      '<button class="secondary-btn">'+t('معاينة الترجمة عبر مركز التواصل','Preview translation in Communication Center')+'</button><p aria-live="polite"></p>';
+     translation.onsubmit=event=>{
+      event.preventDefault();
+      const input=new FormData(translation),thread=String(input.get('thread')).trim();
+      if(!/^[a-f0-9-]{36}$/i.test(thread))return;
+      const button=translation.querySelector('button');
+      button.disabled=true;
+      void run(async()=>{
+       const result=await CenterForms.api('communication/'+encodeURIComponent(thread)+'/translate','POST',
+        {locale:input.get('locale'),text:active.result.slice(0,4096)},crypto.randomUUID());
+       translation.querySelector('p').textContent=result.translated;
+      }).finally(()=>{button.disabled=false;});
+     };
+     view.append(translation);
     }
     if(active.manualTaskResult){
      const result=document.createElement('p');
@@ -349,6 +397,7 @@
      '<label>'+t('تاريخ المصدر','Source date')+'<input name="sourceDate" type="date"></label>'+
      '<label>'+t('مقتطف المصدر','Source excerpt')+'<textarea name="sourceEvidence" maxlength="4000"></textarea></label></fieldset>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
+    (!directive&&context?.type==='invoice'?'<label>'+t('موظف التحصيل المفوّض للتنفيذ التلقائي','Collector for delegated automatic follow-up')+'<input name="autoEmployeeId"></label>':'')+
     (!directive?'<label>'+t('معرّفات نسخ المستندات المرتبطة','Linked document version IDs')+
      '<input name="attachments" maxlength="310"></label>'+
      '<label>'+t('مرفق جديد','New attachment')+'<input name="attachmentFile" type="file" accept=".pdf,.png,.jpg,.jpeg"></label>'+
@@ -423,7 +472,7 @@
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
      const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:researchMode,...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
-      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{}),...(manualTask?{manualTask}:{}),...(manualCreation?{manualCreation}:{})});
+      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{}),...(manualTask?{manualTask}:{}),...(manualCreation?{manualCreation}:{}),...(input.get('mode')==='executive'&&String(input.get('autoEmployeeId')||'').trim()?{autoEmployeeId:String(input.get('autoEmployeeId')).trim()}:{})});
      context=null;
      await show(d.id);
     }).finally(()=>buttons.forEach(button=>button.disabled=false));

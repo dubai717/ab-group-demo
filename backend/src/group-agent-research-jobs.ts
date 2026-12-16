@@ -118,8 +118,18 @@ async function runServiceOperation(pool:Pool,cipher:ReturnType<typeof security>,
    directive.status=directive.tasks.every((item:any)=>item.status==='completed')?'completed':'review';
    directive.result=directive.status==='completed'?'اكتملت إجراءات الوكلاء.':'توجد تكليفات بانتظار المراجعة.';
   }
+  if(role==='collector'&&directive.autoEmployeeId&&result.followupTaskId){
+   directive.autoFollowup=result.followupTaskId;
+   directive.status='waiting-employee';
+   directive.result='أُسندت متابعة التحصيل، وسيبدأ التدقيق بعد إكمالها.';
+  }
+  if(role==='auditor'&&directive.autoFollowup)delete directive.autoFollowup;
   await auditResearch(c,tenantId,directive,role,'group_agent_service_executed');
   delete directive.serviceJob;
+  if(directive.scheduleKind&&directive.scheduleKind!=='research'){
+   const nextTask=directive.tasks.find((item:any)=>item.status==='proposed');
+   if(nextTask){directive.serviceJob=nextTask;directive.status='queued';}
+  }
   delete directive.providerFailure;
   await save(c,cipher,row,directive);
  });
@@ -127,9 +137,22 @@ async function runServiceOperation(pool:Pool,cipher:ReturnType<typeof security>,
 export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security>,tenantId:string,id:string){
  const claim=await transaction(pool,tenantId,executiveIdentity.manager,async c=>{
   const row=(await c.query('select * from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,prefix+id])).rows[0];
-  if(!row||!['queued','running'].includes(row.value.researchQueue))return;
+  if(!row||!['queued','running','waiting-employee'].includes(row.value.researchQueue))return;
   const directive=cipher.open(row.value.encrypted);
   if((!['research','executive'].includes(directive.mode)&&!directive.previewJob)||directive.id!==id||directive.lease?.expiresAt>Date.now())return;
+  if(directive.status==='waiting-employee'&&directive.autoFollowup){
+   const ready=(await c.query('select ab.group_agent_followup_ready($1,$2,$3,$4) as ready',
+    [directive.ownerId,directive.companyId,directive.reference.id,directive.autoFollowup])).rows[0]?.ready;
+   if(ready){
+    const audit=directive.tasks.find((task:any)=>task.role==='auditor'&&task.status==='proposed');
+    if(audit){
+     directive.serviceJob={id:audit.id,role:'auditor',companyId:audit.companyId,action:'audit_review',recordId:directive.reference.id};
+     directive.status='queued';
+    }
+   }
+   await save(c,cipher,row,directive);
+   return;
+  }
   if(directive.manualCreation||directive.serviceJob)return {operationRole:(directive.manualCreation?'manager':directive.serviceJob.role) as ExecutiveRole};
   const role:ExecutiveRole=directive.previewJob?.tasks[directive.previewJob.results.length].role??(directive.mode==='executive'||directive.research?'manager':'marketer');
   const block=async(reason:string)=>{
@@ -255,6 +278,18 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
     current.tasks=[...completed,...proposed];
     current.status='review';
     current.result='خطة المدير جاهزة لمراجعة المالك.';
+    if(current.autoEmployeeId&&current.reference?.type==='invoice'){
+     const collector=proposed.find(task=>task.role==='collector'&&task.companyId===current.companyId);
+     const audit=proposed.find(task=>task.role==='auditor'&&task.companyId===current.companyId);
+     if(collector&&audit){
+      const invoiceId=current.reference.id;
+      current.serviceJob={id:collector.id,role:'collector',action:'collection_followup',companyId:collector.companyId,
+       recordId:invoiceId,employeeId:current.autoEmployeeId,dueOn:collector.dueOn&&collector.dueOn>=today()?collector.dueOn:today(),
+       payload:{title:'متابعة تحصيل / Collection follow-up',expectedResult:'Actual settlement or authorized closure',
+        invoiceId,groupAgent:{directiveId:current.id,taskId:collector.id,service:'group-agents/collector'}}};
+      current.status='queued';
+     }
+    }
    }
    await auditResearch(c,tenantId,current,role,'group_agent_executive_planned');
   }else if(role==='marketer'){
@@ -274,29 +309,46 @@ export async function runResearchJob(pool:Pool,cipher:ReturnType<typeof security
 export async function enqueueScheduledResearch(pool:Pool,cipher:ReturnType<typeof security>,tenantId:string,key:string){
  await transaction(pool,tenantId,executiveIdentity.manager,async c=>{
   const row=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2 for update',[tenantId,key])).rows[0];
-  if(!key.startsWith('group-agent-research-schedule:')||!row?.value.enabled||row.value.nextOn>today())return;
+  if(!key.startsWith('group-agent-research-schedule:')||!row?.value.enabled)return;
   const config=cipher.open(row.value.encrypted);
+  const dueAt=new Date(row.value.nextAt||row.value.nextOn+'T00:00:00+04:00');
+  const when=new Date();
+  if(dueAt>when)return;
   const companyIds=[...new Set<string>(config.companyIds||[config.companyId])].sort();
   const context={companyIds,companyId:companyIds.length===1?companyIds[0]:null,ownerId:config.ownerId};
+  const kind=config.kind||'research';
   const day=Number(config.firstOn.slice(8,10));
-  const next=nextReportDate(new Date(row.value.nextOn+'T00:00:00+04:00'),config.frequency,day,new Date());
+  const frequency=config.frequency;
+  const milliseconds=(config.intervalDays||1)*86400000;
+  const next=frequency==='custom'?new Date(dueAt.getTime()+(Math.floor((when.getTime()-dueAt.getTime())/milliseconds)+1)*milliseconds):
+   nextReportDate(dueAt,frequency,day,when);
   if(!next)throw Error('Invalid research cadence');
   const nextOn=new Date(next.getTime()+4*3600000).toISOString().slice(0,10);
-  const update=()=>c.query('update ab.settings set value=$3 where tenant_id=$1 and key=$2',[tenantId,key,{...row.value,nextOn}]);
-  if(!await activeScope(c,context)){await update();return;}
+  const update=(lastRun:any)=>c.query('update ab.settings set value=$3 where tenant_id=$1 and key=$2',
+   [tenantId,key,{...row.value,nextOn,nextAt:next.toISOString(),enabled:!config.endOn||nextOn<=config.endOn,lastRun}]);
+  if(config.endOn&&today()>config.endOn){await update({status:'expired'});return;}
+  if(!await activeScope(c,context)){await update({status:'scope-revoked'});return;}
   try{
-   await requireExecutiveDelegation(c,tenantId,companyIds,'marketer','research_draft');
-   await requireExecutiveDelegation(c,tenantId,companyIds,'manager','research_review');
-  }catch(error){if(!(error instanceof ApiError)||error.status!==403)throw error;await update();return;}
-  const id=randomUUID(),now=new Date().toISOString();
-  const directive={...context,id,mode:'research',strategy:companyIds.length>1,companyScope:config.companyScope,reference:null,
-   status:'queued',tasks:[],messages:[{author:'owner',text:config.text}],replies:{},
+   await requireExecutiveDelegation(c,tenantId,companyIds,'manager',kind==='research'?'research_review':'plan_directive');
+   if(kind==='research')await requireExecutiveDelegation(c,tenantId,companyIds,'marketer','research_draft');
+   if(kind==='collection')await requireExecutiveDelegation(c,tenantId,companyIds,'collector','collection_report');
+   if(kind==='oversight')await requireExecutiveDelegation(c,tenantId,companyIds,'auditor','audit_review');
+  }catch(error){if(!(error instanceof ApiError)||error.status!==403)throw error;await update({status:'delegation-revoked'});return;}
+  const id=randomUUID(),now=when.toISOString();
+  const directive={...context,id,mode:kind==='research'?'research':'executive',strategy:companyIds.length>1,companyScope:config.companyScope,reference:null,
+   status:'queued',tasks:[] as any[],messages:[{author:'owner',text:config.text}],replies:{},
    createdAt:now,updatedAt:now,researchSources:config.sources,researchPipeline:null,
-   scheduledFor:row.value.nextOn,result:null,understanding:null};
+   scheduledFor:row.value.nextOn,scheduleKind:kind,result:null,understanding:null,serviceJob:undefined as any};
+  if(kind!=='research'){
+   const role=kind==='collection'?'collector':'auditor',action=kind==='collection'?'collection_report':'audit_review';
+   directive.tasks=companyIds.map(companyId=>({id:randomUUID(),companyId,role,action,agent:agentNames[role],
+    description:config.text,status:'proposed'}));
+   directive.serviceJob=directive.tasks[0];
+  }
   await c.query('insert into ab.settings(tenant_id,key,value) values($1,$2,$3)',[tenantId,prefix+id,{
    ownerId:config.ownerId,updatedAt:now,researchQueue:'queued',encrypted:cipher.seal(directive)
   }]);
-  await update();
+  await update({status:'queued',id,scheduledFor:dueAt.toISOString()});
  });
 }
 
