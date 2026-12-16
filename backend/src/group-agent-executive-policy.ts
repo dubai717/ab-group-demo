@@ -4,10 +4,19 @@ import {requireOk} from './core.js';
 export const executiveRoles=['manager','auditor','collector','marketer'] as const;
 export type ExecutiveRole=typeof executiveRoles[number];
 
+export const actionByRole={
+ manager:['research_review','plan_directive'],
+ auditor:['audit_review'],
+ collector:['collection_followup'],
+ marketer:['research_draft','marketing_opportunity']
+} as const;
+const actions=['research_draft','research_review','plan_directive','audit_review','collection_followup','marketing_opportunity'] as const;
+export type ExecutiveAction=typeof actions[number];
+
 export const executivePolicy=z.object({
  enabled:z.boolean(),
  companyIds:z.array(z.uuid()).max(100),
- actions:z.array(z.enum(['research_draft','research_review'])).max(2),
+ actions:z.array(z.enum(actions)).max(2),
  monthlyBudgetMicros:z.number().int().min(0).max(1_000_000_000)
 }).strict();
 
@@ -24,9 +33,12 @@ export async function readExecutivePolicy(c:any,tenantId:string,role:ExecutiveRo
  return row?executivePolicy.parse(row.value):{enabled:false,companyIds:[],actions:[],monthlyBudgetMicros:0};
 }
 
-export async function requireResearchDelegation(c:any,tenantId:string,companyId:string,role:'marketer'|'manager'){
+export async function requireExecutiveDelegation(c:any,tenantId:string,companies:string[],role:ExecutiveRole,action:ExecutiveAction){
  const policy=await readExecutivePolicy(c,tenantId,role);
- const action=role==='marketer'?'research_draft':'research_review';
- requireOk(policy.enabled&&policy.companyIds.includes(companyId)&&policy.actions.includes(action),403,'agentDelegationRequired');
+ requireOk(policy.enabled&&companies.every(company=>policy.companyIds.includes(company))&&policy.actions.includes(action),403,'agentDelegationRequired');
  return policy;
+}
+
+export async function requireResearchDelegation(c:any,tenantId:string,companyId:string,role:'marketer'|'manager'){
+ return requireExecutiveDelegation(c,tenantId,[companyId],role,role==='marketer'?'research_draft':'research_review');
 }

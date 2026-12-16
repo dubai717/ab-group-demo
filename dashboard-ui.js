@@ -446,10 +446,10 @@
   {id:'grant',label:['تجهيز صلاحية متابعة التحصيل','Prepare collection follow-up access'],match:/(?=.*(?:صلاحي|access|permission))(?=.*(?:منح|عط|أضف|اضف|تجهيز|grant|prepare|give))(?=.*(?:تحصيل|collection))/i}
  ];
  const canUseAssistant=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
- function bindAssistantDictation(dialog,form,isCurrent){
+ function bindAssistantDictation(dialog,form,isCurrent,inputName='command'){
   const button=form.querySelector('[data-assistant-mic]');
   const status=form.querySelector('[data-assistant-voice-status]');
-  const input=form.elements.command;
+  const input=form.elements[inputName];
   const Recognition=root.SpeechRecognition||root.webkitSpeechRecognition;
   const startLabel=t('الإملاء الصوتي','Voice dictation');
   const unavailable=t('الإملاء الصوتي غير متاح في هذا المتصفح. يمكنك الكتابة أو استخدام ميكروفون لوحة المفاتيح.','Voice dictation is unavailable in this browser. Type your command or use your keyboard microphone.');
@@ -668,5 +668,5 @@
    }),0);
   });
  }
- root.DashboardUI={render:renderUI,bind,invalidate(){epoch++;targetCache=null;data=null;loading=false;error='';}};
+ root.DashboardUI={render:renderUI,bind,bindAssistantDictation,invalidate(){epoch++;targetCache=null;data=null;loading=false;error='';}};
 })(globalThis);

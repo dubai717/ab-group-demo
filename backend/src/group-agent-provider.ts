@@ -2,7 +2,7 @@ import {z} from 'zod';
 
 export const roles=['marketer','auditor','collector'] as const;
 export const message=z.string().trim().min(1).max(4000);
-const plan=z.object({
+export const agentPlan=z.object({
  understanding:message,
  question:message.nullable(),
  tasks:z.array(z.object({role:z.enum(roles),description:message,dueOn:z.iso.date().nullable(),companyId:z.uuid().nullable().optional(),draft:message.nullable().optional()})).max(8)
@@ -27,10 +27,14 @@ const knownFinishReasons=['stop','length','content_filter','tool_calls','functio
 
 // Only the fixed provider host receives the credential. Diagnostics contain no prompts or response bodies.
 export async function makePlan(messages:{author:string;text:string}[],type:string|null,companies:{id:string;name:string}[],timeoutMs=providerTimeoutMs){
- return requestTextJSON(plan,[
+ return requestTextJSON(agentPlan,managerPlanMessages(messages,type,companies),timeoutMs);
+}
+
+export function managerPlanMessages(messages:{author:string;text:string}[],type:string|null,companies:{id:string;name:string}[]){
+ return [
    {role:'system',content:'You are مدير. Reply in the language of the owner. Return JSON with understanding, question (string or null), tasks (array of role, description, dueOn date or null, companyId). Pick a companyId from the supplied scope for every task. Roles are marketer, auditor, collector. Write each task description as a self-contained assignment with only the facts and language needed by its specialist. Keep other assignments out of that description. Ask for clarification when scope or a requested action cannot be determined. If a marketing offer or contract draft is requested and enough information is supplied, include editable draft text in the marketing task. External research is unavailable; ask the owner for a source or missing data. Never claim actions were executed. Do not plan payments, approvals, posting, external messages or signing. Transaction type: '+(type||'none')+'. Company scope: '+JSON.stringify(companies)},
    ...messages.map(item=>({role:item.author==='owner'?'user':'assistant',content:item.text}))
- ],timeoutMs);
+ ];
 }
 
 const previewRules={

@@ -124,6 +124,71 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.equal(measured.research.outcomes[0][0].actualProfit,'400');
   assert.deepEqual(measured.research.outcomes[0][0].comparison,{revenue:'-100.000',profit:'-100.000',cost:'0.000'});
   assert.equal(await count(),initial);
+  const collector=await f.employee();
+  const collectorEmployee=await f.req('POST','/api/personnel/employees',{companyId:f.co1,userId:collector.id,
+   nameAr:'محصل اختبار',nameEn:'Synthetic collector',jobTitle:'Collections',hiredOn:'2025-01-01'});
+  for(const action of ['customer_view','customer_followup','ledger_view'])
+   await f.req('POST','/api/users/'+collector.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+  const customer=(await f.admin.query('select payload_cipher from ab.customers where id=$1',[f.client])).rows[0];
+  await f.admin.query('update ab.customers set payload_cipher=$2 where id=$1',[f.client,
+   cipher.seal({...cipher.open(customer.payload_cipher),phones:[{id:'test-phone',number:'+971500000001',status:'valid'}]})]);
+  const invoice=await f.bill('900');
+  const customerContext=await f.req('GET',path+'/context?type=customer&id='+f.client);
+  assert.equal(customerContext.company.id,f.co1);
+  const proof=await f.proof(),otherProof=await f.proof(f.co2);
+  await f.admin.query("update ab.document_versions set scan_status='clean' where id=any($1::uuid[])",[[proof,otherProof]]);
+
+  await policy('manager','plan_directive',100000);
+  await policy('collector','collection_followup',0);
+  await policy('auditor','audit_review',0);
+  const executiveInput={operationId:randomUUID(),mode:'executive',text:'راجع هذه الفاتورة',reference:{type:'invoice',id:invoice.id}};
+  await f.req('POST',path,{...executiveInput,attachments:[otherProof]},422);
+  const queuedExecutive=await f.req('POST',path,{...executiveInput,attachments:[proof]});
+  assert.deepEqual(queuedExecutive.attachments,[{id:proof}]);
+  assert.equal(queuedExecutive.status,'queued');
+  globalThis.fetch=async(request,options)=>{
+   if(String(request)!=='https://api.openai.com/v1/chat/completions')return fetchOriginal(request,options);
+   return Response.json({choices:[{message:{content:JSON.stringify({understanding:'متابعة وتدقيق',question:null,
+    tasks:[{role:'collector',description:'تابع الفاتورة',companyId:f.co1,dueOn:null},
+     {role:'auditor',description:'راجع المستندات',companyId:f.co1,dueOn:null}]})}}]});
+  };
+  await job(queuedExecutive.id);
+  const executivePath=path+'/'+queuedExecutive.id,planned=await f.req('GET',executivePath);
+  assert.equal(planned.status,'review');
+  assert.equal(planned.tasks.length,2);
+  const followupCount=async()=>(await f.admin.query("select count(*)::int n from ab.tasks where source_type='collection_invoice' and source_id=$1",[invoice.id])).rows[0].n;
+  assert.equal(await followupCount(),0);
+  const followupUrl=executivePath+'/tasks/'+planned.tasks[0].id;
+  await f.login(collector.username,collector.password);
+  await f.req('POST',followupUrl,{employeeId:collectorEmployee.id},403);
+  await f.login();
+  const delegated=await f.req('POST',followupUrl,{employeeId:collectorEmployee.id});
+  const humanTaskId=delegated.tasks[0].result.followupTaskId;
+  assert.equal((await f.req('POST',followupUrl,{employeeId:collectorEmployee.id})).tasks[0].result.followupTaskId,humanTaskId);
+  assert.equal(await followupCount(),1);
+  await f.login(collector.username,collector.password);
+  const attempt=await f.req('POST','/api/collections/tasks/'+humanTaskId+'/attempts',{
+   outcome:'off',phoneId:'test-phone',note:'Synthetic contact attempt'
+  });
+  assert.equal(attempt.taskClosed,false);
+  await f.login();
+  const openExecution=await f.req('GET',executivePath);
+  assert.equal(openExecution.execution[0].lastOutcome,'off');
+  await f.req('POST','/api/ledger/collections/invoices',{companyId:f.co1,customerId:f.client,currency:'AED',
+   receivedOn:f.date,actualCashReceived:true,invoices:[{invoiceId:invoice.id,amount:'900'}]});
+  const revision=(await f.req('GET','/api/collections/tasks/'+humanTaskId)).task.revision;
+  await f.login(collector.username,collector.password);
+  await f.req('POST','/api/personnel/tasks/'+humanTaskId+'/action',{action:'submit',note:'Synthetic completed follow-up',revision});
+  await f.login();
+  await f.req('POST','/api/personnel/tasks/'+humanTaskId+'/action',{action:'complete',note:'Verified synthetic settlement',revision:revision+1});
+  await f.req('POST',executivePath+'/tasks/'+planned.tasks[1].id,{});
+  const tracked=await f.req('GET',executivePath);
+  assert.equal(tracked.status,'completed');
+  assert.equal(tracked.execution[0].state,'Completed');
+  assert.equal(tracked.tasks[1].result.collectionEvidence[0].allocated,'900.000');
+  assert.equal(tracked.tasks[1].result.collectionEvidence[0].attempts,1);
+  assert.equal(tracked.execution[0].id,humanTaskId);
+  assert.equal(tracked.tasks[1].status,'completed');
  }finally{
   globalThis.fetch=fetchOriginal;
   for(const [name,value] of Object.entries(original)){

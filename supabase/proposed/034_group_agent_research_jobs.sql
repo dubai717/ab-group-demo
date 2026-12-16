@@ -24,7 +24,7 @@ ALTER POLICY personnel_active_actor ON ab.audit_events
  WITH CHECK (ab.hr_actor_allowed() OR (
   actor_id::text=current_setting('ab.actor',true) AND actor_type='service'
   AND entity_type='group_agent_directive'
-  AND ((actor_id='d01a0000-0000-4000-8000-000000000001' AND action='group_agent_research_manager_reviewed')
+  AND ((actor_id='d01a0000-0000-4000-8000-000000000001' AND action IN ('group_agent_research_manager_reviewed','group_agent_executive_planned'))
    OR (actor_id='d01a0000-0000-4000-8000-000000000004' AND action='group_agent_research_submitted'))));
 CREATE OR REPLACE FUNCTION ab.group_agent_research_scope_active(owner_id uuid,company_id uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ab AS $$

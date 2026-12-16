@@ -46,7 +46,7 @@ export function assignedCollectorPermissionMigration(root='.'){
 }
 export function groupAgentResearchJobsMigration(root='.'){
  const path='supabase/proposed/034_group_agent_research_jobs.sql';
- const sha256='1561aca96c62f0cf4aa3982d123786c576f85b3f8e604db6ca79ff0549d5607e';
+ const sha256='c81a869d318861775d79d3f2a8e68d8a4d1280dd77af269a92b05b93a63d7fd2';
  const body=readFileSync(root+'/'+path,'utf8');
  need(createHash('sha256').update(body).digest('hex')===sha256,'GROUP_AGENT_RESEARCH_JOBS_SQL_HASH');
  const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);

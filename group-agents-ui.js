@@ -4,7 +4,7 @@
  const e=value=>CenterForms.esc(value??'');
  const api=(path='',...args)=>CenterForms.api('group-agents'+path,...args);
  const available=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
- const labels={queued:['في قائمة الانتظار','Queued'],running:['قيد التنفيذ','Running'],cancelled:['ملغى','Cancelled'],waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
+ const labels={'waiting-employee':['بانتظار الموظف','Waiting for employee'],queued:['في قائمة الانتظار','Queued'],running:['قيد التنفيذ','Running'],cancelled:['ملغى','Cancelled'],waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
   'provider-unavailable':['تعذّر الاتصال بمزوّد الذكاء الاصطناعي','AI provider unavailable'],
   'provider-unconfigured':['إعداد مزوّد الذكاء الاصطناعي مطلوب','AI provider configuration required']};
  const status=key=>labels[key]?t(...labels[key]):key;
@@ -45,20 +45,31 @@
    content.querySelector('[data-agent-new]').onclick=()=>form(data,null);
    content.querySelector('[data-agent-policies]').onclick=()=>void run(async()=>{
     const section=document.createElement('section');
+    const states=data.directives.reduce((counts,directive)=>{
+     counts[directive.status]=(counts[directive.status]||0)+1;
+     return counts;
+    },{});
+    section.innerHTML='<h3>'+t('حالات التوجيهات المعروضة','Displayed directive states')+'</h3><ul>'+
+     Object.entries(states).map(([state,count])=>'<li>'+e(status(state))+' · '+e(count)+'</li>').join('')+'</ul>';
     const policies=await api('/policies');
     content.querySelector('[data-policy-section]')?.remove();
     section.dataset.policySection='';
     for(const agent of policies){
      const settings=document.createElement('form');
-     const action={manager:'research_review',marketer:'research_draft'}[agent.role];
+     const actions={
+      manager:{research_review:t('مراجعة البحث','Review research'),plan_directive:t('تحليل التوجيه','Plan directive')},
+      marketer:{research_draft:t('إعداد البحث','Draft research'),marketing_opportunity:t('تسجيل فرصة','Record opportunity')},
+      collector:{collection_followup:t('متابعة التحصيل','Collection follow-up')},
+      auditor:{audit_review:t('مراجعة التدقيق','Audit review')}
+     }[agent.role];
      settings.innerHTML='<h4>'+e(agent.name)+'</h4>'+
       '<p>'+e(agent.id)+' · '+e(agent.month)+' · '+t('المبلغ المحجوز بالدولار','Reserved USD')+' '+e(agent.usage.reservedMicros/1e6)+' · '+t('التكلفة المقدّرة من الطلبات المقاسة','Estimated cost from metered calls')+' '+
       e(agent.usage.estimatedMicros===undefined?'—':agent.usage.estimatedMicros/1e6)+'</p>'+
       '<label><input type="checkbox" name="enabled" '+(agent.policy.enabled?'checked':'')+'>'+t('مفعّل','Enabled')+'</label>'+
       '<label>'+t('الشركات المفوضة','Delegated companies')+'<select name="companies" multiple>'+
       data.companies.map(co=>'<option value="'+e(co.id)+'" '+(agent.policy.companyIds.includes(co.id)?'selected':'')+'>'+e(co.name)+'</option>').join('')+'</select></label>'+
-      (action?'<label><input type="checkbox" name="action" '+(agent.policy.actions.includes(action)?'checked':'')+'>'+
-       (agent.role==='manager'?t('مراجعة البحث','Review research'):t('إعداد البحث','Draft research'))+'</label>':'')+
+      Object.entries(actions).map(([action,label])=>'<label><input type="checkbox" name="action" value="'+e(action)+'" '+
+       (agent.policy.actions.includes(action)?'checked':'')+'>'+e(label)+'</label>').join('')+
       '<label>'+t('الميزانية الشهرية بالدولار','Monthly budget in USD')+
       '<input name="budget" type="number" min="0" max="1000" step="0.000001" value="'+e(agent.policy.monthlyBudgetMicros/1e6)+'" required></label>'+
       '<button class="secondary-btn">'+t('حفظ التفويض','Save delegation')+'</button>';
@@ -69,7 +80,7 @@
       button.disabled=true;
       void run(async()=>{
        await api('/policies/'+agent.role,'POST',{enabled:input.has('enabled'),companyIds:input.getAll('companies'),
-        actions:input.has('action')?[action]:[],monthlyBudgetMicros:Math.round(Number(input.get('budget'))*1e6)});
+        actions:input.getAll('action'),monthlyBudgetMicros:Math.round(Number(input.get('budget'))*1e6)});
        notice.textContent=t('حُفظ التفويض.','Delegation saved.');
       }).finally(()=>{button.disabled=false;});
      };
@@ -129,6 +140,14 @@
       plan_json:['محتوى الخطة ليس JSON صالحًا','Invalid plan JSON'],plan_schema:['الخطة تخالف المخطط المطلوب','Plan schema mismatch']};
      error.textContent=reasons[active.providerFailure]?t(...reasons[active.providerFailure]):status(active.status);
      view.append(error);
+    }
+    if(active.execution?.length||active.attachments?.length){
+     const details=document.createElement('section');
+     details.innerHTML=(active.execution?.length?'<h4>'+t('متابعة تنفيذ الموظف','Employee execution')+'</h4><ul>'+
+      active.execution.map(task=>'<li>#'+e(task.number)+' · '+e(task.state)+' · '+e(task.completedAt||task.dueOn||'—')+' · '+e(task.lastOutcome||'—')+'</li>').join('')+'</ul>':'')+
+      (active.attachments?.length?'<h4>'+t('المستندات المرتبطة','Linked documents')+'</h4><ul>'+
+       active.attachments.map(document=>'<li>'+e(document.id)+'</li>').join('')+'</ul>':'');
+     view.append(details);
     }
     if(active.research){
      const section=document.createElement('section');
@@ -213,7 +232,7 @@
         ' · '+e(WorkspaceUI.formatNumber(row.outstanding))+' / '+e(WorkspaceUI.formatNumber(row.overdue))+'</p>').join('')).join('');
      view.append(report);
     }
-    if(active.mode!=='report'&&active.tasks.some(task=>task.status==='proposed')){
+    if(!['report','executive'].includes(active.mode)&&active.tasks.some(task=>task.status==='proposed')){
      const preview=document.createElement('button');
      preview.type='button';
      preview.className='secondary-btn';
@@ -275,7 +294,7 @@
      const cancel=document.createElement('button');
      cancel.type='button';
      cancel.className='secondary-btn';
-     cancel.textContent=t('إلغاء البحث','Cancel research');
+     cancel.textContent=t('إلغاء التوجيه','Cancel directive');
      cancel.onclick=()=>void run(async()=>{await api('/'+active.id+'/research/cancel','POST',{confirm:true});await show(active.id);});
      view.append(refresh,cancel);
     }else if(active.status!=='cancelled'&&!active.research?.managerReview)form(data,active);
@@ -285,11 +304,11 @@
    content.querySelector('[data-agent-form]')?.remove();
    const form=document.createElement('form');form.dataset.agentForm='';
    const optional=Boolean(directive);
-   form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):t('طلب مركبة','Vehicle request'))+
+   form.innerHTML=(context&&!directive?'<p>'+e(context.type==='invoice'?t('فاتورة','Invoice'):context.type==='customer'?t('ملف عميل','Customer file'):context.type==='vehicle'?t('ملف مركبة','Vehicle file'):t('طلب مركبة','Vehicle request'))+
     ' · <a href="'+e(context.url)+'">'+e(context.number)+'</a> · '+e(context.company.name)+'</p>':'')+
     (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
     (!directive?'<label>'+t('نوع التوجيه','Directive type')+'<select name="mode"><option value="plan">'+t('توجيه عام','General directive')+
-    '</option><option value="report">'+t('تقرير فقط','Report only')+'</option>'+
+    '</option><option value="executive">'+t('توجيه تنفيذي مفوّض','Delegated executive directive')+'</option><option value="report">'+t('تقرير فقط','Report only')+'</option>'+
     (!context?'<option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option>':'')+'</select></label>':'')+
     (!directive&&!context?'<fieldset data-research-source hidden><legend>'+t('مصدر البحث','Research source')+'</legend>'+
      '<label>'+t('عنوان المصدر','Source title')+'<input name="sourceTitle" maxlength="200"></label>'+
@@ -297,16 +316,22 @@
      '<label>'+t('تاريخ المصدر','Source date')+'<input name="sourceDate" type="date"></label>'+
      '<label>'+t('مقتطف المصدر','Source excerpt')+'<textarea name="sourceEvidence" maxlength="4000"></textarea></label></fieldset>':'')+
     '<label>'+t('التوجيه أو التوضيح','Directive or clarification')+'<textarea name="text" maxlength="4000" '+(optional?'':'required')+'></textarea></label>'+
+    (!directive?'<label>'+t('معرّفات نسخ المستندات المرتبطة','Linked document version IDs')+
+     '<input name="attachments" maxlength="310"></label>':'')+
+    '<button type="button" class="secondary-btn" data-assistant-mic aria-pressed="false"><span>'+t('الإملاء الصوتي','Voice dictation')+
+    '</span></button><p data-assistant-voice-status role="status"></p>'+
     '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>'+
     (directive&&directive.mode!=='research'?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
    const source=form.querySelector('[data-research-source]');
    if(source)form.elements.mode.onchange=()=>{source.hidden=form.elements.mode.value!=='research';};
    content.append(form);
+   root.DashboardUI?.bindAssistantDictation(dialog,form,()=>dialog.open&&form.isConnected,'text');
    const operationId=crypto.randomUUID();
    form.onsubmit=event=>{
     event.preventDefault();
     const input=new FormData(form,event.submitter),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
     const research=input.get('mode')==='research';
+    const attachments=String(input.get('attachments')||'').split(/[\s,،]+/).filter(Boolean);
     const [title,url,observedOn,evidence]=['sourceTitle','sourceUrl','sourceDate','sourceEvidence'].map(name=>String(input.get(name)||'').trim());
     const hasSource=title||url||observedOn||evidence;
     if(research&&(companyIds.length!==1||(hasSource&&!(title&&observedOn&&evidence)))){
@@ -316,8 +341,8 @@
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence}]}:{})}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
-      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{})});
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+      ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{})});
      context=null;
      await show(d.id);
     }).finally(()=>buttons.forEach(button=>button.disabled=false));
@@ -350,7 +375,7 @@
   bootKey=key;
   if(directive){void open(directive==='all'?null:directive);return;}
   void api('/context?'+new URLSearchParams({type,id})).then(context=>type==='vehicle-request'
-   ?VehicleUI.openNotification(context.id):LedgerUI.openAgentInvoice(context)).catch(error=>{
+   ?VehicleUI.openNotification(context.id):type==='invoice'?LedgerUI.openAgentInvoice(context):RecordLinks.open(type,context.id)).catch(error=>{
     bootKey='';alert(error.message);
    });
  }
