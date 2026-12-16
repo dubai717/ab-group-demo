@@ -92,16 +92,17 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   })};
  }
  async function research(c:any,m:any,s:any,d:any){
-  requireOk(d.companyIds.length===1&&marketingAllowed(m,d.companyId),403,'denied');
+  requireOk(d.companyIds.length>0&&d.companyIds.every((id:string)=>marketingAllowed(m,id)),403,'denied');
   if(d.research?.managerReview||d.status==='running'||d.status==='queued')return;
   requireOk((await c.query("select to_regprocedure('ab.group_agent_research_scopes()') available")).rows[0].available,503,'agentQueueSchemaPending');
-  await requireResearchDelegation(c,s.tenant_id,d.companyId,'marketer');
-  await requireResearchDelegation(c,s.tenant_id,d.companyId,'manager');
+  await requireExecutiveDelegation(c,s.tenant_id,d.companyIds,'marketer','research_draft');
+  await requireExecutiveDelegation(c,s.tenant_id,d.companyIds,'manager','research_review');
   if(!d.research){
    const table=(await c.query("select to_regclass('ab.marketing_opportunities') as available")).rows[0].available;
-   d.researchPipeline=table?(await c.query(`select stage,count(*)::int as count
-    from ab.marketing_opportunities where tenant_id=$1 and company_id=$2 group by stage order by stage`,
-    [s.tenant_id,d.companyId])).rows:null;
+   d.researchPipeline=table?(await c.query(`select company_id as "companyId",stage,count(*)::int as count
+    from ab.marketing_opportunities where tenant_id=$1 and company_id=any($2::uuid[])
+    group by company_id,stage order by company_id,stage`,[s.tenant_id,d.companyIds])).rows:null;
+   d.companyScope=d.companyIds.map((id:string)=>company(m,id));
   }
   delete d.providerFailure;
   d.status='queued';
@@ -246,7 +247,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  }));
  app.post('/api/group-agents',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
-  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','executive']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),reference:reference.optional()}).strict().parse(req.body);
+  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','strategy','executive']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),reference:reference.optional()}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+input.operationId]);
   const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,prefix+input.operationId])).rows[0];
   if(prior){
@@ -258,7 +259,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   const companyIds=linked?[linked.company.id]:[...new Set(input.companyIds||(input.companyId?[input.companyId]:[]))];
   for(const id of companyIds)company(m,id);
   const companyId=companyIds.length===1?companyIds[0]:null;
-  requireOk(input.mode==='research'?companyIds.length===1&&!linked:!input.sources,422,'researchScopeRequired');
+  requireOk(input.mode==='research'?companyIds.length===1&&!linked:input.mode==='strategy'?companyIds.length>=2&&!linked:!input.sources,422,'researchScopeRequired');
   if(input.manualTask){
    requireOk(input.mode==='executive'&&companyIds.length===1&&!linked,422,'manualTaskScopeRequired');
    requireOk((await c.query("select 1 from ab.tasks where tenant_id=$1 and company_id=$2 and id=$3 and source_type='manual'",
@@ -274,8 +275,8 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
    order by v.id`,[s.tenant_id,companyId,attachmentIds])).rows:[];
   requireOk(attachments.length===attachmentIds.length,422,'invalidAttachmentScope');
   const now=new Date().toISOString();
-  const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,mode:input.mode||'plan',ownerId:s.user_id,
-   reference:linked,attachments,...(input.manualTask?{manualTask:input.manualTask}:{}),...(input.mode==='research'?{researchSources:input.sources||[]}:{}),createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
+  const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,mode:input.mode==='strategy'?'research':input.mode||'plan',ownerId:s.user_id,
+   reference:linked,attachments,...(input.manualTask?{manualTask:input.manualTask}:{}),...((input.mode==='research'||input.mode==='strategy')?{researchSources:input.sources||[],strategy:input.mode==='strategy'}:{}),createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
   await note(c,s,d,'group_agent_directive_created','manager');
   await progress(c,m,s,d);
   await save(c,s,d);return d;
@@ -300,7 +301,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
    const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
    const input=(kind==='review'?researchReview:researchOutcome).parse(req.body);
    const {operationId,opportunityIndex,...entry}=input;
-   requireOk(d.mode==='research'&&d.research?.managerReview&&d.research.opportunities[opportunityIndex]&&marketingAllowed(m,d.companyId),404,'notFound');
+   requireOk(d.mode==='research'&&d.research?.managerReview&&d.research.opportunities[opportunityIndex]&&d.companyIds.every((id:string)=>marketingAllowed(m,id)),404,'notFound');
    const fingerprint=cipher.digest(JSON.stringify({kind,input}));
    const previous=d.research.operations[operationId];
    if(previous){requireOk(previous===fingerprint,409,'idempotencyConflict');return d;}

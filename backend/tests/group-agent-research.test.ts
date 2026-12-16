@@ -60,6 +60,7 @@ test('marketer research stores scoped evidence and review without launching an o
      recommendation:'Study further'}]
    })}}]});
   };
+  const syntheticFetch=globalThis.fetch;
   const input={operationId:randomUUID(),mode:'research',companyId:f.co1,text:'دراسة فرص اصطناعية',
    sources:[{title:'Synthetic market study',url:'https://example.test/study',observedOn:'2026-01-01',evidence:'Synthetic evidence',refreshFromUrl:true}]};
   const count=async()=>(await f.admin.query('select count(*)::int n from ab.marketing_opportunities')).rows[0].n;
@@ -249,6 +250,26 @@ test('marketer research stores scoped evidence and review without launching an o
   assert.deepEqual(audits,[{actor_type:'service',actor_id:'d01a0000-0000-4000-8000-000000000001'}]);
   await f.req('POST',path,{operationId:randomUUID(),mode:'executive',companyId:f.co1,
    text:'تعديل مهمة تحصيل خارج الإجراء',manualTask:{taskId:humanTaskId,revision:1,dueOn:'2099-01-01'}},404);
+  const strategyInput={operationId:randomUUID(),mode:'strategy',companyIds:[f.co1,f.co2],text:'دراسة استراتيجية اصطناعية'};
+  await f.req('POST',path,strategyInput,403);
+  for(const [role,action] of [['manager','research_review'],['marketer','research_draft']])
+   await f.req('POST',path+'/policies/'+role,{enabled:true,companyIds:[f.co1,f.co2],actions:[action],monthlyBudgetMicros:950000});
+  const strategy=await f.req('POST',path,strategyInput);
+  const strategyCalls:string[]=[];
+  globalThis.fetch=async(request,options)=>{
+   if(String(request)!=='https://api.openai.com/v1/chat/completions')return syntheticFetch(request,options);
+   const messages=JSON.parse(String(options?.body)).messages;
+   const evidence=JSON.parse(messages[1].content);
+   assert.equal(evidence.companyScope.length,2);
+   const manager=messages[0].content.startsWith('You are AB Group manager');
+   strategyCalls.push(manager?'manager':'marketer');
+   const result=manager?{summary:'Synthetic group review',opinions:[]}:{summary:'Synthetic group analysis',findings:[],opportunities:[]};
+   return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
+  };
+  await job(strategy.id);
+  await job(strategy.id);
+  assert.deepEqual(strategyCalls,['marketer','manager']);
+  assert.equal((await f.req('GET',path+'/'+strategy.id)).research.managerReview.summary,'Synthetic group review');
  }finally{
   globalThis.fetch=fetchOriginal;
   for(const [name,value] of Object.entries(original)){

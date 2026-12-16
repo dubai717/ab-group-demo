@@ -337,7 +337,7 @@
     (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
     (!directive?'<label>'+t('نوع التوجيه','Directive type')+'<select name="mode"><option value="plan">'+t('توجيه عام','General directive')+
     '</option><option value="executive">'+t('توجيه تنفيذي مفوّض','Delegated executive directive')+'</option><option value="report">'+t('تقرير فقط','Report only')+'</option>'+
-    (!context?'<option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option>':'')+'</select></label>':'')+
+    (!context?'<option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option><option value="strategy">'+t('دراسة استراتيجية للشركات','Company strategy study')+'</option>':'')+'</select></label>':'')+
     (!directive&&!context?'<fieldset data-research-source hidden><legend>'+t('مصدر البحث','Research source')+'</legend>'+
      '<label>'+t('عنوان المصدر','Source title')+'<input name="sourceTitle" maxlength="200"></label>'+
      '<label>'+t('رابط المصدر','Source URL')+'<input name="sourceUrl" type="url"></label>'+
@@ -360,7 +360,7 @@
     (directive&&directive.mode!=='research'?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
    const source=form.querySelector('[data-research-source]');
    if(source)form.elements.mode.onchange=()=>{
-    source.hidden=form.elements.mode.value!=='research';
+    source.hidden=!['research','strategy'].includes(form.elements.mode.value);
     form.querySelector('[data-manual-task]').hidden=form.elements.mode.value!=='executive';
    };
    const upload=form.querySelector('[data-agent-upload]');
@@ -396,7 +396,8 @@
    form.onsubmit=event=>{
     event.preventDefault();
     const input=new FormData(form,event.submitter),text=String(input.get('text')||'').trim(),companyIds=input.getAll('companyIds').filter(Boolean);
-    const research=input.get('mode')==='research';
+    const researchMode=input.get('mode');
+    const research=['research','strategy'].includes(researchMode);
     const correction=input.get('mode')==='executive'&&String(input.get('manualTaskId')||'').trim();
     const manualTask=correction?{taskId:correction,revision:Number(input.get('taskRevision')),
      ...(input.get('taskEmployeeId')?{employeeId:String(input.get('taskEmployeeId')).trim()}:{}),
@@ -405,14 +406,14 @@
     const [title,url,observedOn,evidence]=['sourceTitle','sourceUrl','sourceDate','sourceEvidence'].map(name=>String(input.get(name)||'').trim());
     const refreshSource=input.has('refreshSource');
     const hasSource=title||url||observedOn||evidence||refreshSource;
-    if(research&&(companyIds.length!==1||(hasSource&&!(title&&observedOn&&evidence&&(!refreshSource||url))))){
-     notice.textContent=t('اختر شركة واحدة وأكمل بيانات المصدر إن أضفته.','Choose one company and complete the source details if supplied.');
+    if(research&&((researchMode==='strategy'?companyIds.length<2:companyIds.length!==1)||(hasSource&&!(title&&observedOn&&evidence&&(!refreshSource||url))))){
+     notice.textContent=t('اختر الشركات المطلوبة وأكمل بيانات المصدر إن أضفته.','Select the required companies and complete any supplied source details.');
      return;
     }
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:'research',...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:researchMode,...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{}),...(manualTask?{manualTask}:{})});
      context=null;
      await show(d.id);
