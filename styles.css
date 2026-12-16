@@ -1648,3 +1648,4 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
  #issued-invoices .invoice-totals div {min-width:0;padding:.3rem}
  #issued-invoices .invoice-totals dd {font-size:.8rem}
 }
+[data-date-control]:has(.record-field-empty-date)>input[type=text],[data-date-control]:has(.record-field-empty-date)::after {visibility:hidden}

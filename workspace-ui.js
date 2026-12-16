@@ -17,7 +17,9 @@
   const show=value=>timed&&value?date(value.slice(0,10))+' '+value.slice(11,16):date(value);
   field.inputMode='numeric';field.autocomplete='off';
   field.setAttribute('aria-label',(input.getAttribute('aria-label')||input.labels?.[0]?.textContent.trim()||input.name||'Date')+' '+field.placeholder);
+  const emptyLabel=[...input.parentElement.children].find(n=>n._emptyFieldControl===input);
   input.before(wrap);wrap.append(input,field);
+  if(emptyLabel){wrap.classList.add('record-field-empty-host');wrap.append(emptyLabel);}
   input.tabIndex=-1;
   const update=()=>{
    field.disabled=input.disabled;field.readOnly=input.readOnly;field.required=input.required;
@@ -245,7 +247,7 @@
     }}
   }
   for(const body of host.querySelectorAll('.record-data-body')){if(body.classList.contains('record-field-with-docs'))continue;const fields=[...body.children].filter(n=>n.tagName==='DL'),docs=[...body.children].filter(n=>n.matches('.record-related-documents,.staff-document-cards')&&n.children.length);if(!fields.length||!docs.length)continue;const data=document.createElement('div'),files=document.createElement('div');data.className='record-field-data-column';files.className='record-field-document-column';const originals=[...body.childNodes];body.append(data,files);for(const node of originals)(fields.includes(node)?data:files).append(node);body.classList.add('record-field-with-docs');}
-  for(const control of host.querySelectorAll('form input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=submit]):not([type=button]),form select,form textarea')){if(control.closest('[data-field-layout="ignore"],.register-search,[data-register-search],[data-ft-search]'))continue;control.classList.add('record-field-control');const labels=[...(control.labels||[])];for(const label of labels)label.classList.add('record-field-label');
+  for(const control of host.querySelectorAll('form input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=submit]):not([type=button]),form select,form textarea')){if(control.matches('[data-date-control]>input[type=text]'))continue;if(control.closest('[data-field-layout="ignore"],.register-search,[data-register-search],[data-ft-search]'))continue;control.classList.add('record-field-control');const labels=[...(control.labels||[])];for(const label of labels)label.classList.add('record-field-label');
    root.WorkspaceUI.displayControl(control);const readOnly=control.matches(':disabled')||control.readOnly;emptyControl(control,readOnly);if(control.classList.contains('phone-country-select'))continue;const parent=control.closest('.phone-input-field')?.parentElement||control.parentElement;let button=[...parent.children].find(n=>n.dataset.fieldCopyFor===control.name&&n._fieldControl===control);if(!readOnly||control.type==='password'||control.closest('fieldset[disabled]')){button?.remove();continue;}if(!control.value){button?.remove();continue;}if(button)continue;button=document.createElement('button');button.type='button';button.className='record-field-copy ghost-btn';button.dataset.fieldCopyFor=control.name;button._fieldControl=control;button.textContent=t('نسخ','Copy');button.setAttribute('aria-label',t('نسخ قيمة الحقل','Copy field value')+' — '+(labels[0]?.textContent.trim().split('\n')[0]||control.name));button.onclick=ev=>{ev.preventDefault();ev.stopPropagation();void copy(control.tagName==='SELECT'?[...control.selectedOptions].map(o=>o.textContent).join('، '):control.value,button);};if(control.closest('.phone-input-field'))parent.append(button);else control.after(button);parent.classList.add('record-field-copy-host');
   }
 
