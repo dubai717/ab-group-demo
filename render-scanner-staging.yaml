@@ -1,0 +1,22 @@
+services:
+  - type: worker
+    name: ab-group-staging-document-scanner
+    runtime: docker
+    repo: https://github.com/dubai717/ab-group-demo
+    branch: feature/private-staging-scanner
+    dockerfilePath: ./Dockerfile.scanner-staging
+    dockerContext: .
+    plan: 1c-2g
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: SUPABASE_URL
+        value: https://gwcujfbckejzacdoobua.supabase.co
+      - key: SCANNER_DATABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: DATA_ENCRYPTION_KEY
+        sync: false
