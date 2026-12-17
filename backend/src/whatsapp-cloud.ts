@@ -120,12 +120,24 @@ export function cloudApi(opts: Options) {
           .regex(/^[a-z_0-9]{1,100}$/)
           .parse(input.template),
         language: { code: input.locale },
-        components: [
-          {
-            type: "body",
-            parameters: [{ type: "text", text: input.reference }],
-          },
-        ],
+        components:
+          input.template === "ab_staff_report_v1"
+            ? [
+                {
+                  type: "button",
+                  sub_type: "url",
+                  index: "0",
+                  parameters: [
+                    { type: "text", text: z.uuid().parse(input.reference) },
+                  ],
+                },
+              ]
+            : [
+                {
+                  type: "body",
+                  parameters: [{ type: "text", text: input.reference }],
+                },
+              ],
       };
     } else if (input.file) {
       const { mime, base64 } = input.file,
