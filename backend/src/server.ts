@@ -1,3 +1,4 @@
+import {startResearchJobs} from './group-agent-research-jobs.js';
 import { startReportSchedules } from './report-jobs.js';
 import {remoteControl,markerPath} from '../reset/remote-control.js';
 import {actionsGateway,installMaintenance} from '../reset/gateway.js';
@@ -84,7 +85,9 @@ await app.listen({
 const stopBilling=startVehicleBilling(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.VEHICLE_BILLING_ENABLED==='true');
 const stopFinancial=startFinancialJobs(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.FINANCIAL_JOBS_ENABLED==='true');
 const stopReports=startReportSchedules(pool,process.env.DATA_ENCRYPTION_KEY!);
+const stopResearch=startResearchJobs(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.AB_AGENTS_RESEARCH_WORKER_ENABLED==='true');
 const stop = async () => {
+  await stopResearch();
   await stopReports();
   stopPersonnelJobs();
   await stopFinancial();
