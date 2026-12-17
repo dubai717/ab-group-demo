@@ -1,3 +1,7 @@
+import {registerReportConsent} from "./whatsapp-reports.js";
+import {worker,queueInbound,type Transport} from "./whatsapp-worker.js";
+import {challenge,cloudApi} from './whatsapp-cloud.js';
+import {registerPush,deliverPush,attachPushWorker,type BackgroundPush} from './communication-push.js';
 import {government} from './public-relations.js';
 import {provisionActivatedCompanyCashFund} from './group-cash-funds.js';
 import {prepareGroupChart} from './item-accounting-mapping.js';
@@ -18,6 +22,7 @@ import {registerRecordLinks} from './record-links.js';
 import {registerInvestorRatingPolicy} from './investor-rating.js';
 import { projectOwnerSession,registerViewAs,viewAsCookie,isReadOnlyPost } from './view-as.js';
 import { indexDocumentText } from './document-text.js';
+import {registerCommunication, receiveMeta} from './communication.js';
 import { registerCommunications } from './communications.js';
 import { registerCentralDashboard } from './central-dashboard.js';
 import { registerCentralReports } from './central-reports.js';
@@ -75,6 +80,8 @@ import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {registerFinance,bankNotice} from "./finance.js";
 export interface Options {
+  communicationTransport?:Transport & {push?:BackgroundPush};
+  communicationSandbox?: { tenant: string; actor: string; numberId: string; secret: string; verifyToken?:string; push?:BackgroundPush; emulator?:ReturnType<typeof cloudApi> };
   pool: Pool;
   key: string;
   origin: string;
@@ -228,7 +235,7 @@ export async function build(options: Options) {
       if(req.body)req.body=normalizeContactPayload(req.body);
       return transaction(pool, s.tenant_id, s.user_id, async (c) => {
         // Personnel exports are never cached. Manual invoice replays recheck scope and read the invoice itself.
-        const key = s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
+        const key = /^\/api\/communication\/[a-f0-9-]+\/(translate|agent-preview)$/.test(req.url.split("?")[0]) || s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
         const fingerprint = cipher.digest(
           req.method + req.url + JSON.stringify(req.body || null),
         );
@@ -236,7 +243,7 @@ export async function build(options: Options) {
           uuid(key);
           // A retry can overlap a still-running customer creation after response loss.
           // Serialize its existing receipt before reading the cache, without changing other domains.
-          if (['POST','PATCH'].includes(req.method) && (/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
+          if (['POST','PATCH'].includes(req.method) && (req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
             await c.query('select pg_advisory_xact_lock(hashtext($1))',['customer-save-receipt:'+s.user_id+':'+key]);
           const cached = (
             await c.query(
@@ -288,6 +295,50 @@ export async function build(options: Options) {
   registerCentralReports(app,call,cipher);
   registerCentralDashboard(app,call,cipher);
   registerCommunications(app,call,cipher,options);
+  const live=options.communicationTransport;
+  requireOk(!live||!options.communicationSandbox,500,'ambiguousTransport')
+  const sandbox = options.communicationSandbox||live;
+  const webhookPath=live?"/webhooks/whatsapp":"/sandbox/whatsapp";
+  if(live){
+    const queue=worker(pool,cipher,live)
+    let busy=false
+    const interval=setInterval(async()=>{
+      if(busy)return
+      busy=true
+      try{
+        try{await queue.sweep()}catch{app.log.warn("Communication maintenance deferred")}
+        for(let i=0;i<10&&await queue.tick();i++){}
+      }
+      catch{app.log.warn("Communication worker deferred")}
+      finally{busy=false}
+    },5000)
+    interval.unref()
+    app.addHook("onClose",async()=>{clearInterval(interval)})
+  }
+  if (sandbox) {
+    registerReportConsent(app,call,cipher,sandbox.tenant);
+    registerCommunication(app, call, cipher,options.communicationSandbox?.emulator,live?.tenant);
+    const push=sandbox.push;
+    registerPush(app,call,cipher,push?.vapid.publicKey);
+    if(push)attachPushWorker(app,()=>transaction(pool,sandbox.tenant,sandbox.actor,
+      c=>deliverPush(c,cipher,push.vapid,push.send)));
+    app.get(webhookPath,async req=>challenge(req.query,sandbox.verifyToken||""));
+    // Encapsulate raw parsing so authenticated JSON routes keep their parser and CSRF checks.
+    await app.register(async (hooks) => {
+      hooks.removeContentTypeParser("application/json");
+      hooks.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 1048576 },
+        (_req, bytes, done) => done(null, bytes));
+      hooks.post(webhookPath, async (req) => {
+        requireOk(Buffer.isBuffer(req.body), 415, "invalidEvent");
+        const raw = req.body;
+        const signature = String(req.headers["x-hub-signature-256"] || "");
+        await transaction(pool, sandbox.tenant, sandbox.actor, (c) =>
+          live?queueInbound(c,cipher,live,raw,signature):receiveMeta(c, cipher, raw, signature, sandbox.secret, sandbox.numberId,sandbox.actor,options.communicationSandbox?.emulator?.download));
+        return { received: true };
+      });
+    });
+  }
+
   const {postCashDraft}=registerVehicles(app,call,cipher,options);
   registerRequestDrafts(app,call,cipher,(options as any).requestCreators);
   registerRegisters(app,call,cipher);
@@ -1251,7 +1302,7 @@ export async function build(options: Options) {
       reply
         .type("application/javascript")
         .header("Cache-Control", "no-store")
-        .send('window.AB_CONFIG='+JSON.stringify({central:true,demoBanking:options.demoBankingMode===true})+';'),
+        .send('window.AB_CONFIG='+JSON.stringify({central:true,...(options.communicationSandbox?{communicationSandbox:true}:live?{communicationLive:true}:{}),demoBanking:options.demoBankingMode===true})+';'),
     );
     // Explicit public allowlist: never serve backend/, migrations, .env, .git or node_modules.
     // Only renderer assets from the pinned installed package are exposed; no arbitrary node_modules access.
@@ -1293,6 +1344,7 @@ export async function build(options: Options) {
       "group-agents-ui.js",
       "my-work-ui.js",
       "reports-ui.js",
+      "communication.js", "communication-worker.js",
       "communications-ui.js",
       "record-links.js",
       "marketing-ui.js",

@@ -46,7 +46,7 @@ export class TestObjects implements ObjectStore {
     return b;
   }
 }
-export async function fixture(database?: string) {
+export async function fixture(database?: string, communicationSandbox = false) {
   const d = await setupDatabase(database),
     auth = new TestAuth(),
     objects = new TestObjects(),
@@ -61,7 +61,11 @@ export async function fixture(database?: string) {
     username,
     name: "Synthetic Owner",
   });
+  const {webhook,cloudRequests}=communicationSandbox
+    ? (await import('./offline-whatsapp.js')).offlineWhatsApp(org)
+    : {webhook:undefined,cloudRequests:[] as string[]};
   const app = await build({
+    communicationSandbox: webhook,
     pool: d.runtime,
     key: d.secret.key,
     origin: "http://127.0.0.1:3100",
@@ -71,5 +75,5 @@ export async function fixture(database?: string) {
     scan: async () => "clean",
   });
   await app.ready();
-  return { ...d, auth, objects, org, app, password, username };
+  return { ...d, auth, objects, org, app, password, username, webhook, cloudRequests };
 }

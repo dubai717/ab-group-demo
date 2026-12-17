@@ -92,7 +92,9 @@ export async function distributeAgentReport(pool:Pool,cipher:ReturnType<typeof s
   delivery.state='distributed';
   delivery.distributedAt=new Date().toISOString();
   await c.query('update ab.settings set value=$3 where tenant_id=$1 and key=$2',[tenantId,directivePrefix+id,
-   {...row.value,researchQueue:d.status,encrypted:cipher.seal(d)}]);
+   {...row.value,researchQueue:d.status,
+    ...(recipients.some(r=>r.whatsapp==='awaiting-approved-channel')?{waReportDue:delivery.distributedAt}:{}),
+    encrypted:cipher.seal(d)}]);
   await audit(c,tenantId,claim.ownerId,'group_agent_report_distributed','group_agent_directive',id,['recipients','responsibleUserId','channels','scopeRechecked']);
  }).catch(async error=>{
   // A permanently revoked authorization must not keep the queue busy or disclose the report.

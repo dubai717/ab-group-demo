@@ -84,3 +84,24 @@ export function verifyBusinessCandidate(){
  }
  return plan;
 }
+
+// Review-only. No automatic deployment or reset eligibility.
+export function whatsappMigration(root='.'){
+ const path='supabase/proposed/035_whatsapp.sql';
+ const sha256='fd8b58ff220e4ba81b7359cfed22aad259f83a3ad4149c30bb0e8bc71ef0e894';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'WHATSAPP_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'WHATSAPP_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
+
+export function whatsappQueueMigration(root='.'){
+ const path='supabase/proposed/036_whatsapp_queue.sql';
+ const sha256='599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'WHATSAPP_QUEUE_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'WHATSAPP_QUEUE_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
