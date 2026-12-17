@@ -31,3 +31,57 @@ test('Explicit report thresholds suppress notices when unmet without pretending 
  const f=await businessCentersFixture();try{await f.bill('100');const report=await f.req('POST','/api/central-reports',{title:'Synthetic threshold',definition:{source:'invoices',columns:['number'],aggregate:'count'}}),due=new Date(Date.now()+60000);await f.req('POST','/api/central-reports/'+report.id+'/schedules',{companyId:f.co1,frequency:'once',nextAt:due.toISOString(),recipientIds:[f.org.user],alert:{operator:'gte',threshold:'2'}});const cipher=security(f.secret.key),result=await transaction(f.runtime,f.org.tenant,f.org.user,async c=>executeReportSchedules(c,cipher,await model(c,f.org.user,cipher),{tenant_id:f.org.tenant,user_id:f.org.user},new Date(due.getTime()+1000)));assert.equal(result.available,0);assert.equal(result.denied,0);assert.equal(result.thresholdNotMet,1);assert.equal((await f.admin.query('select status from ab.report_runs')).rows[0].status,'threshold_not_met');assert.equal((await f.req('GET','/api/notifications')).rows.filter((r:any)=>r.source==='report').length,0);
  }finally{await f.close();}
 });
+
+test('Central schedules edit multiple recipients in place and recheck sharing before delivery',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  await f.bill('100');
+  const manager=await f.employee('general_manager'),owner=f.org.user;
+  await f.req('POST','/api/users/'+manager.id+'/grants',{action:'ledger_view',scope:{type:'company',id:f.co1},delegable:false});
+  const root='/api/central-reports/',report=await f.req('POST',root.slice(0,-1),{title:'Scheduled count',definition:{source:'invoices',columns:['number'],aggregate:'count'}});
+  const share=(active:boolean)=>f.req('POST',root+report.id+'/shares',{userId:manager.id,active});
+  const due=new Date(Date.now()+3600000),body={companyId:f.co1,frequency:'daily',nextAt:due.toISOString(),recipientIds:[owner]};
+  const schedule=await f.req('POST',root+report.id+'/schedules',body),path=root+'schedules/'+schedule.id;
+  const list=async()=> (await f.req('GET',root+'schedules')).rows.find((r:any)=>r.id===schedule.id);
+  await f.req('POST',path,{recipientIds:[owner,manager.id]},403);
+  assert.deepEqual((await list()).recipientIds,[owner]);
+  await share(true);
+  await f.req('POST',root+report.id+'/schedules',{...body,companyId:f.co2,recipientIds:[manager.id]},403);
+  await f.req('POST',path,{recipientIds:[owner,manager.id,manager.id]});
+  assert.deepEqual((await list()).recipientIds,[owner,manager.id]);
+  await f.login(manager.username,manager.password);
+  assert.equal(await list(),undefined);
+  await f.req('POST',path,{recipientIds:[manager.id]},403);
+  await f.login();
+  const cipher=security(f.secret.key);
+  const run=(day:number)=>transaction(f.runtime,f.org.tenant,owner,async c=>executeReportSchedules(c,cipher,await model(c,owner,cipher),{tenant_id:f.org.tenant,user_id:owner},new Date(+due+day*86400000+1000)));
+  assert.equal((await run(0)).available,2);
+  assert.equal((await run(0)).processed,0);
+  const notices=()=>f.admin.query("select entity_id from ab.finance_notifications where user_id=$1 and action='report:available'",[manager.id]);
+  const snapshot=(await notices()).rows[0].entity_id;
+  await share(false);
+  assert.equal((await run(1)).denied,1);
+  assert.equal((await notices()).rowCount,1);
+  await f.login(manager.username,manager.password);
+  await f.req('GET',root+'runs/'+snapshot,undefined,403);
+  assert.equal((await f.req('GET','/api/notifications')).rows.some((r:any)=>r.entityId===snapshot),false);
+  await f.login();
+  await f.req('POST',path,{recipientIds:[owner]});
+  assert.equal((await run(2)).available,1);
+  assert.equal((await notices()).rowCount,1);
+ }finally{await f.close();}
+});
+
+test('PostgreSQL calendar dates retain the same ISO day on UAE and UTC hosts', async()=>{
+ const {spawnSync}=await import('node:child_process');
+ for(const TZ of ['Asia/Dubai','UTC']){
+  const result=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',`
+   import './backend/src/core.ts';
+   import {types} from 'pg';
+   console.log(types.getTypeParser(types.builtins.DATE)('2027-02-01').toISOString());
+   console.log(types.getTypeParser(types.builtins.TIMESTAMPTZ)('2027-02-01 00:15:00+04').toISOString());
+  `],{encoding:'utf8',env:{...process.env,TZ}});
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/),['2027-02-01T00:00:00.000Z','2027-01-31T20:15:00.000Z']);
+ }
+});
