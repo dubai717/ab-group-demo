@@ -97,6 +97,7 @@ export function cloudApi(opts: Options) {
       | { text: string; file?: CloudFile }
       | {
           template: string;
+          document?: CloudFile;
           locale: "ar" | "en" | "ur" | "ml";
           reference: string;
         },
@@ -112,6 +113,30 @@ export function cloudApi(opts: Options) {
         .parse(to),
       biz_opaque_callback_data: z.uuid().parse(correlation),
     };
+    async function upload(file: CloudFile) {
+      const { mime, base64 } = file,
+        bytes = Buffer.from(base64, "base64");
+      requireOk(
+        bytes.length <= 524288 && (await opts.scan(bytes, mime)) === "clean",
+        422,
+        "unsafeMedia",
+      );
+      const form = new FormData();
+      form.append("messaging_product", "whatsapp");
+      form.append("type", mime);
+      form.append(
+        "file",
+        new Blob([new Uint8Array(bytes)], { type: mime }),
+        "attachment." + mime.split("/")[1],
+      );
+      return id.parse(
+        (
+          await (
+            await request(sender + "/media", { method: "POST", body: form })
+          ).json()
+        ).id,
+      );
+    }
     if ("template" in input) {
       payload.type = "template";
       payload.template = {
@@ -139,28 +164,36 @@ export function cloudApi(opts: Options) {
                 },
               ],
       };
+      if (input.document) {
+        requireOk(
+          input.document.mime === "application/pdf" &&
+            ["ab_invoice_due", "ab_payment_received"].includes(input.template),
+          422,
+          "invalidTemplate",
+        );
+        payload.template.components = [
+          {
+            type: "header",
+            parameters: [
+              {
+                type: "document",
+                document: {
+                  id: await upload(input.document),
+                  filename:
+                    input.template === "ab_invoice_due"
+                      ? "invoice.pdf"
+                      : "receipt.pdf",
+                },
+              },
+            ],
+          },
+        ];
+      }
     } else if (input.file) {
-      const { mime, base64 } = input.file,
-        bytes = Buffer.from(base64, "base64");
-      requireOk(
-        bytes.length <= 524288 && (await opts.scan(bytes, mime)) === "clean",
-        422,
-        "unsafeMedia",
-      );
-      const form = new FormData();
-      form.append("messaging_product", "whatsapp");
-      form.append("type", mime);
-      form.append(
-        "file",
-        new Blob([new Uint8Array(bytes)], { type: mime }),
-        "attachment." + mime.split("/")[1],
-      );
-      const uploaded = await (
-        await request(sender + "/media", { method: "POST", body: form })
-      ).json();
+      const { mime } = input.file;
       payload.type = mime === "application/pdf" ? "document" : "image";
       payload[payload.type] = {
-        id: id.parse(uploaded.id),
+        id: await upload(input.file),
         caption: z.string().max(1024).parse(input.text),
       };
     } else {

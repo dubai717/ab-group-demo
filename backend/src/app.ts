@@ -79,7 +79,10 @@ import {registerRequestDrafts} from './request-drafts.js';
 import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {registerFinance,bankNotice} from "./finance.js";
+import {startReportSchedules} from './report-jobs.js';
+import {scheduleOperations} from './communication-operations.js';
 export interface Options {
+  reportSchedules?:boolean;
   communicationTransport?:Transport & {push?:BackgroundPush};
   communicationSandbox?: { tenant: string; actor: string; numberId: string; secret: string; verifyToken?:string; push?:BackgroundPush; emulator?:ReturnType<typeof cloudApi> };
   pool: Pool;
@@ -302,6 +305,11 @@ export async function build(options: Options) {
   const live=options.communicationTransport;
   requireOk(!live||!options.communicationSandbox,500,'ambiguousTransport')
   const sandbox = options.communicationSandbox||live;
+  if(options.reportSchedules){
+    const stop=startReportSchedules(pool,options.key,live?()=>transaction(pool,live.tenant,live.actor,
+      c=>scheduleOperations(c,cipher,live.tenant,live.numberId)):undefined);
+    app.addHook("onClose",stop);
+  }
   registerCommunicationSetup(app,call,cipher,sandbox?.tenant,!!live);
   const webhookPath=live?"/webhooks/whatsapp":"/sandbox/whatsapp";
   if(live){

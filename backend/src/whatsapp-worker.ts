@@ -1,4 +1,8 @@
 import {
+  verifyOperation,
+  financialDocument,
+} from "./communication-operations.js";
+import {
   collectReportNotices,
   verifyReportNotice,
 } from "./whatsapp-reports.js";
@@ -161,9 +165,25 @@ export function worker(pool: Pool, cipher: Cipher, b: Transport) {
           );
         });
       } else {
+        let input = data.input;
+        if (data.operation) {
+          const x = await tx(async (c) => {
+            await own(c);
+            await verifyDispatch(c, cipher, j.job_key, data);
+            return verifyOperation(
+              c,
+              cipher,
+              b.tenant,
+              b.numberId,
+              j.job_key,
+              data,
+            );
+          });
+          input = { ...input, document: await financialDocument(x) };
+        }
         const external = await b.graph.send(
           data.to,
-          data.input,
+          input,
           j.job_key,
           async () => {
             await tx(async (c) => {
@@ -178,7 +198,18 @@ export function worker(pool: Pool, cipher: Cipher, b: Transport) {
                   j.job_key,
                   data,
                 );
-              } else await verifyDispatch(c, cipher, j.job_key, data);
+              } else {
+                if (data.operation)
+                  await verifyOperation(
+                    c,
+                    cipher,
+                    b.tenant,
+                    b.numberId,
+                    j.job_key,
+                    data,
+                  );
+                await verifyDispatch(c, cipher, j.job_key, data);
+              }
               await c.query(
                 "update ab.wa_jobs set state='dispatching' where " + fence,
                 key,
