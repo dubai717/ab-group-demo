@@ -1,3 +1,4 @@
+import {preserveSnapshot as aclSnapshot,assertPreserved as verifyAcl} from '../deploy/preserved-staging-release.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -298,13 +299,34 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.throws(()=>validateBusinessLedger([...final041,bundle[0]],base,combined));
             assert.throws(()=>validateBusinessLedger(final041,base,[...settlementPlan,...bundle.slice().reverse()]));
             const readyJoint=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true,true,true);
-            assert.equal((await readyJoint()).pending,3);
-            const beforeJoint=await context();
-            assert.equal((await applyBusinessCenters(target,beforeJoint,{dryRun:true,plan:combined})).applied,3);
+            assert.equal((await readyJoint()).pending,4);
+            assert.equal((await applyBusinessCenters(target,await context(),{dryRun:true,plan:combined})).applied,4);
             assert.deepEqual(await ledger(),final041);
-            assert.equal((await applyBusinessCenters(target,beforeJoint,{rehearsed:true,plan:combined})).applied,3);
+            // Recreate the already deployed, checksum-pinned 034–036 on the isolated restore only.
+            for(const m of bundle.slice(0,3)){
+                await target.query(m.sql);
+                await target.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);
+            }
+            const grantsClient=await target.connect();
+            try{
+                await grantsClient.query('begin');
+                const original=await aclSnapshot(grantsClient);
+                await grantsClient.query('revoke select on ab.wa_messages from ab_runtime');
+                await assert.rejects(verifyAcl(grantsClient,original),/EXISTING_GRANTS_CHANGED/);
+            }finally{await grantsClient.query('rollback');grantsClient.release();}
+            const prior=await ledger(),beforeJoint=await context();
+            assert.equal((await readyJoint()).pending,1);
+            assert.deepEqual(validateBusinessLedger(prior,base,combined),[bundle[3]]);
+            assert.throws(()=>validateBusinessLedger([...final041,bundle[0],bundle[1],bundle[3]],base,combined));
+            assert.equal((await applyBusinessCenters(target,beforeJoint,{dryRun:true,plan:combined})).applied,1);
+            assert.deepEqual(await ledger(),prior);
+            assert.equal((await applyBusinessCenters(target,beforeJoint,{rehearsed:true,plan:combined})).applied,1);
             const joint=await ledger();
-            assert.equal(joint.length,final041.length+3);
+            assert.equal(joint.length,final041.length+4);
+            assert.throws(()=>validateBusinessLedger(joint.map(r=>r.name===bundle[3].name?{...r,sha256:'bad'}:r),base,combined));
+            await target.query('grant execute on function ab.communication_review_scopes() to public');
+            await assert.rejects(readyJoint,/COMMUNICATION_REVIEW_DRIFT/);
+            await target.query('revoke execute on function ab.communication_review_scopes() from public');
             assert.equal((await readyJoint()).pending,0);
             assert.deepEqual(await snapshot(target),before);
             assert.throws(()=>validateBusinessLedger(joint.map(r=>r.name===bundle[1].name?{...r,sha256:'bad'}:r),base,combined));
@@ -374,4 +396,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–041 plus agent and WhatsApp 034–036 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–041 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));

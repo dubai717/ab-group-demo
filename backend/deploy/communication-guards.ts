@@ -11,7 +11,22 @@ const oldCheck="CHECK ((channel = 'internal'::text))";
 const newCheck="CHECK ((((channel = 'internal'::text) AND (sender_id IS NOT NULL)) OR (channel = 'whatsapp'::text)))";
 
 // Only these exact PostgreSQL 17 definitions can replace the two restrictive policies.
-export async function checkCommunication(c:PoolClient,applied:boolean){
+export async function checkCommunication(c:PoolClient,applied:boolean,review:boolean){
+ const routines=(await c.query(`select p.prosrc,p.prosecdef,p.provolatile,p.pronargs,p.proconfig,
+   pg_get_function_result(p.oid) result,l.lanname,
+   p.proowner=(select relowner from pg_class where oid=to_regclass('ab.wa_settings')) owned,
+   has_function_privilege('ab_runtime',p.oid,'EXECUTE') runtime,
+   not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+     where a.grantee<>p.proowner and (a.grantee<>'ab_runtime'::regrole or a.is_grantable)) restricted
+   from pg_proc p join pg_language l on l.oid=p.prolang
+   where p.pronamespace='ab'::regnamespace and p.proname='communication_review_scopes'`)).rows;
+ need(routines.length===(review?1:0),'COMMUNICATION_REVIEW_COLLISION');
+ if(review){
+  const r=routines[0],expected=communicationPlan()[3].sql.split('$$')[1];
+  need(applied&&r.prosrc===expected&&r.lanname==='sql'&&r.prosecdef&&r.provolatile==='s'&&r.pronargs===0&&
+   r.result==='TABLE(tenant_id uuid, actor_id uuid)'&&String(r.proconfig)==='search_path=pg_catalog, ab'&&
+   r.owned&&r.runtime&&r.restricted,'COMMUNICATION_REVIEW_DRIFT');
+ }
  const policies=(await c.query("select * from pg_policies where schemaname='ab' and tablename in ('audit_events','settings') and policyname='personnel_active_actor'")).rows;
  for(const [table,hash] of Object.entries(checks)){
   const p=policies.find(p=>p.tablename===table);
@@ -36,7 +51,7 @@ export async function checkCommunication(c:PoolClient,applied:boolean){
 
 // Keep the general preservation checks intact for every other object.
 export async function reconcileCommunication(c:PoolClient,original:any[],structure:any){
- const policies=await checkCommunication(c,true);
+ const policies=await checkCommunication(c,true,true);
  for(const list of [original,structure.policies]){
   for(const p of policies){
    const old=list.find((x:any)=>x.schemaname==='ab'&&x.tablename===p.tablename&&x.policyname===p.policyname);

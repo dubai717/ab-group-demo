@@ -85,6 +85,10 @@ const communicationPins = [
   [
     "036_whatsapp_queue.sql",
     "599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350"
+  ],
+  [
+    "037_communication_review_scopes.sql",
+    "3bf7af911f7fd09f143d2349385b32a7004bed18964d3ceca6279f59cda915ef"
   ]
 ];
 export const isCommunication = name => communicationPins.some(([id]) => id===name);
@@ -156,8 +160,10 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
   const old=rows.filter(m=>!isCommunication(m.name));
   need(prior.some(m=>m.name===settlementName)&&old.some(m=>m.name===settlementName)&&
        validateBusinessLedger(old,base,prior).length===0,'COMMUNICATION_REQUIRES_COMPLETE_041');
-  need(current.length===0||current.length===3&&expected.every(m=>current.some(r=>r.name===m.name&&r.sha256===m.sha256)),'COMMUNICATION_LEDGER');
-  return current.length?[]:expected;
+  // Accept only the original atomic bundle or the full pinned extension.
+  need([0,3,4].includes(current.length)&&expected.slice(0,current.length).every(m=>
+       current.some(r=>r.name===m.name&&r.sha256===m.sha256)),'COMMUNICATION_LEDGER');
+  return expected.slice(current.length);
  }
  need(rows.length>=base.length&&rows.length<=base.length+plan.length,'BUSINESS_LEDGER_COUNT');
  need(base.length===13&&base.every(m=>rows.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_BASE_LEDGER');

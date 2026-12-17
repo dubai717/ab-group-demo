@@ -29,7 +29,10 @@ export async function assertPreserved(c:PoolClient,before:Snapshot,options:{cata
   const additive=t.s==='public'&&t.t==='ab_schema_migrations'||t.s==='ab'&&t.t==='permissions';
   if(!additive)need(JSON.stringify(after)===JSON.stringify(t.hashes),'EXISTING_ROWS_CHANGED');else{const counts=new Map<string,number>();for(const h of after)counts.set(h,(counts.get(h)||0)+1);for(const h of t.hashes){need((counts.get(h)||0)>0,'EXISTING_CATALOG_ROW_LOST');counts.set(h,counts.get(h)!-1);}}
  }
- const grants=(await c.query("select table_schema,table_name,grantee,privilege_type,is_grantable from information_schema.table_privileges where table_schema='ab' order by 1,2,3,4,5")).rows.filter(r=>before.tables.some(t=>t.s===r.table_schema&&t.t===r.table_name));if(options.catalogueChanged){
+ // The original ACL snapshot also covers views (including wa_threads and wa_messages).
+ // Compare all grants on every pre-existing relation, including tables without prior grants.
+ const existing=new Set([...before.tables.map(t=>t.s+'.'+t.t),...before.grants.map(g=>g.table_schema+'.'+g.table_name)]);
+ const grants=(await c.query("select table_schema,table_name,grantee,privilege_type,is_grantable from information_schema.table_privileges where table_schema='ab' order by 1,2,3,4,5")).rows.filter(r=>existing.has(r.table_schema+'.'+r.table_name));if(options.catalogueChanged){
   const isCatalogueDelete=(grant:any)=>grant.table_schema==='ab'&&grant.table_name==='finance_items'&&grant.grantee==='ab_runtime'&&grant.privilege_type==='DELETE'&&grant.is_grantable==='NO';
   need(!before.grants.some(isCatalogueDelete)&&grants.filter(isCatalogueDelete).length===1,'CATALOGUE_EXACT_DELETE_GRANT_REQUIRED');
   need(JSON.stringify(grants.filter(r=>!isCatalogueDelete(r)))===JSON.stringify(before.grants),'EXISTING_GRANTS_CHANGED');

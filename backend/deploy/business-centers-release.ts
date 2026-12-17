@@ -17,7 +17,7 @@ async function integrity(c:PoolClient){
 }
 async function guardSnapshot(c:PoolClient){
  const structure=await manifest(c),roles=(await c.query("select rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolconfig from pg_roles order by rolname")).rows,members=(await c.query('select * from pg_auth_members order by roleid,member,grantor')).rows;
- const columns=(await c.query("select n.nspname s,t.relname t,a.attname n,format_type(a.atttypid,a.atttypmod)type,a.attnotnull required,pg_get_expr(d.adbin,d.adrelid)def from pg_attribute a join pg_class t on t.oid=a.attrelid join pg_namespace n on n.oid=t.relnamespace left join pg_attrdef d on d.adrelid=t.oid and d.adnum=a.attnum where n.nspname='ab'and t.relkind in('r','p')and a.attnum>0 and not a.attisdropped order by 1,2,a.attnum")).rows;
+ const columns=(await c.query("select n.nspname s,t.relname t,a.attname n,format_type(a.atttypid,a.atttypmod)type,a.attnotnull required,pg_get_expr(d.adbin,d.adrelid)def from pg_attribute a join pg_class t on t.oid=a.attrelid join pg_namespace n on n.oid=t.relnamespace left join pg_attrdef d on d.adrelid=t.oid and d.adnum=a.attnum where n.nspname='ab'and t.relkind in('r','p','v')and a.attnum>0 and not a.attisdropped order by 1,2,a.attnum")).rows;
  const schemaAcl=(await c.query("select nspname,nspacl::text from pg_namespace where nspname in('ab','public','auth','storage')order by nspname")).rows;
  const columnAcl=(await c.query("select table_schema,table_name,column_name,grantee,privilege_type,is_grantable from information_schema.column_privileges where table_schema='ab'order by 1,2,3,4,5,6")).rows;
  return {structure,roles,members,columns,schemaAcl,columnAcl};
@@ -176,9 +176,10 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const c=await pool.connect();let phase='BEGIN',committed=false;try{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
- const communication=pending.some(m=>isCommunication(m.name));
- const guards=pending.map(m=>isCommunication(m.name)?'communication':m.name.slice(0,3));
- if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication);
+ const review='037_communication_review_scopes.sql';
+ const communication=pending.some(m=>isCommunication(m.name)&&m.name!==review);
+ const guards=pending.map(m=>m.name===review?'communication-review':isCommunication(m.name)?'communication':m.name.slice(0,3));
+ if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication,ledger.some(r=>r.name===review));
  if(!pending.length){
   if(ledger.some(r=>r.name==='041_investor_principal_settlement.sql'))await assertPrincipalSettlementGuard(c,true);
   if(ledger.some(r=>r.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
@@ -210,6 +211,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const draftChanged=pending.some(m=>m.name==='035_investor_agreement_draft_before_scan.sql');
  if([...pending,...ledger].some(m=>m.name==='035_investor_agreement_draft_before_scan.sql'))await assertInvestorDraftSchema(c);
  if(communication)await reconcileCommunication(c,before.policies,guard.structure);
+ else if(pending.some(m=>m.name===review))await checkCommunication(c,true,true);
  const preserved=await reviewedInvestorPreservation(c,before,guards);
  const afterGroup=groupChanged?await reviewedGroupInvestorPreservation(c,preserved):preserved;
  const afterDraft=draftChanged?await reviewedInvestorDraftPreservation(c,afterGroup):afterGroup;
