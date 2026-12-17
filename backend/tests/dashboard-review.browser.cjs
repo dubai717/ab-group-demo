@@ -164,17 +164,21 @@ const output=process.env.AB_DASHBOARD_SCREENSHOTS||'work';
   assert.equal(await picker.locator('[data-preview-count]').innerText(),'4 / 4');
   assert.equal(await picker.locator('[data-preview-selected]').innerText(),'اختر مستخدماً');
   await picker.locator('#dashboard-as').click();
+  const targets=await page.evaluate(async()=> (await CenterForms.api('view-as/targets')).rows);
   const employeeNumber=(await manager.locator('span').innerText()).split(' · ')[0];
   assert.match(employeeNumber,/^\d+$/);
   for(const query of ['معاينة جزئية',employeeNumber,'Preview Department','general_manager']){
-   // The target also exists in the unfiltered list, so its visibility alone
-   // does not establish that the current search has updated the picker.
+   // Numeric employee numbers can also occur in random usernames.
+   const matching=await page.evaluate(({targets,query})=>targets.filter(u=>RegisterTools.search(
+    [u.nameAr,u.nameEn,u.fullName,u.name,u.username,u.employeeNames,u.employeeNumber,u.roleId,getRoleName(u.roleId),u.departments?.map(d=>d.name)],query
+   )).map(u=>u.id),{targets,query});
+   assert(matching.includes(fixture.managerId));
+   if(query!==employeeNumber)assert(matching.length<targets.length);
    await search.fill(query);
-   const filteredCount=picker.locator('[data-preview-count]').filter({hasText:/^[1-3] \/ 4$/});
-   await filteredCount.waitFor();
    assert.equal(await search.inputValue(),query);
    await manager.waitFor();
-   assert.match(await filteredCount.innerText(),/^[1-3] \/ 4$/);
+   assert.equal(await picker.locator('[data-preview-count]').innerText(),matching.length+' / '+targets.length);
+   assert.deepEqual((await picker.locator('[data-preview-target]').evaluateAll(nodes=>nodes.map(n=>n.dataset.previewTarget))).sort(),matching.sort());
   }
   await search.fill('معاينة جزئية');
   const selection=await manager.locator('strong').innerText();

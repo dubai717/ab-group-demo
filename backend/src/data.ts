@@ -414,3 +414,8 @@ export async function persistBank(
   );
   return row.id;
 }
+
+export function reportCompanyAllowed(m:any,companyId:string){
+ return has(m.actor,'view_reports') && m.state.companies.some((co:any)=>co.id===companyId&&co.status==='Active') &&
+  (m.actor.roleId==='owner'||m.actor.companyIds.includes(companyId));
+}
