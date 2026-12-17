@@ -44,6 +44,15 @@ export function assignedCollectorPermissionMigration(root='.'){
  need(envelope,'ASSIGNED_COLLECTOR_PERMISSION_TRANSACTION_ENVELOPE');
  return {name:collectorPermissionName,path:collectorPermissionPath,sha256,tables:[],sql:envelope[1]};
 }
+export function groupAgentResearchJobsMigration(root='.'){
+ const path='supabase/proposed/034_group_agent_research_jobs.sql';
+ const sha256='3f017bbe29c2c51efe41c064151700b30074a770a6949afca9d50ff52fdef7f7';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'GROUP_AGENT_RESEARCH_JOBS_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'GROUP_AGENT_RESEARCH_JOBS_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
@@ -74,4 +83,25 @@ export function verifyBusinessCandidate(){
   const trusted=catalogueMigration();catalogueMigration('candidate');plan.push(trusted);
  }
  return plan;
+}
+
+// Review-only. No automatic deployment or reset eligibility.
+export function whatsappMigration(root='.'){
+ const path='supabase/proposed/035_whatsapp.sql';
+ const sha256='fd8b58ff220e4ba81b7359cfed22aad259f83a3ad4149c30bb0e8bc71ef0e894';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'WHATSAPP_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'WHATSAPP_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
+
+export function whatsappQueueMigration(root='.'){
+ const path='supabase/proposed/036_whatsapp_queue.sql';
+ const sha256='599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'WHATSAPP_QUEUE_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'WHATSAPP_QUEUE_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
 }

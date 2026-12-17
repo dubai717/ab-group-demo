@@ -1649,3 +1649,21 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
  #issued-invoices .invoice-totals dd {font-size:.8rem}
 }
 [data-date-control]:has(.record-field-empty-date)>input[type=text],[data-date-control]:has(.record-field-empty-date)::after {visibility:hidden}
+/* Communication sandbox */
+#wa-center header,#wa-center form{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#wa-center :is(input,textarea,select){padding:10px;border:1px solid #decfcb;border-radius:10px;max-width:100%;font:inherit;min-width:0}
+#wa-center :is(aside input,aside select,textarea){width:100%;margin-bottom:8px}
+.wa-grid{display:grid;grid-template-columns:minmax(210px,30%) minmax(0,1fr);gap:18px;margin-top:18px}
+.wa-grid>*{min-width:0;overflow-wrap:anywhere}
+.wa-row{width:100%;border:0;border-bottom:1px solid #eee;background:white;text-align:start;font:inherit;padding:14px;cursor:pointer;color:var(--primary-strong)}
+.wa-row[aria-pressed=true],.wa-row:hover{background:var(--primary-soft)}
+.wa-row mark,#wa-count:not(:empty){border-radius:20px;padding:2px 8px;background:#fae4ba;color:var(--primary)}
+#wa-log,#wa-list{max-height:45vh;overflow:auto}
+#wa-log{background:#faf7f6;padding:12px;margin:14px 0;border-radius:14px}
+#wa-center article{padding:12px;border-radius:12px;background:var(--primary-soft);margin:8px 0}
+#wa-log article{width:fit-content;max-width:88%;margin-inline-start:auto}
+#wa-log article.wa-in{background:white;margin-inline:0 auto}
+#wa-log p{margin:5px 0;white-space:pre-wrap}
+.wa-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:8px}
+#wa-notice{color:var(--primary);margin-top:10px}
+@media(max-width:820px){.wa-grid{grid-template-columns:minmax(0,1fr)}#wa-list{max-height:24vh}}

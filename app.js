@@ -490,6 +490,7 @@ const sidebarIcons = {
   approvalCenter: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
   tasks: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 3v4m6-4v4m-6 5h6m-6 4h6"/>',
   reports: '<path d="M4 4v16h16M8 16v-3m5 3V9m5 7V5"/>',
+  communication: '<path d="M3 3h18v14H9l-6 4Z M7 8h10M7 12h6"/>',
   notifications: '<path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
   businessDevelopment: '<path d="M3 10v4h5l11 5V5L8 10H3Zm5 4 2 6h3l-2-5m10-5 2 2-2 2"/>',
   systemSettings: '<path d="M10 3h4l1 3 3-1 2 3-2 2 1 3 3 1-2 4-3-1-2 2v2h-5l-1-3-3 1-2-4 2-2v-3L3 9l2-4 3 1z"/><circle cx="12" cy="12" r="3"/>',
@@ -509,7 +510,7 @@ const sidebarGroups = [
   {id:'businessDevelopment', labels:['التسويق وجلب الأعمال','Marketing & business acquisition'], pages:['contractingCompanies','marketing']},
   {id:'systemSettings', labels:['إعدادات النظام','System settings'], pages:['users','companies','bankAccounts','investors','personnel','documentCenter']}
 ];
-const sidebarMainPages = ['dashboard','customers','vehicles','financialManagement','approvalCenter','tasks','reports','notifications'];
+const sidebarMainPages = ['dashboard','customers','vehicles','financialManagement','approvalCenter','tasks','reports','communication','notifications'];
 const sidebarState = {actor:null, page:null, expanded:new Set()};
 
 function sidebarIcon(id) {
@@ -584,6 +585,7 @@ function render() {
   }
 
   const sidebarItems = getSidebarItems(currentUser).filter(i=>!['roles','departments'].includes(i.id));
+  if(globalThis.CommunicationUI?.enabled())sidebarItems.push({id:'communication',label:CommunicationUI.title()+' <span id=wa-count></span>'});
   if(CustomerUI.canEnter())sidebarItems.push({id:'customers',label:getLocale()==='ar'?'العملاء':'Customers'});
   if(PersonnelUI.canEnter()&&(currentUser.roleId==='owner'||ABCentral.actor?.canViewPersonnel))sidebarItems.push({id:'personnel',label:currentUser.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees')});
   if(LedgerUI.canEnter())sidebarItems.push({id:'financialManagement',label:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury'});
@@ -651,6 +653,7 @@ function pageTitle(page) {
     bankAccounts: BankAccounts.text('title'),
     tasks: localeText('tasks'),
     reports: localeText('reports'),
+    communication: globalThis.CommunicationUI?.title(),
     notifications: localeText('notifications')
   };
   return BusinessCenters.title(page) || titles[page] || localeText('dashboard');
@@ -670,6 +673,7 @@ function renderCurrentPage() {
   if (page === 'departments') return renderDepartments(user);
   if (page === 'companies') return renderCompanies(user);
   if (page === 'bankAccounts') return FinanceWorkbench.isAccounts()?BankAccounts.render():FinanceWorkbench.render();
+  if(page==='communication'&&globalThis.CommunicationUI?.enabled())return CommunicationUI.html();
   if(page==='customers')return CustomerUI.render();
   if(page==='vehicles')return VehicleUI.render();
   if(page==='personnel')return PersonnelUI.render();
@@ -1195,6 +1199,7 @@ function bindGlobalEvents() {
   ViewAsUI.bind();
   BusinessCenters.bind();
   CommunicationsUI.bind();
+  globalThis.CommunicationUI?.bind();
   DashboardUI.bind();
   GroupAgentsUI.boot();
   ReportUI.bind();
@@ -1237,6 +1242,7 @@ function bindGlobalEvents() {
       FinanceWorkbench.reset();
       LedgerUI.reset();
       PersonnelUI.reset();
+      globalThis.CommunicationUI?.reset();
       CustomerUI.reset();
       VehicleUI.reset();
       BankAccounts.logout();
