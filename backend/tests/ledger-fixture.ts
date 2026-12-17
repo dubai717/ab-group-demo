@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { vehicleFixture } from './vehicle-fixture.js';
-export async function ledgerFixture() {
-    const f = await vehicleFixture();
+export async function ledgerFixture(communicationSandbox = false) {
+    const f = await vehicleFixture(true, communicationSandbox);
     await f.admin.query(await readFile('supabase/proposed/012_financial_management.sql', 'utf8'));
     const date = '2026-01-05', accounts: any = {};
     for (const [code, kind] of [['ar', 'asset'], ['income', 'income'], ['expense', 'expense'], ['payable', 'liability'], ['custody', 'asset'], ['cheques', 'asset'], ['credit', 'liability'], ['equity', 'equity'], ['cash', 'asset'], ['petty', 'asset'], ['work', 'liability'], ['duefrom', 'asset'], ['dueto', 'liability']]) {
