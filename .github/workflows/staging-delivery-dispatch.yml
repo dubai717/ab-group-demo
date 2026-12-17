@@ -31,7 +31,7 @@ jobs:
           }catch{console.log('RESULT: NO_MATCHING_SUCCESSFUL_CURRENT_SOURCE_CHECKS; NO_DEPLOYMENT');process.exitCode=1;}})();
           NODE
   backup-approval:
-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-backup-211'
+    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-backup-214'
     runs-on: ubuntu-latest
     environment: staging-owner-approval
     permissions:
@@ -40,7 +40,7 @@ jobs:
       - name: Require the exact pre-release staging revision
         env:
           GH_TOKEN: ${{ github.token }}
-        run: test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
+        run: test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = a742923b9a6f5dd9868fd30f6a3c81f96d21e3d1
   verify-backup:
     needs: backup-approval
     runs-on: ubuntu-latest
@@ -52,16 +52,16 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_STAGING_SOURCE_SHA: 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
+      AB_STAGING_SOURCE_SHA: fa450cb0ee781a3af4b4725cfe02777053fcc8a4
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
+          ref: fa450cb0ee781a3af4b4725cfe02777053fcc8a4
           path: candidate
           fetch-depth: 0
           persist-credentials: false
@@ -139,7 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -202,7 +202,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -302,7 +302,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -347,7 +347,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -463,7 +463,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -504,7 +504,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+          ref: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -529,14 +529,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-211: gated read-only source restore drill"
+        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-214: gated read-only source restore drill"
         required: true
         default: deploy
         type: choice
         options:
           - deploy
           - approval-test
-          - verify-backup-211
+          - verify-backup-214
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+  AB_CONTROLLER_REF: 3f11b51d525791c3cff03bd1fa33dd2fc8fcfa56
