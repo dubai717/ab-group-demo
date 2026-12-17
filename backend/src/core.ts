@@ -5,7 +5,14 @@ import {
   createHmac,
   randomBytes,
 } from "node:crypto";
-import { Pool, PoolClient } from "pg";
+import { Pool, PoolClient, types } from "pg";
+
+// PostgreSQL DATE is a calendar day. Keep its ISO day stable on Dubai and UTC hosts.
+// Do not change timestamp or timestamptz decoding.
+const parseDate = types.getTypeParser(types.builtins.DATE, "text");
+types.setTypeParser(types.builtins.DATE, "text", (value: string) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(value + "T00:00:00Z") : parseDate(value),
+);
 export class ApiError extends Error {
   constructor(
     public status: number,
