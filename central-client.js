@@ -54,6 +54,7 @@
         "-" +
         h.slice(20, 32);
     }
+    const actorAtRequest = C.actor, csrfAtRequest = C.csrf;
     const r = await fetch("/api/" + path, {
       method,
       ...(controller?{signal:controller.signal}:{}),
@@ -68,6 +69,23 @@
     });
     if (!r.ok) {
       const d = await r.json().catch(() => ({ error: "unavailable" }));
+      // Initial bootstrap can legitimately be anonymous. Ignore late failures
+      // from a previous identity and never replay a write after re-authentication.
+      if (r.status === 401 && d.error === "loginRequired" && actorAtRequest &&
+          C.actor === actorAtRequest && C.csrf === csrfAtRequest &&
+          !document.getElementById("central-session-ended")) {
+        const dialog = document.createElement("dialog");
+        dialog.id = "central-session-ended";
+        dialog.setAttribute("aria-labelledby", "central-session-message");
+        dialog.innerHTML = `<p id="central-session-message">${text(
+          "تعذّر التحقق من جلسة الدخول. أعد تحميل الصفحة وسجّل الدخول عند الحاجة. راجع آخر عملية قبل تكرارها.",
+          "Your session could not be verified. Reload and sign in if needed. Check your last action before retrying."
+        )}</p><button class="primary-btn">${text("إعادة التحميل","Reload")}</button>`;
+        dialog.querySelector("button").onclick = () => location.reload();
+        dialog.oncancel = event => event.preventDefault();
+        document.body.append(dialog);
+        dialog.showModal();
+      }
       throw Object.assign(Error(d.error || "unavailable"),{links:d.links,fields:d.fieldErrors,existingInvestorId:d.existingInvestorId,missingAccounts:d.missingAccounts,companyId:d.companyId,reference:d.reference,status:r.status});
     }
     const result=await r.json();

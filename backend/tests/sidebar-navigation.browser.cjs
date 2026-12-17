@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 
 const fixture=JSON.parse(fs.readFileSync('work/forms-browser-fixture.json'));
-const main=['dashboard','customers','vehicles','financialManagement','approvalCenter','tasks','reports','notifications','businessDevelopment','systemSettings'];
+const main=['dashboard','customers','vehicles','financialManagement','approvalCenter','tasks','reports','communication','notifications','businessDevelopment','systemSettings'];
 const marketing=['contractingCompanies','marketing'];
 const settings=['users','companies','bankAccounts','investors','personnel','documentCenter'];
 
@@ -54,7 +54,7 @@ const pages=list=>list.evaluateAll(nodes=>nodes.map(node=>node.dataset.page));
    assert.equal(await system.getAttribute('aria-expanded'),'false');
    assert.equal(await business.getAttribute('aria-expanded'),'true');
    await system.click();
-   for(const id of [...main.slice(0,8),...marketing,...settings]){
+   for(const id of [...main.slice(0,9),...marketing,...settings]){
     await ui.link(id).click();
     await owner.waitForFunction(page=>app.state.currentPage===page,id);
     await ui.link(id).and(ui.nav.locator('[aria-current=page]')).waitFor();
@@ -78,6 +78,7 @@ const pages=list=>list.evaluateAll(nodes=>nodes.map(node=>node.dataset.page));
   const employee=await browser.newPage();
   await login(employee,fixture.sidebarEmployee);
   const restricted=sidebar(employee);
+  assert.equal(await restricted.link("communication").count(),0);
   assert.equal(await restricted.group('businessDevelopment').count(),0);
   assert.equal(await restricted.group('systemSettings').count(),1);
   const visibleSettings=await pages(restricted.children('systemSettings'));

@@ -22,7 +22,7 @@ import {registerRecordLinks} from './record-links.js';
 import {registerInvestorRatingPolicy} from './investor-rating.js';
 import { projectOwnerSession,registerViewAs,viewAsCookie,isReadOnlyPost } from './view-as.js';
 import { indexDocumentText } from './document-text.js';
-import {registerCommunication, receiveMeta} from './communication.js';
+import {registerCommunicationSetup,registerCommunication, receiveMeta} from './communication.js';
 import { registerCommunications } from './communications.js';
 import { registerCentralDashboard } from './central-dashboard.js';
 import { registerCentralReports } from './central-reports.js';
@@ -198,7 +198,11 @@ export async function build(options: Options) {
     let identity;
     try {
       identity = await auth.verify(cipher.open(s.token_cipher).token);
-    } catch {
+    } catch (err) {
+      // Fail closed without labelling an identity-provider outage as a lost session.
+      if ((err instanceof ApiError && err.status >= 500) ||
+          err instanceof TypeError || (err instanceof Error && err.name === "TimeoutError"))
+        throw new ApiError(503, "providerUnavailable");
       throw new ApiError(401, "loginRequired");
     }
     const p = await pool.query("select * from ab.principal($1)", [
@@ -298,6 +302,7 @@ export async function build(options: Options) {
   const live=options.communicationTransport;
   requireOk(!live||!options.communicationSandbox,500,'ambiguousTransport')
   const sandbox = options.communicationSandbox||live;
+  registerCommunicationSetup(app,call,cipher,sandbox?.tenant,!!live);
   const webhookPath=live?"/webhooks/whatsapp":"/sandbox/whatsapp";
   if(live){
     const queue=worker(pool,cipher,live)
