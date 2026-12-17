@@ -585,7 +585,7 @@ function render() {
   }
 
   const sidebarItems = getSidebarItems(currentUser).filter(i=>!['roles','departments'].includes(i.id));
-  if(globalThis.CommunicationUI?.enabled())sidebarItems.push({id:'communication',label:CommunicationUI.title()+' <span id=wa-count></span>'});
+  if(globalThis.CommunicationUI?.visible())sidebarItems.push({id:'communication',label:CommunicationUI.title()+' <span id=wa-count></span>'});
   if(CustomerUI.canEnter())sidebarItems.push({id:'customers',label:getLocale()==='ar'?'العملاء':'Customers'});
   if(PersonnelUI.canEnter()&&(currentUser.roleId==='owner'||ABCentral.actor?.canViewPersonnel))sidebarItems.push({id:'personnel',label:currentUser.roleId==='owner'?(getLocale()==='ar'?'شؤون الموظفين':'Personnel'):(getLocale()==='ar'?'الموظفون':'Employees')});
   if(LedgerUI.canEnter())sidebarItems.push({id:'financialManagement',label:getLocale()==='ar'?'الإدارة المالية والخزينة':'Finance & treasury'});
@@ -673,7 +673,7 @@ function renderCurrentPage() {
   if (page === 'departments') return renderDepartments(user);
   if (page === 'companies') return renderCompanies(user);
   if (page === 'bankAccounts') return FinanceWorkbench.isAccounts()?BankAccounts.render():FinanceWorkbench.render();
-  if(page==='communication'&&globalThis.CommunicationUI?.enabled())return CommunicationUI.html();
+  if(page==='communication'&&globalThis.CommunicationUI?.visible())return CommunicationUI.html();
   if(page==='customers')return CustomerUI.render();
   if(page==='vehicles')return VehicleUI.render();
   if(page==='personnel')return PersonnelUI.render();

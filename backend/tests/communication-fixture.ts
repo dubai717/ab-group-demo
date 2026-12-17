@@ -3,8 +3,8 @@ import { append, bindContact } from "../src/communication.js";
 import { readFile } from "node:fs/promises";
 import { security } from "../src/core.js";
 import { businessCentersFixture } from "./business-centers-fixture.js";
-export async function communicationFixture(withAgents = false) {
-  const f = await businessCentersFixture(true);
+export async function communicationFixture(withAgents = false, transport = true) {
+  const f = await businessCentersFixture(transport);
   if (withAgents)
     await f.admin.query(
       await readFile(

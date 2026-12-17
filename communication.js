@@ -60,7 +60,202 @@
   const label = (k) => t(...labels[k]);
   const btn = (id, text) =>
     `<button type="button" class="secondary-btn" id="wa-${id}">${text}</button>`;
+  const canSetup = () =>
+    root.ABCentral?.enabled &&
+    ABCentral.actor?.roleId === "owner" &&
+    !ABCentral.viewAs &&
+    !ABCentral.previewUncertain;
+  const visible = () => canSetup() || enabled();
+  const sections = {
+    number: ["إعداد الرقم", "Number setup"],
+    template: [
+      "القوالب واللغات والموافقات",
+      "Templates, languages & approvals",
+    ],
+    budget: ["حدود التكلفة", "Spending limits"],
+  };
+  const services = {
+    invoice: ["إصدار فاتورة", "Invoice"],
+    registration: ["تجديد التسجيل", "Registration renewal"],
+    insurance: ["انتهاء التأمين", "Insurance expiry"],
+    missing_documents: ["مستندات ناقصة", "Missing documents"],
+    order_status: ["حالة الطلب", "Order status"],
+    appointment: ["موعد خدمة", "Service appointment"],
+  };
+  async function setup(panel) {
+    const current = () => panel.isConnected && canSetup();
+    let data,
+      section = "number",
+      event = "invoice",
+      locale = getLocale() === "ar" ? "ar" : "en";
+    async function read() {
+      data = await api("/setup");
+      if (current()) draw();
+    }
+    function draw() {
+      const {
+        number: n,
+        config,
+        reviews,
+        templates,
+        languages,
+        transport,
+      } = data;
+      const saved = reviews[event + ":" + locale];
+      const value = saved?.text ?? templates[event][languages.indexOf(locale)];
+      const input = (key, name, type = "text", attrs = "") =>
+        `<label>${name}<input name="${key}" dir="ltr" type="${type}" value="${e(String(n[key] ?? config[key] ?? ""))}" ${attrs}></label>`;
+      const choose = (name, label, values, choice) =>
+        `<label>${label}<select name="${name}">${Object.entries(values)
+          .map(
+            ([key, title]) =>
+              `<option value="${key}" ${choice === key ? "selected" : ""}>${title}</option>`,
+          )
+          .join("")}</select></label>`;
+      const total = Object.keys(services).length * languages.length;
+      const approved = Object.values(reviews).filter((r) => r.approved).length;
+      const requirements = [
+        [
+          n.owned && n.phone,
+          t(
+            "ملكية الرقم الموحّد وحساب الأعمال",
+            "Ownership of the number and business account",
+          ),
+        ],
+        [
+          n.waba && n.numberId,
+          t("معرّفات الحساب والرقم من Meta", "Business and phone IDs from Meta"),
+        ],
+        [
+          approved === total,
+          t("مراجعة القوالب واللغات", "Template & language review") +
+            " (" +
+            approved +
+            "/" +
+            total +
+            ")",
+        ],
+        [
+          config.limit !== null && config.rate > 0,
+          t("الميزانية وسعر الرسالة", "Budget and unit price"),
+        ],
+      ];
+      const live = transport === "configured";
+      const status = live
+        ? t("القناة مهيّأة على الخادم", "Transport configured on server")
+        : transport === "sandbox"
+          ? t("محاكاة محلية", "Local simulation")
+          : t("غير مرتبط", "Not connected");
+      const number = `<h3>${t("رقم واحد لجميع شركات المجموعة", "One number for all group companies")}</h3>
+      <p>${t("أدخل الرقم بصيغته الدولية. يمكنك حفظه الآن واستكمال المعرّفات من مدير واتساب في Meta لاحقاً.", "Enter the international number. Save now and add IDs from Meta WhatsApp Manager later.")}</p>
+      ${input("phone", t("رقم واتساب للأعمال", "Business phone"), "tel", 'placeholder="+971 …" maxlength="32"')}
+      <label class="wa-check"><input name="owned" type="checkbox" ${n.owned ? "checked" : ""}>${t("أؤكد ملكية المجموعة للرقم وصلاحية إدارة الحساب", "I confirm group ownership and admin access")}</label>
+      <div class="wa-pair">${input("waba", t("معرّف حساب الأعمال (WABA)", "Business account ID (WABA)"), "text", 'inputmode="numeric" pattern="[1-9][0-9]{4,24}"')}${input("numberId", t("معرّف الرقم (Phone Number ID)", "Phone Number ID"), "text", 'inputmode="numeric" pattern="[1-9][0-9]{4,24}"')}</div>
+      <small>${t("لا تُدخل مفاتيح أو رموزاً سرية هنا. حفظ البيانات لا يربط الرقم ولا ينقله.", "Never enter secrets here. Saving does not connect or migrate the number.")}</small>`;
+      const template = `<h3>${t("مراجعة القالب الخدمي", "Review a service template")}</h3>
+      <div class="wa-pair">${choose("event", t("الخدمة", "Service"), Object.fromEntries(Object.entries(services).map(([k, v]) => [k, t(...v)])), event)}${choose("locale", t("لغة القالب", "Template language"), { ar: "العربية", en: "English", ur: "اردو", ml: "മലയാളം" }, locale)}</div>
+      <label>${saved?.approved ? t("معتمد داخلياً", "Reviewed and approved") : t("بانتظار اعتماد المالك", "Pending owner approval")}<textarea lang="${locale}" name="text" dir="auto" rows="4" required maxlength="1024">${e(value)}</textarea></label>
+      <small>${t("أبقِ {{1}} لرقم الملف. تعديل النص يلغي اعتماده. الاعتماد الداخلي لا يمنح موافقة العميل أو Meta ولا يغيّر القالب التشغيلي.", "Keep {{1}} for the file number. Edits reset review. Internal approval does not grant recipient or Meta consent or replace the operational template.")}</small>`;
+      const budget = `<h3>${t("الميزانية الشهرية بالدرهم الإماراتي", "Monthly budget in AED")}</h3>
+      ${input("limit", t("حد الإنفاق الشهري", "Monthly spending cap"), "number", 'min="0" max="10000000" step="0.000001"')}
+      ${input("rate", t("سعر الرسالة التقديري", "Estimated message rate"), "number", 'min="0" max="10000000" step="0.000001"')}
+      ${input("freeLimit", t("حد الرسائل المجانية للتنبيه", "Free message alert threshold"), "number", 'min="1" step="1"')}
+      <small>${t("يتوقف حجز الرسائل المدفوعة عند غياب الحد أو السعر الموجب. يَظهر التنبيه في التقارير عند بلوغ ٨٠٪ من الحد.", "Paid reservations require a cap and a positive rate. Reports warn at 80% of a limit.")}</small>`;
+      panel.innerHTML = `<div class="wa-heading"><div><h2>WhatsApp Business</h2><span>${live ? t("الإعدادات لا تغيّر حالة التشغيل", "Setup cannot change transport status") : t("الإرسال الفعلي معطّل", "Live sending disabled")}</span></div><strong>${status}</strong></div>
+      <div class="wa-tabs">${Object.entries(sections)
+        .map(
+          ([key, title]) =>
+            `<button type="button" data-section="${key}" aria-pressed="${key === section}">${t(...title)}</button>`,
+        )
+        .join("")}</div>
+      <div class="wa-work"><form id="wa-owner-form">${{ number, template, budget }[section]}
+      <div class="wa-actions"><button class="primary-btn" value="save">${section === "budget" ? t("حفظ الحدود", "Save limits") : t("حفظ المسودة", "Save draft")}</button>
+      ${section === "template" ? `<button class="secondary-btn" value="${saved?.approved ? "revoke" : "approve"}">${saved?.approved ? t("سحب الاعتماد", "Revoke approval") : t("اعتماد داخلي", "Approve internally")}</button>` : ""}</div>
+      <span role="status"></span></form>
+      <div class="wa-progress"><h3>${t("جاهزية الإعداد", "Setup progress")}</h3>
+      <ol>${requirements.map(([ok, label], i) => `<li><b class="${ok ? "done" : ""}">${ok ? "✓" : i + 1}</b>${label}</li>`).join("")}</ol>
+      <h3>${t("قبل التفعيل", "Before activation")}</h3>
+      <p>${t("تحقّق من أهلية التشغيل المتزامن (Coexistence) لدى Meta. توقّف إذا طُلب نقل الرقم أو حذف التطبيق.", "Confirm Coexistence eligibility with Meta. Stop if asked to migrate the number or remove the app.")}</p>
+      <p>${t("يلزم تأمين مفاتيح الخادم والتحقق من توقيع Webhook وفحص المرفقات والاحتفاظ بها، ثم موافقات المستلمين وMeta واختبار مزامنة الهاتف واعتماد المالك.", "Secure server secrets, verify webhook signatures, scanning and retention, obtain recipient and Meta approvals, test phone sync and request owner authorization.")}</p></div></div>`;
+      const form = $("owner-form"),
+        fields = form.elements,
+        msg = form.querySelector("[role=status]");
+      panel.querySelectorAll("[data-section]").forEach(
+        (b) =>
+          (b.onclick = () => {
+            section = b.dataset.section;
+            draw();
+          }),
+      );
+      if (section === "template") {
+        fields.event.onchange = fields.locale.onchange = () => {
+          event = fields.event.value;
+          locale = fields.locale.value;
+          draw();
+        };
+        fields.text.oninput = () =>
+          (form.querySelector(".secondary-btn").disabled =
+            fields.text.value !== value);
+      }
+      form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const raw = Object.fromEntries(new FormData(form));
+        const change =
+          section === "number"
+            ? { ...raw, section, owned: fields.owned.checked }
+            : section === "template"
+              ? { ...raw, section, action: ev.submitter?.value || "save" }
+              : {
+                  section,
+                  config: Object.fromEntries(
+                    Object.entries(raw).map(([k, v]) => [
+                      k,
+                      v === "" ? null : Number(v),
+                    ]),
+                  ),
+                };
+        const controls = panel.querySelectorAll("input,textarea,select,button");
+        controls.forEach((el) => (el.disabled = true));
+        try {
+          await api("/setup", { version: data.revision, change });
+          if (!current()) return;
+          await read();
+          if (current())
+            panel.querySelector("[role=status]").textContent = t(
+              "تم الحفظ",
+              "Saved",
+            );
+        } catch (err) {
+          controls.forEach((el) => (el.disabled = false));
+          msg.textContent =
+            err.status === 409
+              ? t(
+                  "تغيّرت البيانات. أعد فتح الإعدادات للمراجعة.",
+                  "Settings changed. Reopen to review.",
+                )
+              : t(
+                  "تعذّر تأكيد الحفظ. راجع القيم وأعد فتح الإعدادات.",
+                  "Save unconfirmed. Check values and reopen setup.",
+                );
+        }
+      };
+    }
+    try {
+      await read();
+    } catch {
+      if (current())
+        panel.textContent = t(
+          "تعذّر تحميل الإعدادات. أعد فتح المركز.",
+          "Could not load settings. Reopen the center.",
+        );
+    }
+  }
   function html() {
+    if (!enabled())
+      return canSetup()
+        ? '<section id="wa-center" class="content-panel"><div id="wa-admin"></div></section>'
+        : "";
+
     return `<section id="wa-center" class="content-panel"><header><strong>WhatsApp · ${root.AB_CONFIG?.communicationLive ? t("الاتصال الرسمي", "Official transport") : t("تجربة محلية فقط، الإرسال الفعلي معطّل", "Local sandbox only · live sending disabled")}</strong>${btn("alerts", t("إشعارات الجهاز", "Device alerts"))}<span id="wa-settings"></span></header>
 <div id="wa-notice" role="status"></div>
 <div class="wa-grid"><aside><input type="search" id="wa-search" placeholder="${t("الاسم، الهاتف، المركبة أو الملف", "Name, phone, vehicle or file")}"><select id="wa-filter" aria-label="${t("تصفية", "Filter")}">${Object.keys(
@@ -538,29 +733,7 @@
       actual: ["التكلفة الفعلية", "Actual cost"],
       estimate: ["التقدير", "Estimate"],
     };
-    const steps = [
-      [
-        "أثبت ملكية حساب الأعمال والرقم الموحد وصلاحيات الإدارة",
-        "Verify ownership of the business portfolio, single number and admin access",
-      ],
-      [
-        "تحقق من أهلية Coexistence في مسار Meta الرسمي. توقف إن طُلب نقل الرقم أو حذف التطبيق.",
-        "Verify Coexistence in Meta onboarding. Stop if migration or app removal is required.",
-      ],
-      [
-        "طابق WABA ومعرّف الرقم، واحفظ الأسرار في مخزن الخادم فقط",
-        "Match WABA and phone number IDs. Store secrets only on the server",
-      ],
-      [
-        "راجع توقيع Webhook ومزامنة التطبيق والفحص والاحتفاظ",
-        "Review webhook signatures, app echoes, scanner and retention",
-      ],
-      [
-        "اعتمد اللغات والقوالب والموافقات وسقف الإنفاق واختبار الهاتف",
-        "Review languages, templates, consent, spending cap and handset test",
-      ],
-    ];
-    detail.innerHTML = `<details id="wa-setup"><summary>${t("معالج إعداد Meta", "Meta setup assistant")}</summary><p></p><button class="secondary-btn" type="button">${t("تحققت من الخطوة", "Confirm check")}</button></details><h3>${t("الشهر الحالي بتوقيت دبي", "This month in Dubai")} · AED</h3><div class="wa-metrics">${Object.entries(
+    detail.innerHTML = `${btn("setup", t("إعداد رقم المجموعة والقوالب", "Group number & template setup"))}<h3>${t("الشهر الحالي بتوقيت دبي", "This month in Dubai")} · AED</h3><div class="wa-metrics">${Object.entries(
       { ...counts, estimate },
     )
       .map(
@@ -577,23 +750,10 @@
    .join(
      "",
    )}<button class="primary-btn">${t("حفظ", "Save")}</button></form><p>${t("جميع الرسائل الآلية معطلة", "All automations disabled")}</p>`;
-    let step = 0;
-    const setup = $("setup"),
-      next = setup.querySelector("button");
-    function advance() {
-      setup.querySelector("p").textContent =
-        step < steps.length
-          ? step + 1 + "/" + steps.length + " · " + t(...steps[step++])
-          : t(
-              "اكتملت القائمة محلياً. يلزم اعتماد المالك للتفعيل.",
-              "Local checklist complete. Activation requires owner approval.",
-            );
-    }
-    next.onclick = () => {
-      if (step === steps.length) next.hidden = true;
-      advance();
+    $("setup").onclick = () => {
+      detail.innerHTML = '<div id="wa-admin"></div>';
+      void setup($("admin"));
     };
-    advance();
     detail.insertAdjacentHTML(
       "beforeend",
       `<p>${queue.map((v) => (v.direction === "in" ? label("incoming") : t("الصادر", "Outbound")) + " · " + label(v.state) + " " + v.total).join(" | ")}</p><p>${byCategory.map((v) => e(v.category) + " · " + v.messages).join(" | ")}</p><details><summary>${t("قوالب للمراجعة", "Templates for review")}</summary>${Object.values(
@@ -645,7 +805,11 @@
     };
   }
   function bind() {
-    if (!enabled()) return reset();
+    if (!enabled()) {
+      reset();
+      if (canSetup() && $("admin")) void setup($("admin"));
+      return;
+    }
     sequence++;
     if (!$("center")) selected = "";
     if (actor !== ABCentral.actor.id) {
@@ -709,5 +873,5 @@
     selected = id;
     render();
   }
-  root.CommunicationUI = { open, enabled, title, html, bind, reset };
+  root.CommunicationUI = { open, visible, enabled, title, html, bind, reset };
 })(globalThis);

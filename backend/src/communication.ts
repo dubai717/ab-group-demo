@@ -1,3 +1,4 @@
+import { validateNewPhone } from "./phone.js";
 import {
   serviceTemplates,
   languages,
@@ -58,6 +59,141 @@ const settings = z
     rate: amount,
   })
   .strict();
+const setupPath = "/api/communication/setup";
+const metaId = z.string().regex(/^([1-9][0-9]{4,24})?$/);
+const setupChange = z.discriminatedUnion("section", [
+  z.strictObject({
+    section: z.literal("number"),
+    phone: z.string().max(32),
+    waba: metaId,
+    numberId: metaId,
+    owned: z.boolean(),
+  }),
+  z.strictObject({ section: z.literal("budget"), config: settings }),
+  z.strictObject({
+    section: z.literal("template"),
+    event: z.enum(useCases),
+    locale: localeSchema,
+    text: z
+      .string()
+      .trim()
+      .max(1024)
+      .regex(/^[^{}]*\{\{1\}\}[^{}]*$/u),
+    action: z.enum(["save", "approve", "revoke"]),
+  }),
+]);
+const costs = (config: any) =>
+  settings.parse({
+    rate: config?.rate ?? null,
+    limit: config?.limit ?? null,
+    freeLimit: config?.freeLimit ?? null,
+  });
+
+// Setup is accessible before provisioning. It cannot create provider credentials,
+// recipient consent, Meta proof, dispatch jobs or operational approval records.
+export function registerCommunicationSetup(
+  app: any,
+  authenticated: any,
+  cipher: any,
+  tenant?: string,
+  live = false,
+) {
+  const handle = authenticated(async (c: any, m: any, s: any, req: any) => {
+    requireOk(
+      m.actor.status === "Active" &&
+        m.actor.roleId === "owner" &&
+        s.user_id === m.actor.id &&
+        !s.viewAs &&
+        req.query?.asUserId === undefined &&
+        (!tenant || s.tenant_id === tenant),
+      403,
+      "denied",
+    );
+    const write = req.method === "POST";
+    if (write) {
+      z.uuid().parse(req.headers["idempotency-key"]);
+      await c.query(
+        "insert into ab.wa_settings values($1,'{}') on conflict do nothing",
+        [s.tenant_id],
+      );
+    }
+    const config =
+      (
+        await c.query(
+          "select config from ab.wa_settings where tenant_id=$1" +
+            (write ? " for update" : ""),
+          [s.tenant_id],
+        )
+      ).rows[0]?.config ?? {};
+    const revision = cipher.digest(JSON.stringify(config));
+    const draft = config.setup
+      ? cipher.open(config.setup)
+      : {
+          number: { phone: "", waba: "", numberId: "", owned: false },
+          reviews: {},
+        };
+    if (!write)
+      return {
+        revision,
+        config: costs(config),
+        number: draft.number,
+        reviews: draft.reviews,
+        templates: serviceTemplates,
+        languages,
+        transport: live ? "configured" : tenant ? "sandbox" : "offline",
+      };
+    const { version, change } = z
+      .strictObject({ version: z.string(), change: setupChange })
+      .parse(req.body);
+    requireOk(version === revision, 409, "setupChanged");
+    const fields: string[] = [change.section];
+    if (change.section === "number") {
+      const { phone, numberId, waba, owned } = change;
+      const normalized = validateNewPhone(phone);
+      requireOk(normalized || !owned, 422, "invalidPhone");
+      draft.number = { phone: normalized, numberId, waba, owned };
+    } else if (change.section === "budget") {
+      Object.assign(config, change.config);
+    } else {
+      const { event, locale, text, action } = change;
+      const key = event + ":" + locale;
+      const previous = draft.reviews[key];
+      const current =
+        previous?.text ?? serviceTemplates[event][languages.indexOf(locale)];
+      requireOk(
+        action === "save" || text === current,
+        409,
+        "saveBeforeApproval",
+      );
+      draft.reviews[key] = {
+        text,
+        approved:
+          action === "approve" ||
+          (action === "save" &&
+            text === current &&
+            previous?.approved === true),
+      };
+      fields.push(event, locale, action);
+    }
+    config.setup = cipher.seal(draft);
+    await c.query("update ab.wa_settings set config=$2 where tenant_id=$1", [
+      s.tenant_id,
+      config,
+    ]);
+    await audit(
+      c,
+      s.tenant_id,
+      s.user_id,
+      "whatsapp_setup_updated",
+      "communication",
+      null,
+      fields,
+    );
+    return { ok: true };
+  });
+  app.get(setupPath, handle);
+  app.post(setupPath, handle);
+}
 const media = z
   .object({
     mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
@@ -1359,7 +1495,7 @@ export function registerCommunication(
     call(async (c: any, m: any, s: any, req: any) => {
       owner(m);
       await c.query(
-        "insert into ab.wa_settings values($1,$2) on conflict(tenant_id) do update set config=excluded.config",
+        "insert into ab.wa_settings values($1,$2) on conflict(tenant_id) do update set config=ab.wa_settings.config || excluded.config",
         [s.tenant_id, settings.parse(req.body)],
       );
       return { ok: true };
@@ -1369,8 +1505,9 @@ export function registerCommunication(
     base + "/report",
     call(async (c: any, m: any) => {
       owner(m);
-      const config = (await c.query("select config from ab.wa_settings"))
-        .rows[0]?.config || { limit: null, rate: null, freeLimit: null };
+      const config = costs(
+        (await c.query("select config from ab.wa_settings")).rows[0]?.config,
+      );
       const queue = (
         await c.query(
           "select direction,state,count(*)::int total from ab.wa_jobs where state<>'done' group by direction,state",
