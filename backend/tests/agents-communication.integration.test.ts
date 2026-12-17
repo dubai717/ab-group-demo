@@ -211,6 +211,9 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
     await t.test(
       "custom schedule update, pause, resume, concurrent enqueue, revocation, expiry",
       async () => {
+        const manager=await f.employee("general_manager");
+        for(const permission of ["ledger_view","ledger_report","contracting_view"])
+          await f.req("POST","/api/users/"+manager.id+"/grants",{action:permission,scope:{type:"company",id:f.co1},delegable:false});
         const scheduleId = randomUUID(),
           key = "group-agent-research-schedule:" + scheduleId;
         const config = {
@@ -223,7 +226,7 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
           firstOn: "2025-01-01",
           at: "10:00",
           text: "تقرير تجريبي",
-          sources: [],
+          sources: [],recipientIds:[f.org.user,manager.id,manager.id],responsibleUserId:manager.id,channels:["internal","whatsapp"],
         };
         const save = (patch: any) =>
           f.req("POST", schedules, { ...config, ...patch });
@@ -244,6 +247,16 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
         assert.equal(row.lastRun.status, "queued");
         await job(row.lastRun.id);
         assert.equal((await readSchedule()).lastRun.status, "completed");
+        assert.equal((await readSchedule()).lastRun.delivery.state,"distributed");
+        await Promise.all([job(row.lastRun.id),job(row.lastRun.id)]);
+        const notices=(await f.admin.query("select user_id from ab.finance_notifications where tenant_id=$1 and entity_id=$2 and action='agent-report:available'",[f.org.tenant,row.lastRun.id])).rows;
+        assert.equal(notices.length,2);
+        await f.login(manager.username,manager.password);
+        const received=await f.req("GET",agents+"/received-reports/"+row.lastRun.id);
+        assert.equal(received.responsible,true);
+        assert.equal((await f.req("GET","/api/notifications")).rows.filter((n:any)=>n.entityId===row.lastRun.id).length,1);
+        await f.login();
+        assert.equal(f.cloudRequests.length,4);
         assert.equal(
           (await f.req("GET", agents)).directives.filter(
             (d: any) => d.scheduleKind === "collection",
@@ -260,7 +273,8 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
         await policy("collector");
         await save({ firstOn: "2025-01-03", endOn: "2025-01-04" });
         await enqueue();
-        assert.equal((await readSchedule()).lastRun.status, "expired");
+        assert.equal((await readSchedule()).state, "expired");
+        assert.equal((await readSchedule()).enabled,false);
         assert.equal(f.cloudRequests.length, 4);
       },
     );

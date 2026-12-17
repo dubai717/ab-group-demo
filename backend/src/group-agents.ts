@@ -1,6 +1,6 @@
 import {customerCan} from './customers.js';
 import {managerTaskCreation,manualTaskCommand,actionByRole,requireExecutiveDelegation,executiveIdentity,executivePolicy,executiveRoles,readExecutivePolicy} from './group-agent-executive-policy.js';
-import {researchOutcome,researchReview,researchSchedule,researchSources} from './group-agent-research.js';
+import {researchOutcome,researchReview,researchSchedule,researchSources,scheduleCommandPlan} from './group-agent-research.js';
 import {marketingAllowed} from './marketing.js';
 import {eligibleCollector,canTrackCollections} from './collection-accounts.js';
 import {receivables,receivableTotals} from './receivables.js';
@@ -10,6 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
 import {audit} from './data.js';
+import {schedulePrefix,scheduleIdentity,scheduleState,recipientAllowed,reportRecipients,reportSnapshot,reportRecipientAllowed} from './group-agent-report-delivery.js';
 import {vehicleRight} from './vehicle-domain.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {createCollectionFollowupTask} from './collection-followup.js';
@@ -197,43 +198,130 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   await audit(c,s.tenant_id,s.user_id,'group_agent_policy_updated','group_agent',executiveIdentity[role],['enabled','companyIds','actions','monthlyBudgetMicros']);
   return policy;
  }));
- app.get('/api/group-agents/research-schedules',call(async(c:any,m:any,s:any)=>{
-  allowed(m,s);
-  const rows=(await c.query(`select schedules.value,run.value as run from ab.settings schedules
+ async function schedules(c:any,s:any){
+  const rows=(await c.query(`select schedules.key,schedules.value,run.value as run from ab.settings schedules
    left join ab.settings run on run.tenant_id=schedules.tenant_id
     and run.key='group-agent-directive:'||(schedules.value->'lastRun'->>'id') and run.value->>'ownerId'=$2
    where schedules.tenant_id=$1 and schedules.key like 'group-agent-research-schedule:%' order by schedules.key`,
    [s.tenant_id,s.user_id])).rows;
   return rows.map((row:any)=>{
-   const run=row.run?cipher.open(row.run.encrypted):null;
-   return {...cipher.open(row.value.encrypted),nextOn:row.value.nextOn,nextAt:row.value.nextAt,
-    lastRun:row.value.lastRun?{...row.value.lastRun,...(run?{status:run.status,result:run.result,failure:run.providerFailure}: {})}:null};
-  });
- }));
- app.post('/api/group-agents/research-schedules',call(async(c:any,m:any,s:any,req:any)=>{
-  allowed(m,s);
-  const config=researchSchedule.parse(req.body);
+   const config=cipher.open(row.value.encrypted);
+   if(config.ownerId!==s.user_id)return null;
+   const run=row.run?cipher.open(row.run.encrypted):null,state=scheduleState(row.value,config);
+   return {...row,config,view:{...config,scheduleId:scheduleIdentity(s.tenant_id,row.key,config),revision:row.value.revision||0,
+    enabled:state==='active',state,recipientIds:config.recipientIds||[s.user_id],responsibleUserId:config.responsibleUserId||null,
+    channels:config.channels||['internal'],nextOn:row.value.nextOn,nextAt:row.value.nextAt,
+    lastRun:row.value.lastRun?{...row.value.lastRun,...(run?{status:run.status,result:run.result,failure:run.providerFailure,delivery:run.reportDelivery}: {})}:null}};
+  }).filter(Boolean);
+ }
+ async function saveSchedule(c:any,m:any,s:any,request:any,expectedRevision?:number){
+  const config=researchSchedule.parse(request);
   const ids=[...new Set(config.companyIds||[config.companyId!])].sort();
   const companyScope=ids.map(id=>company(m,id));
+  const state=config.state|| (config.enabled?'active':'paused');
+  requireOk(config.enabled===(state==='active'),422,'invalidScheduleState');
   if(config.kind==='research')requireOk(ids.every(id=>marketingAllowed(m,id)),403,'denied');
+  const existing=config.scheduleId?(await schedules(c,s)).find((r:any)=>r.view.scheduleId===config.scheduleId):null;
+  const key=existing?.key||schedulePrefix+(config.scheduleId||((config.kind==='research'?'':config.kind+':')+config.frequency+':'+ids.join(',')));
+  const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2 for update',[s.tenant_id,key])).rows[0]?.value;
+  const previous=prior?cipher.open(prior.encrypted):null;
+  requireOk(!previous||previous.ownerId===s.user_id,404,'notFound');
+  if(expectedRevision!==undefined)requireOk(prior&&(prior.revision||0)===expectedRevision,409,'scheduleChanged');
+  requireOk(!previous||scheduleState(prior,previous)!=='cancelled'||state==='cancelled',409,'scheduleCancelled');
+  const recipientIds=[...new Set(config.recipientIds||previous?.recipientIds||[s.user_id])];
+  const responsibleUserId=config.responsibleUserId===undefined?previous?.responsibleUserId||null:config.responsibleUserId;
+  const channels=[...new Set(config.channels||previous?.channels||['internal'])];
+  // Pausing/cancelling must still work after a recipient loses permission.
+  if(state==='active'||!previous||JSON.stringify(recipientIds)!==JSON.stringify(previous.recipientIds||[s.user_id])||responsibleUserId!==(previous.responsibleUserId||null))
+   for(const userId of reportRecipients({recipientIds,responsibleUserId},s.user_id))
+    requireOk(await recipientAllowed(c,cipher,m,userId,config.kind,ids),403,'reportRecipientDenied');
   if(config.enabled){
    await requireExecutiveDelegation(c,s.tenant_id,ids,'manager',config.kind==='research'?'research_review':'plan_directive');
    if(config.kind==='research')await requireExecutiveDelegation(c,s.tenant_id,ids,'marketer','research_draft');
    else if(config.kind==='collection')await requireExecutiveDelegation(c,s.tenant_id,ids,'collector','collection_report');
    else await requireExecutiveDelegation(c,s.tenant_id,ids,'auditor','audit_review');
   }
-  const key='group-agent-research-schedule:'+(config.scheduleId||((config.kind==='research'?'':config.kind+':')+config.frequency+':'+ids.join(',')));
-  const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,key])).rows[0]?.value;
-  const previous=prior?cipher.open(prior.encrypted):null;
   const firstAt=new Date(config.firstOn+'T'+config.at+':00+04:00').toISOString();
-  const sameTime=previous?.firstOn===config.firstOn&&(previous?.at||'00:00')===config.at;
+  const sameTime=previous?.firstOn===config.firstOn&&(previous?.at||'00:00')===config.at&&previous.frequency===config.frequency&&previous.intervalDays===config.intervalDays;
   const nextOn=sameTime?prior.nextOn:config.firstOn;
   const nextAt=sameTime?(prior.nextAt||new Date(nextOn+'T'+config.at+':00+04:00').toISOString()):firstAt;
-  const stored={...prior,enabled:config.enabled,nextOn,nextAt,encrypted:cipher.seal({...config,companyScope,ownerId:s.user_id})};
+  const effective=state==='active'&&config.endOn&&(nextOn>config.endOn||today()>config.endOn)?'expired':state;
+  const normalized={...config,recipientIds,responsibleUserId,channels,companyScope,ownerId:s.user_id};
+  const stored={...prior,revision:(prior?.revision||0)+1,state:effective,enabled:effective==='active',nextOn,nextAt,encrypted:cipher.seal(normalized)};
   await c.query('insert into ab.settings(tenant_id,key,value) values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
    [s.tenant_id,key,stored]);
-  await audit(c,s.tenant_id,s.user_id,'group_agent_research_schedule_updated','company',ids.length===1?ids[0]:null,[config.frequency,...ids.map(id=>'company:'+id)]);
-  return {...config,nextOn,nextAt};
+  await audit(c,s.tenant_id,s.user_id,'group_agent_research_schedule_updated','company',ids.length===1?ids[0]:null,[config.frequency,'recipients','responsible','channels','state',...ids.map(id=>'company:'+id)]);
+  return {...normalized,scheduleId:scheduleIdentity(s.tenant_id,key,normalized),revision:stored.revision,enabled:stored.enabled,state:effective,nextOn,nextAt};
+ }
+ app.get('/api/group-agents/research-schedules',call(async(c:any,m:any,s:any)=>{
+  allowed(m,s);return (await schedules(c,s)).map((r:any)=>r.view);
+ }));
+ app.get('/api/group-agents/report-recipients',call(async(c:any,m:any,s:any,req:any)=>{
+  allowed(m,s);
+  const q=z.object({kind:z.enum(['research','collection','oversight']),companies:z.string()}).parse(req.query);
+  const ids=z.array(z.uuid()).min(1).max(20).parse(q.companies.split(','));
+  ids.forEach(id=>company(m,id));
+  const out=[];
+  for(const u of m.state.users.filter((u:any)=>u.status==='Active'))
+   if(await recipientAllowed(c,cipher,m,u.id,q.kind,ids))out.push({id:u.id,name:u.fullName||u.nameAr||u.nameEn||u.username,role:u.roleId});
+  return out;
+ }));
+ app.post('/api/group-agents/research-schedules',call(async(c:any,m:any,s:any,req:any)=>{
+  allowed(m,s);return saveSchedule(c,m,s,req.body);
+ }));
+ app.get('/api/group-agents/received-reports',call(async(c:any,m:any,s:any)=>{
+  requireOk(!s.viewAs&&m.actor.status==='Active',403,'denied');
+  const rows=(await c.query("select key from ab.settings where tenant_id=$1 and key like 'group-agent-directive:%' and value ? 'researchQueue' order by value->>'updatedAt' desc limit 500",[s.tenant_id])).rows;
+  const reports=[];
+  for(const r of rows){const snapshot=await reportSnapshot(c,m,s,cipher,r.key.slice(prefix.length));if(snapshot)reports.push(snapshot);}
+  return {reports};
+ }));
+ app.get('/api/group-agents/received-reports/:id',call(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(!s.viewAs,403,'denied');
+  const snapshot=await reportSnapshot(c,m,s,cipher,z.uuid().parse(req.params.id));
+  requireOk(snapshot,404,'notFound');return snapshot;
+ }));
+ app.post('/api/group-agents/received-reports/:id/followup',call(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(!s.viewAs,403,'denied');
+  const id=z.uuid().parse(req.params.id),input=z.object({operationId:z.uuid(),state:z.enum(['in-progress','completed']),note:message}).strict().parse(req.body);
+  const row=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2 for update',[s.tenant_id,prefix+id])).rows[0];
+  const snapshot=await reportSnapshot(c,m,s,cipher,id);
+  requireOk(row&&snapshot?.responsible,403,'denied');
+  const d=cipher.open(row.value.encrypted),delivery=d.reportDelivery,prior=delivery.followup;
+  if(prior?.operationId===input.operationId){requireOk(prior.state===input.state&&prior.note===input.note,409,'idempotencyConflict');return prior;}
+  requireOk(prior?.state!=='completed',409,'reportFollowupCompleted');
+  delivery.followup={...input,by:m.actor.id,at:new Date().toISOString()};
+  await c.query('update ab.settings set value=$3 where tenant_id=$1 and key=$2',[s.tenant_id,prefix+id,{...row.value,encrypted:cipher.seal(d)}]);
+  await audit(c,s.tenant_id,s.user_id,'group_agent_report_followup','group_agent_directive',id,['state','note']);
+  return delivery.followup;
+ }));
+ app.post('/api/group-agents/:id/schedule-confirm',call(async(c:any,m:any,s:any,req:any)=>{
+  allowed(m,s);z.object({confirm:z.literal(true)}).strict().parse(req.body);
+  const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
+  requireOk(d.scheduleCommand&&d.scheduleProposal,409,'scheduleProposalRequired');
+  if(d.scheduleSaved)return d;
+  requireOk(d.status==='review',409,'scheduleProposalRequired');
+  const p=scheduleCommandPlan.parse(d.scheduleProposal);
+  requireOk(!p.question&&p.action!=='clarify',422,'scheduleClarificationRequired');
+  const target=p.targetId?(await schedules(c,s)).find((r:any)=>r.view.scheduleId===p.targetId):null;
+  const old=d.scheduleContext.schedules.find((r:any)=>r.scheduleId===p.targetId);
+  requireOk(p.action==='create'?p.targetId===null:target&&old,422,'scheduleTargetRequired');
+  let cfg:any;
+  if(p.action==='create')cfg={...p.changes,scheduleId:d.id,enabled:true,sources:[]};
+  else {
+   const {ownerId,companyScope,...original}=target.config;
+   cfg={...original,...(p.action==='update'?p.changes:{}),scheduleId:p.targetId,
+    enabled:p.action==='pause'||p.action==='cancel'?false:target.view.enabled,
+    state:p.action==='cancel'?'cancelled':p.action==='pause'?'paused':target.view.enabled?'active':'paused'};
+   if(p.action==='update'&&p.changes.companyIds)delete cfg.companyId;
+   if(p.action==='update'&&p.changes.companyId)delete cfg.companyIds;
+  }
+  const parsed=researchSchedule.parse(cfg),ids=parsed.companyIds||[parsed.companyId!];
+  requireOk(ids.every(id=>d.companyIds.includes(id))&&(!target||target.view.companyScope.every((co:any)=>d.companyIds.includes(co.id))),403,'denied');
+  await requireExecutiveDelegation(c,s.tenant_id,d.companyIds,'manager','plan_directive');
+  d.scheduleSaved=await saveSchedule(c,m,s,cfg,old?.revision);
+  d.status='completed';d.result='حُفظ الجدول وفق اعتماد المالك.';d.updatedAt=new Date().toISOString();
+  await save(c,s,d);return d;
  }));
  app.get('/api/group-agents/context',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
@@ -263,7 +351,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  }));
  app.post('/api/group-agents',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
-  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','strategy','executive']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),manualCreation:managerTaskCreation.optional(),autoEmployeeId:z.uuid().optional(),reference:reference.optional()}).strict().parse(req.body);
+  const input=z.object({operationId:z.uuid(),text:message,companyIds:companiesInput,companyId:z.uuid().optional(),mode:z.enum(['report','plan','research','strategy','executive','schedule']).optional(),sources:researchSources.optional(),attachments:z.array(z.uuid()).max(8).optional(),manualTask:manualTaskCommand.optional(),manualCreation:managerTaskCreation.optional(),autoEmployeeId:z.uuid().optional(),reference:reference.optional()}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+input.operationId]);
   const prior=(await c.query('select value from ab.settings where tenant_id=$1 and key=$2',[s.tenant_id,prefix+input.operationId])).rows[0];
   if(prior){
@@ -304,6 +392,15 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   const now=new Date().toISOString();
   const d={id:input.operationId,fingerprint:cipher.digest(JSON.stringify(input)),companyId,companyIds,mode:input.mode==='strategy'?'research':input.mode||'plan',ownerId:s.user_id,
    reference:linked,attachments,...(input.autoEmployeeId?{autoEmployeeId:input.autoEmployeeId}:{}),...(input.manualTask?{manualTask:input.manualTask}:{}),...(input.manualCreation?{manualCreation:input.manualCreation}:{}),...((input.mode==='research'||input.mode==='strategy')?{researchSources:input.sources||[],strategy:input.mode==='strategy'}:{}),createdAt:now,updatedAt:now,status:'received',messages:[{author:'owner',text:input.text}],tasks:[],understanding:null,result:null,replies:{}};
+  if(input.mode==='schedule'){
+   requireOk(companyIds.length>0&&!linked&&!input.manualTask&&!input.manualCreation&&!input.autoEmployeeId&&!attachmentIds.length,422,'researchScopeRequired');
+   const scope=(await schedules(c,s)).filter((r:any)=>r.view.companyScope.every((co:any)=>companyIds.includes(co.id))).slice(0,100).map((r:any)=>({
+    scheduleId:r.view.scheduleId,revision:r.view.revision,text:r.view.text,kind:r.view.kind,companyIds:r.view.companyScope.map((co:any)=>co.id),
+    frequency:r.view.frequency,firstOn:r.view.firstOn,at:r.view.at,state:r.view.state,recipientIds:r.view.recipientIds,responsibleUserId:r.view.responsibleUserId,channels:r.view.channels}));
+   Object.assign(d,{mode:'executive',scheduleCommand:true,scheduleContext:{schedules:scope,companies:companyIds.map(id=>company(m,id)),
+    users:m.state.users.filter((u:any)=>u.status==='Active'&&(u.roleId==='owner'||u.companyIds?.some((id:string)=>companyIds.includes(id))))
+     .map((u:any)=>({id:u.id,name:u.fullName||u.nameAr||u.nameEn||u.username,role:u.roleId})),today:today()}});
+  }
   await note(c,s,d,'group_agent_directive_created','manager');
   await progress(c,m,s,d);
   await save(c,s,d);return d;
@@ -356,7 +453,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   allowed(m,s);
   const {operationId}=z.object({operationId:z.uuid()}).strict().parse(req.body);
   const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
-  requireOk(d.mode!=='report',409,'reportReadOnly');
+  requireOk(d.mode!=='report'&&!d.scheduleCommand&&!d.reportDelivery,409,'reportReadOnly');
   if(d.preview?.id===operationId||d.previewJob?.id===operationId)return d;
   requireOk(!d.previewJob&&!d.autoFollowup&&!['queued','running','cancelled'].includes(d.status),409,'agentJobInProgress');
   const tasks=z.array(z.object({id:z.uuid(),role:z.enum(roles),companyId:z.uuid(),description:message})).min(1).max(8)
@@ -403,7 +500,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
  app.post('/api/group-agents/:id/tasks/:taskId',call(async(c:any,m:any,s:any,req:any)=>{
   allowed(m,s);
   const d=await record(c,m,s,z.uuid().parse(req.params.id),true);
-  requireOk(d.mode!=='report',409,'reportReadOnly');
+  requireOk(d.mode!=='report'&&!d.scheduleCommand&&!d.reportDelivery,409,'reportReadOnly');
   const task=d.tasks.find((item:any)=>item.id===z.uuid().parse(req.params.taskId));
   requireOk(task&&d.companyIds.includes(task.companyId),404,'notFound');
   if(task.status==='completed'||d.serviceJob?.id===task.id)return d;
@@ -541,6 +638,7 @@ export function registerGroupAgents(app:any,call:any,cipher:any,marketing:Return
   }
   requireOk(!d.previewJob&&!d.autoFollowup&&!['queued','running','cancelled'].includes(d.status),409,'agentJobInProgress');
   requireOk(d.messages.length<40,409,'directiveMessageLimit');
+  requireOk(!d.reportDelivery&&(!d.scheduleCommand||(!input.mode&&['waiting','provider-unavailable','provider-unconfigured'].includes(d.status))),409,'reportReadOnly');
   requireOk(d.mode!=='research'||!input.mode,409,'reportReadOnly');
   if(input.mode==='report'){d.mode='report';d.tasks=d.tasks.filter((task:any)=>task.status==='completed');delete d.providerFailure;}
   requireOk(input.mode||input.text||input.companyId||input.companyIds||d.status.startsWith('provider-'),422,'replyRequired');

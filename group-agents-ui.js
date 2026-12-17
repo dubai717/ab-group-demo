@@ -4,7 +4,7 @@
  const e=value=>CenterForms.esc(value??'');
  const api=(path='',...args)=>CenterForms.api('group-agents'+path,...args);
  const available=()=>ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs;
- const labels={'waiting-employee':['بانتظار الموظف','Waiting for employee'],queued:['في قائمة الانتظار','Queued'],running:['قيد التنفيذ','Running'],cancelled:['ملغى','Cancelled'],waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
+ const labels={active:['مفعّل','Active'],paused:['متوقف','Paused'],expired:['منتهٍ','Expired'],'waiting-employee':['بانتظار الموظف','Waiting for employee'],queued:['في قائمة الانتظار','Queued'],running:['قيد التنفيذ','Running'],cancelled:['ملغى','Cancelled'],waiting:['بانتظار قرارك','Waiting for your decision'],review:['بانتظار المراجعة','Ready for review'],completed:['مكتمل','Completed'],
   'provider-unavailable':['تعذّر الاتصال بمزوّد الذكاء الاصطناعي','AI provider unavailable'],
   'provider-unconfigured':['إعداد مزوّد الذكاء الاصطناعي مطلوب','AI provider configuration required']};
  const status=key=>labels[key]?t(...labels[key]):key;
@@ -93,8 +93,8 @@
      '<label>'+t('الجدول المراد تعديله','Schedule to edit')+'<select name="editSchedule"><option value="">'+t('جدول جديد','New schedule')+'</option>'+
      saved.filter(item=>item.scheduleId).map(item=>'<option value="'+e(item.scheduleId)+'">'+e(item.text)+'</option>').join('')+'</select></label>'+
      '<ul>'+saved.map(item=>'<li>'+e((item.companyIds||[item.companyId]).map(id=>data.companies.find(co=>co.id===id)?.name).filter(Boolean).join('، '))+' · '+
-      e(item.frequency)+' · '+e(item.nextAt?new Date(item.nextAt).toLocaleString(undefined,{timeZone:'Asia/Dubai'}):item.nextOn)+(item.lastRun?.id?' · <a href="'+e(link(item.lastRun.id))+'">'+t('آخر تشغيل','Last run')+' · '+e(status(item.lastRun.status))+'</a>':'')+(item.lastRun?.failure?' · '+e(item.lastRun.failure):'')+' · '+
-      t(item.enabled?'مفعّل':'متوقف',item.enabled?'Enabled':'Stopped')+'</li>').join('')+'</ul>'+
+      e(item.frequency)+' · '+e(!item.enabled?'—':item.nextAt?new Date(item.nextAt).toLocaleString(undefined,{timeZone:'Asia/Dubai'}):item.nextOn)+(item.lastRun?.id?' · <a href="'+e(link(item.lastRun.id))+'">'+t('آخر تشغيل','Last run')+' · '+e(status(item.lastRun.status))+'</a>':'')+(item.lastRun?.failure?' · '+e(item.lastRun.failure):'')+' · '+
+      e(status(item.state||(item.enabled?'active':'paused')))+'</li>').join('')+'</ul>'+
      '<label>'+t('الشركة','Company')+'<select name="companies" multiple required>'+companyOptions(data)+'</select></label>'+
      '<label>'+t('نوع التقرير','Report type')+'<select name="kind"><option value="research">'+t('تطوير الأعمال','Business development')+
      '</option><option value="collection">'+t('التحصيل','Collections')+'</option><option value="oversight">'+t('الرقابة','Oversight')+'</option></select></label>'+
@@ -106,16 +106,36 @@
      '<label>'+t('الوقت بتوقيت الإمارات','Time in UAE')+'<input name="at" type="time" value="00:00" required></label>'+
      '<label>'+t('تاريخ الانتهاء','End date')+'<input name="endOn" type="date"></label>'+
      '<label><input name="enabled" type="checkbox">'+t('تفعيل الجدول','Enable schedule')+'</label>'+
+     '<label><input name="cancelled" type="checkbox">'+t('إلغاء الجدول نهائياً','Cancel schedule permanently')+'</label>'+
+     '<label>'+t('مستلمو التقرير','Report recipients')+'<select name="recipientIds" multiple required></select></label>'+
+     '<label>'+t('المسؤول عن متابعة النتائج','Human follow-up owner')+'<select name="responsibleUserId"><option value="">'+t('بدون مسؤول','No assignee')+'</option></select></label>'+
+     '<label><input name="channels" value="internal" type="checkbox" checked>'+t('الإشعار الداخلي','Internal notification')+'</label>'+
+     '<label><input name="channels" value="whatsapp" type="checkbox">'+t('واتساب — يتطلب اعتماد القناة','WhatsApp — requires approved channel')+'</label>'+
      '<label>'+t('موضوع البحث','Research topic')+'<textarea name="text" required maxlength="4000"></textarea></label>'+
-     '<p>'+t('الاستلام داخل النظام في مركز توجيهات المالك','Delivered in the owner directive center')+'</p>'+
+     '<p>'+t('تُراجع صلاحيات المستلمين عند التنفيذ والقراءة. واتساب غير مفعّل حالياً.','Recipient permissions are checked at delivery and reading. WhatsApp is not activated.')+'</p>'+
      '<button type="button" class="secondary-btn" data-assistant-mic aria-pressed="false"><span>'+t('إملاء موضوع التقرير','Dictate report topic')+'</span></button>'+
      '<p role="status" data-assistant-voice-status></p><button class="secondary-btn">'+t('حفظ الجدول','Save schedule')+'</button>';
     const selectedCompanies=()=>[...schedule.elements.companies.selectedOptions].map(option=>option.value).filter(Boolean).sort();
-    const matchingSchedule=()=>saved.find(row=>row.scheduleId&&row.scheduleId===schedule.elements.editSchedule.value)||saved.find(row=>!row.scheduleId&&(row.companyIds||[row.companyId]).slice().sort().join(',')===selectedCompanies().join(',')&&row.frequency===schedule.elements.frequency.value&&(row.kind||'research')===schedule.elements.kind.value);
+    const matchingSchedule=()=>saved.find(row=>row.scheduleId===schedule.elements.editSchedule.value);
+    let recipientEpoch=0;
+    async function recipients(item){
+     const epoch=++recipientEpoch,ids=selectedCompanies(),kind=schedule.elements.kind.value;
+     const chosen=item?.recipientIds||[...schedule.elements.recipientIds.selectedOptions].map(o=>o.value);
+     const responsible=item?.responsibleUserId||schedule.elements.responsibleUserId.value;
+     const rows=ids.length?await api('/report-recipients?'+new URLSearchParams({companies:ids.join(','),kind})):[];
+     if(epoch!==recipientEpoch)return;
+     const select=schedule.elements.recipientIds;
+     select.replaceChildren(...rows.map(u=>new Option(u.name+' · '+u.role,u.id,false,chosen.includes(u.id)||(!chosen.length&&u.id===ABCentral.actor.id))));
+     schedule.elements.responsibleUserId.replaceChildren(new Option(t('بدون مسؤول','No assignee'),''),...rows.map(u=>new Option(u.name,u.id,false,u.id===responsible)));
+    }
+    schedule.elements.companies.onchange=()=>void run(()=>recipients());
+    schedule.elements.kind.onchange=()=>void run(()=>recipients());
     const loadSchedule=()=>{
      const item=matchingSchedule();
      for(const name of ['firstOn','text','endOn','intervalDays','at'])schedule.elements[name].value=item?.[name]||(name==='at'?'00:00':'');
-     schedule.elements.enabled.checked=Boolean(item?.enabled);
+     schedule.elements.enabled.checked=Boolean(item?.enabled);schedule.elements.cancelled.checked=item?.state==='cancelled';
+     for(const channel of schedule.querySelectorAll('[name=channels]'))channel.checked=(item?.channels||['internal']).includes(channel.value);
+     void run(()=>recipients(item));
     };
     schedule.elements.editSchedule.onchange=()=>{
      const loaded=saved.find(row=>row.scheduleId===schedule.elements.editSchedule.value);
@@ -128,7 +148,7 @@
     };
     schedule.onsubmit=event=>{
      event.preventDefault();
-     const form=new FormData(schedule),button=schedule.querySelector('button'),companyIds=selectedCompanies();
+     const form=new FormData(schedule),button=schedule.querySelector('button[type=submit]')||schedule.querySelector('button:not([type])'),companyIds=selectedCompanies();
      if(!companyIds.length)return;
      const old=matchingSchedule();
      const scheduleId=old?.scheduleId||(old?undefined:newScheduleId);
@@ -136,7 +156,7 @@
      void run(async()=>{
       await api('/research-schedules','POST',{...(scheduleId?{scheduleId}:{}),companyIds,kind:form.get('kind'),frequency:form.get('frequency'),firstOn:form.get('firstOn'),at:form.get('at'),
        ...(form.get('endOn')?{endOn:form.get('endOn')}:{}),...(form.get('intervalDays')?{intervalDays:Number(form.get('intervalDays'))}:{}),
-       text:form.get('text'),enabled:form.has('enabled'),sources:old?.sources||[]});
+       text:form.get('text'),enabled:form.has('enabled')&&!form.has('cancelled'),state:form.has('cancelled')?'cancelled':form.has('enabled')?'active':'paused',recipientIds:form.getAll('recipientIds'),responsibleUserId:form.get('responsibleUserId')||null,channels:form.getAll('channels'),sources:old?.sources||[]});
       content.querySelector('[data-agent-policies]').click();
      }).finally(()=>{button.disabled=false;});
     };
@@ -152,6 +172,31 @@
      (active.reference?'<a href="'+e(active.reference.url)+'">'+e(active.reference.number)+'</a>':'')+
      '<ol>'+active.messages.map(m=>'<li><strong>'+e(m.author==='owner'?t('المالك','Owner'):t('مدير','Manager'))+'</strong><p>'+e(m.text)+'</p></li>').join('')+'</ol>'+
      '<p>'+e(active.understanding)+'</p><ul>'+active.tasks.map(task=>'<li>'+e(task.agent)+' · '+e(companyName({companyIds:[task.companyId]}))+' · '+e(task.description)+' · '+e(task.dueOn||'—')+' · '+e(task.result?.text||task.status)+'</li>').join('')+'</ul><p>'+e(active.result)+'</p>';
+    if(active.reportDelivery){
+     const detail=document.createElement('section');
+     const d=active.reportDelivery;
+     detail.innerHTML='<h4>'+t('توزيع التقرير والمتابعة','Report delivery and follow-up')+'</h4><p>'+e(d.state)+' · '+e(d.responsibleUserId||'—')+'</p>'+
+      '<ul>'+(d.recipients||[]).map(r=>'<li>'+e(r.userId)+' · '+e(r.internal)+' · '+e(r.whatsapp)+'</li>').join('')+'</ul>'+
+      (d.followup?'<p>'+e(d.followup.state)+' · '+e(d.followup.note)+'</p>':'');
+     view.append(detail);
+    }
+    if(active.scheduleCommand){
+     const proposal=active.scheduleProposal;
+     if(proposal){
+      const detail=document.createElement('pre');
+      detail.style.whiteSpace='pre-wrap';detail.style.overflowWrap='anywhere';
+      const display=(key,value)=>Array.isArray(value)?value.map(id=>active.scheduleContext.users.find(u=>u.id===id)?.name||active.scheduleContext.companies.find(c=>c.id===id)?.name||id).join('، '):active.scheduleContext.users.find(u=>u.id===value)?.name||value;
+      detail.textContent=[proposal.action,active.scheduleContext.schedules.find(s=>s.scheduleId===proposal.targetId)?.text||'',...Object.entries(proposal.changes).map(([k,v])=>k+': '+display(k,v))].join('\n');
+      view.append(detail);
+     }
+     if(active.status==='review'&&proposal&&!proposal.question&&!active.scheduleSaved){
+      const confirm=document.createElement('button');confirm.type='button';confirm.className='primary-btn';
+      confirm.textContent=t('اعتماد وحفظ الجدول','Confirm and save schedule');
+      confirm.onclick=()=>{confirm.disabled=true;void run(async()=>{await api('/'+active.id+'/schedule-confirm','POST',{confirm:true});await show(active.id);}).finally(()=>confirm.disabled=false);};
+      view.append(confirm);
+     }
+     if(active.scheduleSaved){const p=document.createElement('p');p.textContent=t('تم حفظ الجدول','Schedule saved')+' · '+status(active.scheduleSaved.state);view.append(p);}
+    }
     if(active.providerFailure){
      const error=document.createElement('p');
      const reasons={
@@ -377,7 +422,7 @@
      cancel.textContent=t('إلغاء التوجيه','Cancel directive');
      cancel.onclick=()=>void run(async()=>{await api('/'+active.id+'/research/cancel','POST',{confirm:true});await show(active.id);});
      view.append(refresh,cancel);
-    }else if(active.status!=='cancelled'&&!active.research?.managerReview)form(data,active);
+    }else if(active.status!=='cancelled'&&!active.research?.managerReview&&(!active.scheduleCommand||['waiting','provider-unavailable','provider-unconfigured'].includes(active.status)))form(data,active);
    }
   }
   function form(data,directive){
@@ -389,7 +434,7 @@
     (!context&&!directive?.companyIds.length?'<label>'+t('الشركة','Company')+'<select name="companyIds" multiple size="3">'+companyOptions(data)+'</select></label>':'')+
     (!directive?'<label>'+t('نوع التوجيه','Directive type')+'<select name="mode"><option value="plan">'+t('توجيه عام','General directive')+
     '</option><option value="executive">'+t('توجيه تنفيذي مفوّض','Delegated executive directive')+'</option><option value="report">'+t('تقرير فقط','Report only')+'</option>'+
-    (!context?'<option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option><option value="strategy">'+t('دراسة استراتيجية للشركات','Company strategy study')+'</option>':'')+'</select></label>':'')+
+    (!context?'<option value="schedule">'+t('إدارة تقرير دوري عبر مدير','Manage recurring report with Manager')+'</option><option value="research">'+t('بحث تطوير الأعمال','Business development research')+'</option><option value="strategy">'+t('دراسة استراتيجية للشركات','Company strategy study')+'</option>':'')+'</select></label>':'')+
     (!directive&&!context?'<fieldset data-research-source hidden><legend>'+t('مصدر البحث','Research source')+'</legend>'+
      '<label>'+t('عنوان المصدر','Source title')+'<input name="sourceTitle" maxlength="200"></label>'+
      '<label>'+t('رابط المصدر','Source URL')+'<input name="sourceUrl" type="url"></label>'+
@@ -412,7 +457,7 @@
     '<button type="button" class="secondary-btn" data-assistant-mic aria-pressed="false"><span>'+t('الإملاء الصوتي','Voice dictation')+
     '</span></button><p data-assistant-voice-status role="status"></p>'+
     '<button type="submit" class="primary-btn">'+(directive?.status.startsWith('provider-')?t('إعادة المحاولة','Retry'):t('إرسال','Send'))+'</button>'+
-    (directive&&directive.mode!=='research'?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
+    (directive&&directive.mode!=='research'&&!directive.scheduleCommand?'<button type="submit" name="report" value="1" class="secondary-btn">'+t('قراءة تقرير فقط','Read report only')+'</button>':'');
    const source=form.querySelector('[data-research-source]');
    if(source)form.elements.mode.onchange=()=>{
     source.hidden=!['research','strategy'].includes(form.elements.mode.value);
@@ -471,7 +516,7 @@
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     void run(async()=>{
-     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:researchMode,...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:input.get('mode')==='executive'?{mode:'executive'}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
+     const d=await api(directive?'/'+directive.id+'/reply':'','POST',{operationId,...((input.has('report')||input.get('mode')==='report'||directive?.mode==='report')?{mode:'report'}:research?{mode:researchMode,...(hasSource?{sources:[{title,...(url?{url}:{}),observedOn,evidence,...(refreshSource?{refreshFromUrl:true}:{})}]}:{})}:['executive','schedule'].includes(input.get('mode'))?{mode:input.get('mode')}:{}),...(text?{text}:{}),...(companyIds.length?{companyIds}:{}),
       ...(!directive&&context?{reference:{type:context.type,id:context.id}}:{}),...(attachments.length?{attachments}:{}),...(manualTask?{manualTask}:{}),...(manualCreation?{manualCreation}:{}),...(input.get('mode')==='executive'&&String(input.get('autoEmployeeId')||'').trim()?{autoEmployeeId:String(input.get('autoEmployeeId')).trim()}:{})});
      context=null;
      await show(d.id);
@@ -497,7 +542,46 @@
     notable.map(d=>'<li><a href="'+e(link(d.id))+'">'+e(d.understanding||d.id)+'</a></li>').join('')+'</ul>':'';
   }).catch(()=>{delete panel.dataset.loaded;});
  }
+ async function openReport(id){
+  const dialog=document.createElement('dialog');dialog.className='record-form-dialog';
+  dialog.innerHTML='<form method="dialog"><button aria-label="'+t('إغلاق','Close')+'">×</button></form><h2>'+t('التقارير الدورية المستلمة','Received recurring reports')+'</h2><p role="alert"></p><section></section>';
+  document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+  const host=dialog.querySelector('section'),error=dialog.querySelector('[role=alert]');
+  async function showReport(key){
+   const report=await api('/received-reports/'+key);
+   host.replaceChildren();
+   const heading=document.createElement('h3');heading.textContent=report.companyScope.map(co=>co.name).join('، ')+' · '+report.scheduledFor;host.append(heading);
+   const result=document.createElement('section');
+   const para=value=>{if(value===null||value===undefined||value==='')return;const p=document.createElement('p');p.textContent=value;result.append(p);};
+   if(report.kind==='research'){
+    para(report.report.summary);para(report.report.managerReview?.summary);
+    for(const finding of report.report.findings||[])para(finding.finding);
+    for(const opportunity of report.report.opportunities||[]){const h=document.createElement('h4');h.textContent=opportunity.name;result.append(h);para(opportunity.description);para(opportunity.recommendation);para(opportunity.risks);}
+    for(const opinion of report.report.managerReview?.opinions||[])para(opinion);
+   }else for(const task of report.report.tasks||[]){
+    const h=document.createElement('h4');h.textContent=report.companyScope.find(co=>co.id===task.companyId)?.name+' · '+task.agent;result.append(h);
+    for(const balance of task.result?.balances||[])para(balance.currency+' · '+t('المستحق','Outstanding')+' '+balance.outstanding+' · '+t('المتأخر','Overdue')+' '+balance.overdue);
+    for(const finding of task.result?.findings||[])para(finding.id+' · '+[finding.missingEvidence?t('دليل ناقص','Missing evidence'):'',finding.possibleDuplicate?t('تكرار محتمل','Possible duplicate'):'',finding.ledgerDifference?t('فرق في القيد','Ledger difference'):''].filter(Boolean).join('، '));
+    para(task.result?.text);
+   }
+   host.append(result);
+   if(report.responsible){
+    const form=document.createElement('form');
+    form.innerHTML='<h3>'+t('مسؤولية متابعة التقرير','Report follow-up responsibility')+'</h3><label>'+t('الحالة','Status')+'<select name="state"><option value="in-progress">'+t('قيد المتابعة','In progress')+'</option><option value="completed">'+t('تم التنفيذ','Completed')+'</option></select></label><textarea name="note" required maxlength="4000"></textarea><button>'+t('حفظ المتابعة','Save follow-up')+'</button>';
+    if(report.followup){form.elements.state.value=report.followup.state;form.elements.note.value=report.followup.note;}
+    if(report.followup?.state==='completed')for(const field of form.elements)field.disabled=true;
+    const operationId=crypto.randomUUID();
+    form.onsubmit=async event=>{event.preventDefault();try{await api('/received-reports/'+key+'/followup','POST',{operationId,state:form.elements.state.value,note:form.elements.note.value});await showReport(key);}catch(err){error.textContent=err.message;}};
+    host.append(form);
+   }
+  }
+  try{if(id)await showReport(id);else{const {reports}=await api('/received-reports');for(const r of reports){const btn=document.createElement('button');btn.type='button';btn.className='secondary-btn';btn.textContent=r.companyScope.map(co=>co.name).join('، ')+' · '+r.scheduledFor;btn.onclick=()=>void showReport(r.id).catch(err=>error.textContent=err.message);host.append(btn);}if(!reports.length)host.textContent=t('لا توجد تقارير مستلمة','No received reports');}}
+  catch(err){error.textContent=err.message;}
+ }
  function boot(){
+  if(!ABCentral.actor||ABCentral.viewAs)return;
+  const report=new URLSearchParams(location.search).get('agent-report');
+  if(report&&bootKey!==ABCentral.actor.id+location.search){bootKey=ABCentral.actor.id+location.search;void openReport(report==='all'?null:report);return;}
   if(!available())return;
   const query=new URLSearchParams(location.search),directive=query.get('group-directives'),type=query.get('agent-record'),id=query.get('id');
   const key=ABCentral.actor.id+location.search;
@@ -510,11 +594,12 @@
    });
  }
  document.addEventListener('click',event=>{
-  const trigger=event.target.closest?.('[data-agent-record], [data-group-directives]');
+  const trigger=event.target.closest?.('[data-agent-record], [data-group-directives], [data-received-agent-reports]');
+  if(trigger?.hasAttribute('data-received-agent-reports')&&ABCentral.actor&&!ABCentral.viewAs){void openReport();return;}
   if(!trigger||!available())return;
   if(trigger.hasAttribute('data-group-directives')){void open();return;}
   const params=new URLSearchParams({type:trigger.dataset.agentRecord,id:trigger.dataset.agentId});
   void api('/context?'+params).then(context=>open(null,context)).catch(error=>alert(error.message));
  });
- root.GroupAgentsUI={available,button,boot,alerts};
+ root.GroupAgentsUI={available,button,boot,alerts,openReport};
 })(globalThis);

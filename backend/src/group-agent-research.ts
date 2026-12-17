@@ -40,10 +40,21 @@ export const researchOutcome=z.object({
  measuredOn:z.iso.date(),actualRevenue:money,actualProfit:signedMoney,actualCost:money,lessons:message
 }).strict();
 
-export const researchSchedule=z.object({
+export const researchScheduleFields=z.object({
  scheduleId:z.uuid().optional(),kind:z.enum(['research','collection','oversight']).default('research'),
- enabled:z.boolean(),companyId:z.uuid().optional(),companyIds:z.array(z.uuid()).min(1).max(20).optional(),frequency:z.enum(['daily','weekly','monthly','custom']),
+ enabled:z.boolean(),state:z.enum(['active','paused','cancelled']).optional(),
+ recipientIds:z.array(z.uuid()).min(1).max(50).optional(),responsibleUserId:z.uuid().nullable().optional(),
+ channels:z.array(z.enum(['internal','whatsapp'])).min(1).max(2).optional(),companyId:z.uuid().optional(),companyIds:z.array(z.uuid()).min(1).max(20).optional(),frequency:z.enum(['daily','weekly','monthly','custom']),
  firstOn:z.iso.date(),at:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).default('00:00'),
  intervalDays:z.number().int().min(1).max(365).optional(),endOn:z.iso.date().optional(),text:message,sources:researchSources
-}).strict().refine(value=>(Boolean(value.companyId)!==Boolean(value.companyIds))&&
+}).strict();
+export const researchSchedule=researchScheduleFields.refine(value=>(Boolean(value.companyId)!==Boolean(value.companyIds))&&
  (value.frequency!=='custom'||!!value.intervalDays)&&(!value.endOn||value.endOn>=value.firstOn));
+
+// A model can propose changes, never commit them. The same full schedule validator runs on confirmation.
+export const scheduleCommandPlan=z.object({
+ understanding:message,question:message.nullable(),
+ action:z.enum(['create','update','pause','cancel','clarify']),
+ targetId:z.uuid().nullable(),
+ changes:researchScheduleFields.omit({scheduleId:true,enabled:true,state:true,sources:true}).partial()
+}).strict();
