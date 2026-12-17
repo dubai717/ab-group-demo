@@ -958,6 +958,39 @@
         dialog.showModal();
         return dialog;
     }
+    function addDocumentActions(dialog,kind,id,rights){
+        const bar=document.createElement('div');
+        bar.className='form-actions';
+        const status=document.createElement('span');
+        status.setAttribute('role','status');
+        for(const mode of ['print','export']){
+            if(!(mode==='print'?rights.canPrint:rights.canDownload))continue;
+            const b=document.createElement('button');
+            b.type='button';b.className='secondary-btn';b.dataset.ledgerPdf=mode;
+            b.textContent=mode==='print'?t('طباعة','Print'):t('تنزيل PDF','Download PDF');
+            b.onclick=async()=>{
+                b.disabled=true;status.textContent='';
+                const tab=mode==='print'?window.open('about:blank','_blank'):null;
+                try{
+                    if(mode==='print'&&!tab)throw Error('popupBlocked');
+                    if(tab)tab.opener=null;
+                    const file=await api('forms/'+kind+'/'+id+'?mode='+mode);
+                    if(!dialog.isConnected){tab?.close();return;}
+                    const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0))],{type:'application/pdf'}));
+                    setTimeout(()=>URL.revokeObjectURL(url),120000);
+                    if(tab){
+                        tab.onload=()=>{try{tab.focus();tab.print();}catch{/* Native PDF viewer retains its own print command. */}};
+                        tab.location.replace(url);
+                    }else{
+                        const a=document.createElement('a');a.href=url;a.download=kind+'-'+file.number+'.pdf';a.click();
+                    }
+                }catch{tab?.close();status.textContent=t('تعذّر فتح المستند. تحقق من الصلاحيات والسماح بالنوافذ.','Could not open document. Check permissions and pop-ups.');}
+                finally{b.disabled=false;}
+            };
+            bar.append(b);
+        }
+        bar.append(status);dialog.append(bar);
+    }
     async function openReceiptRegister(id){
         const {record,links}=await api('receivables/source/RV/'+id);
         const attribution=record.attribution;
@@ -965,7 +998,7 @@
             responsible_collector:t('المحصّل المسؤول عن المتابعة','Collector responsible for follow-up'),
             company_only:t('تحصيل الشركة','Company collection')};
         const credited=attribution&&((getLocale()==='ar'?attribution.nameAr:attribution.nameEn)||attribution.nameAr||attribution.nameEn);
-        collectionDialog(t('سند قبض','Receipt')+' '+record.number,
+        const dialog=collectionDialog(t('سند قبض','Receipt')+' '+record.number,
             registerTable([t('المبلغ','Amount'),t('الحالة','Status'),t('العميل','Customer')],[[e(WorkspaceUI.formatNumber(record.amount)+' '+record.currency),e(label(record.status)),e(record.customerName)]])+
             (record.createdByName?`<p>${t('أصدر السند','Receipt issued by')} · ${e(record.createdByName)}</p>`:'')+
             (attribution?`<p>${t('سبب احتساب التحصيل','Collection attribution')} · ${e(basis[attribution.basis]||basis.company_only)}
@@ -973,6 +1006,7 @@
             registerTable([t('رقم الفاتورة','Invoice number'),label('vehicleLabel'),t('المخصّص','Allocated')],
                 links.map(row=>[row.number,row.plate||row.vehicleNumber||t('بدون مركبة','No vehicle'),
                     WorkspaceUI.formatNumber(row.applied)+(row.pending?' · '+t('قيد التحقق','Pending'):'')].map(e))));
+        if(record.status==='Cleared'&&record.type==='RV')addDocumentActions(dialog,'receipt',id,record);
     }
     function openCollectionAccount(state,key,rows,vehicle){
         const first=rows[0],groups=new Map();
@@ -1704,6 +1738,7 @@
                     modal.className='ld-invoice-details';
                     modal.innerHTML='<form method="dialog"><button type="submit" aria-label="'+t('إغلاق','Close')+'">×</button></form>'+
                         '<dl>'+texts.filter(([, ,value])=>value).map(([ar,en,value])=>'<dt>'+e(t(ar,en))+'</dt><dd>'+e(value)+'</dd>').join('')+'</dl>'+GroupAgentsUI.button('invoice',id);
+                    if(!row.contracting_company_id)addDocumentActions(modal,'invoice',id,row);
                     document.body.append(modal);
                     modal.addEventListener('close',()=>{modal.remove();button?.focus();},{once:true});
                     modal.showModal();

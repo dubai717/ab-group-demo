@@ -159,6 +159,9 @@ export function registerCommunicationSetup(
     const fields: string[] = [change.section];
     if (change.section === "operations") {
       await saveOperations(c, cipher, draft, change.rules, s.user_id);
+      if (change.rules.enabled && (change.rules.weekly || change.rules.payment_received))
+        config.reviewActor = s.user_id;
+      else delete config.reviewActor;
     } else if (change.section === "number") {
       const { phone, numberId, waba, owned } = change;
       const normalized = validateNewPhone(phone);
@@ -1265,7 +1268,7 @@ export function registerCommunication(
           max(w.id) filter(where origin<>'customer') outgoing,
           max(w.id) filter(where status<>'failed' and not exists(select 1 from ab.wa_jobs j where j.direction='out' and j.job_key=w.message_id::text and j.state<>'done')) latest, max(w.id) last
         from ab.wa_messages w
-        left join ab.finance_notifications n on n.event_key='wa:'||w.message_id and n.user_id=$2 left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=$2
+        left join ab.finance_notifications n on n.event_key in ('wa:'||w.message_id,'wa-collection:'||w.message_id) and n.user_id=$2 left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=$2
         where w.thread_id=any($1::uuid[]) group by w.thread_id`,
           [allowed.map((r: any) => r.id), s.user_id],
         )
@@ -1405,7 +1408,7 @@ export function registerCommunication(
       const r = await thread(c, m, req);
       await c.query(
         `insert into ab.notification_receipts(tenant_id,notification_id,user_id)
- select $1,n.id,$3 from ab.finance_notifications n join ab.wa_messages w on n.event_key='wa:'||w.message_id
+ select $1,n.id,$3 from ab.finance_notifications n join ab.wa_messages w on n.event_key in ('wa:'||w.message_id,'wa-collection:'||w.message_id)
  where n.user_id=$3 and w.thread_id=$2 and w.id<=$4 and exists(select 1 from ab.wa_messages where thread_id=$2 and id=$4)
  on conflict do nothing`,
         [

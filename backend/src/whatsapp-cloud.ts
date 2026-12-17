@@ -167,7 +167,11 @@ export function cloudApi(opts: Options) {
       if (input.document) {
         requireOk(
           input.document.mime === "application/pdf" &&
-            ["ab_invoice_due", "ab_payment_received"].includes(input.template),
+            [
+              "ab_invoice_due",
+              "ab_invoice_issued",
+              "ab_payment_received",
+            ].includes(input.template),
           422,
           "invalidTemplate",
         );
@@ -180,7 +184,7 @@ export function cloudApi(opts: Options) {
                 document: {
                   id: await upload(input.document),
                   filename:
-                    input.template === "ab_invoice_due"
+                    input.template !== "ab_payment_received"
                       ? "invoice.pdf"
                       : "receipt.pdf",
                 },

@@ -80,7 +80,7 @@ import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
 import {registerFinance,bankNotice} from "./finance.js";
 import {startReportSchedules} from './report-jobs.js';
-import {scheduleOperations} from './communication-operations.js';
+import {internalReviewTick,scheduleOperations} from './communication-operations.js';
 export interface Options {
   reportSchedules?:boolean;
   communicationTransport?:Transport & {push?:BackgroundPush};
@@ -306,7 +306,7 @@ export async function build(options: Options) {
   requireOk(!live||!options.communicationSandbox,500,'ambiguousTransport')
   const sandbox = options.communicationSandbox||live;
   if(options.reportSchedules){
-    const stop=startReportSchedules(pool,options.key,live?()=>transaction(pool,live.tenant,live.actor,
+    const stop=startReportSchedules(pool,options.key,()=>internalReviewTick(pool,cipher),live?()=>transaction(pool,live.tenant,live.actor,
       c=>scheduleOperations(c,cipher,live.tenant,live.numberId)):undefined);
     app.addHook("onClose",stop);
   }

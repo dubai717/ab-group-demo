@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import {
+  formRevision,
+  ledgerForm,
+  renderLedgerPdf,
+  type LedgerForm,
+} from "./ledger-pdf.js";
+import { transaction } from "./core.js";
 import { requireOk, ApiError } from "./core.js";
 import { model } from "./data.js";
 import { invoices, L } from "./ledger-domain.js";
@@ -16,11 +22,17 @@ import { readExecutivePolicy } from "./group-agent-executive-policy.js";
 
 // The weekly collection review has deliberately no provider template.
 export const operationCopy = {
+  invoice_issued: [
+    "الفاتورة الصادرة مرفقة للاطلاع.",
+    "Your newly issued invoice is attached.",
+    "آپ کی جاری کردہ انوائس منسلک ہے۔",
+    "നിങ്ങളുടെ പുതിയ ഇൻവോയ്സ് ചേർത്തിട്ടുണ്ട്.",
+  ],
   invoice_due: [
-    "فواتير هذا الشهر مرفقة للاطلاع.",
-    "Your invoices for this month are attached.",
-    "اس ماہ کی انوائسز منسلک ہیں۔",
-    "ഈ മാസത്തെ ഇൻവോയ്സുകൾ ചേർത്തിട്ടുണ്ട്.",
+    "فاتورة هذا الشهر مرفقة للاطلاع.",
+    "Your invoice for this month is attached.",
+    "اس ماہ کی انوائس منسلک ہے۔",
+    "ഈ മാസത്തെ ഇൻവോയ്സ് ചേർത്തിട്ടുണ്ട്.",
   ],
   payment_received: [
     "تم استلام دفعتكم. سند القبض مرفق، شكراً لكم.",
@@ -62,6 +74,7 @@ const days = z
   .refine((v) => new Set(v).size === v.length);
 const rules = z.strictObject({
   enabled: z.boolean(),
+  invoice_issued: z.boolean().default(false),
   invoice_due: z.boolean(),
   payment_received: z.boolean(),
   weekly: z.boolean(),
@@ -76,7 +89,7 @@ const rules = z.strictObject({
     z.union([z.uuid(), z.string().regex(/^vehicle:[a-f0-9-]{36}:[a-z_]+$/)]),
     z.strictObject({ invoice: z.boolean(), receipt: z.boolean() }),
   ),
-  reviewed: z.array(z.string()).max(24),
+  reviewed: z.array(z.string()).max(28),
 });
 export const operationsChange = z.strictObject({
   section: z.literal("operations"),
@@ -85,6 +98,7 @@ export const operationsChange = z.strictObject({
 type Rules = z.infer<typeof rules>;
 export const defaults: Rules = {
   enabled: false,
+  invoice_issued: false,
   invoice_due: false,
   payment_received: false,
   weekly: false,
@@ -198,7 +212,11 @@ export async function saveOperations(
   if (value.enabled && value.payment_received)
     for (const [id, v] of Object.entries(value.items))
       if (v.receipt) starts[id] = previous?.starts?.[id] ?? now;
-  draft.operations = { rules: value, starts, actor };
+  const issues: Record<string, string> = {};
+  if (value.enabled && value.invoice_issued)
+    for (const [id, v] of Object.entries(value.items))
+      if (v.invoice) issues[id] = previous?.issues?.[id] ?? now;
+  draft.operations = { rules: value, starts, issues, actor };
 }
 type Candidate = {
   event: Event | "weekly" | "mixed";
@@ -206,7 +224,8 @@ type Candidate = {
   customer: string;
   key: string;
   ref: string;
-  rows?: string[];
+  ids?: string[];
+  forms?: LedgerForm[];
   date?: string;
 };
 async function candidates(
@@ -280,9 +299,8 @@ async function candidates(
           "ownership",
           cipher.open(v.payload_cipher).ownershipExpiresOn,
         );
-  if (r.weekly || (r.invoice_due && day.endsWith("-01")))
+  if (r.weekly || r.invoice_issued || (r.invoice_due && day.endsWith("-01")))
     for (const company of companies) {
-      const groups = new Map<string, Candidate>();
       const bills = await invoices(c, { companyId: company, customerId: only });
       if (
         items.some(
@@ -291,7 +309,7 @@ async function candidates(
         )
       ) {
         const unlinked = await c.query(
-          `select i.id,i.invoice_number,i.customer_id,i.kind,i.currency,i.created_at issued_on,i.due_on::text as "dueOn",
+          `select i.id,i.invoice_number,i.customer_id,i.kind,i.currency,i.created_at,i.created_at issued_on,i.due_on::text as "dueOn",
           (i.amount-ab.financial_allocation_total(i.id)-coalesce((select sum(a.amount) from ab.vehicle_invoice_adjustments a where a.invoice_id=i.id),0))::text balance
           from ab.vehicle_invoices i where i.company_id=$1 and ($2::uuid is null or i.customer_id=$2)
           and to_jsonb(i)->>'contracting_company_id' is null and not exists(select 1 from ab.finance_invoice_links l where l.invoice_id=i.id)
@@ -323,38 +341,38 @@ async function candidates(
             key: "weekly:" + i.id + ":" + day,
             ref: String(i.invoice_number),
           });
-        // Only current-month informational invoices. No arrears, reminders or payment demands.
-        if (
-          !r.invoice_due ||
-          !day.endsWith("-01") ||
-          !i.dueOn.startsWith(day.slice(0, 7)) ||
-          localDay(i.issued_on) > day
-        )
-          continue;
-        const customer = i.customer_id;
-        if (!groups.has(customer))
-          groups.set(customer, {
-            company,
-            customer,
-            event: "invoice_due",
-            key: "invoice:" + customer + ":" + day,
-            ref: "",
-            rows: [],
-          });
-        groups
-          .get(customer)!
-          .rows!.push(
-            "INV-" +
-              i.invoice_number +
-              "    " +
-              formatDay(i.dueOn) +
-              "    " +
-              i.currency +
-              " " +
-              i.bookOutstanding,
-          );
+        // Read committed issuance, never drafts, historical adoption or retroactive activation.
+        const issued = localDay(i.issued_on);
+        if (issued > day) continue;
+        const start = op.issues?.[i.item_id];
+        const recent =
+          r.invoice_issued &&
+          start &&
+          i.created_at >= new Date(start) &&
+          i.created_at <= now &&
+          now.getTime() - i.created_at.getTime() <= 86400000 &&
+          i.financial_source !== "vehicle:" + i.id;
+        const month =
+          r.invoice_due &&
+          day.endsWith("-01") &&
+          i.dueOn.startsWith(day.slice(0, 7));
+        if (!recent && !month) continue;
+        // A first-day issue and the monthly notification share the same occurrence.
+        const key = month
+          ? "invoice:" + i.id + ":" + day
+          : "invoice:" + i.id + ":" + localDay(i.created_at);
+        result.push({
+          company,
+          customer: i.customer_id,
+          event:
+            recent && (!month || localDay(i.created_at) === day)
+              ? "invoice_issued"
+              : "invoice_due",
+          key,
+          ref: "",
+          ids: [i.id],
+        });
       }
-      result.push(...groups.values());
     }
   if (r.payment_received) {
     const batches = new Map<string, any[]>();
@@ -420,16 +438,7 @@ async function candidates(
         customer,
         key: "receipt:" + batch,
         ref: "",
-        rows: lines.map(
-          (v) =>
-            v.reference +
-            "    " +
-            formatDay(localDay(v.received_on)) +
-            "    " +
-            v.currency +
-            " " +
-            v.amount,
-        ),
+        ids: lines.map((v) => v.id),
       });
     }
   }
@@ -559,13 +568,29 @@ async function approved(
     proof.phoneDigest !== thread.phone_digest ||
     proof.numberId !== numberId ||
     proof.templateName !== template ||
-    (x.rows && proof.documents !== true) ||
+    (x.ids &&
+      (proof.documents !== true || proof.approvedForm !== formRevision)) ||
     (proof.expiresAt && !(Date.parse(proof.expiresAt) > Date.now()))
   )
     return;
   const matches = await matchingContacts(c, cipher, to);
   if (matches.length !== 1 || matches[0].id !== x.customer) return;
   await verifyDestination(c, cipher, thread);
+  if (x.ids) {
+    x.forms = [];
+    for (const id of x.ids)
+      x.forms.push(
+        await ledgerForm(
+          c,
+          cipher,
+          ctx.m,
+          x.event === "payment_received" ? "receipt" : "invoice",
+          id,
+          "send",
+          x,
+        ),
+      );
+  }
   return {
     thread,
     data: {
@@ -594,13 +619,26 @@ export async function scheduleOperations(
   for (const x of await candidates(
     c,
     cipher,
-    ctx.op,
+    numberId
+      ? { ...ctx.op, rules: { ...ctx.op.rules, weekly: false } }
+      : {
+          ...ctx.op,
+          rules: {
+            ...defaults,
+            enabled: true,
+            weekly: ctx.op.rules.weekly,
+            interval: ctx.op.rules.interval,
+            payment_received: ctx.op.rules.payment_received,
+            items: ctx.op.rules.items,
+          },
+        },
     now,
     companies(ctx.m),
     ctx.items,
   )) {
     const id = messageId(cipher, tenant, x);
     if (x.event === "weekly" || x.event === "mixed") {
+      if (numberId) continue;
       await c.query(
         `insert into ab.finance_notifications(id,tenant_id,company_id,user_id,action,event_key,entity_id)
  values(gen_random_uuid(),$1,$2,$3,$4,$5,$6) on conflict(tenant_id,user_id,event_key) do nothing`,
@@ -608,18 +646,20 @@ export async function scheduleOperations(
           tenant,
           x.company,
           ctx.op.actor,
-          "communication:" + x.event,
+          "customer:review_" + x.event,
           "wa-review:" + id,
           x.customer,
         ],
       );
       continue;
     }
+    if (!numberId) continue;
     if (
       (await c.query("select 1 from ab.wa_delivery where message_id=$1", [id]))
         .rowCount
     )
       continue;
+
     let ok;
     try {
       ok = await approved(c, cipher, x, ctx, numberId);
@@ -706,34 +746,36 @@ export async function verifyOperation(
   return x;
 }
 export async function financialDocument(x: Candidate) {
-  if (!x.rows) return;
-  const pdf = await PDFDocument.create(),
-    font = await pdf.embedFont(StandardFonts.Helvetica);
-  for (let index = 0; index < x.rows.length; index += 34) {
-    const page = pdf.addPage([595, 842]);
-    page.drawText(
-      "AB GROUP    /    " +
-        (x.event === "invoice_due" ? "Invoices" : "Payment receipt"),
-      { x: 40, y: 782, font, size: 20 },
+  if (x.ids)
+    requireOk(
+      x.forms && x.forms.length === x.ids.length,
+      409,
+      "missingDocument",
     );
-    page.drawText(
-      x.event === "invoice_due"
-        ? "Invoice    /    Due date    /    Outstanding"
-        : "Receipt    /    Received on    /    Amount",
-      { x: 40, y: 742, font, size: 12 },
-    );
-    x.rows
-      .slice(index, index + 34)
-      .forEach((row, i) =>
-        page.drawText(row, { x: 40, y: 711 - i * 19, font, size: 11 }),
-      );
-  }
-  return {
-    mime: "application/pdf" as const,
-    base64: Buffer.from(await pdf.save()).toString("base64"),
-  };
+  if (x.forms) return renderLedgerPdf(x.forms);
 }
 
+// Called on the existing reports timer, including when there is no Graph binding.
+export async function internalReviewTick(
+  pool: any,
+  cipher: any,
+  now = new Date(),
+) {
+  if (
+    !(
+      await pool.query(
+        "select to_regprocedure('ab.communication_review_scopes()') ok",
+      )
+    ).rows[0].ok
+  )
+    return;
+  for (const scope of (
+    await pool.query("select * from ab.communication_review_scopes()")
+  ).rows)
+    await transaction(pool, scope.tenant_id, scope.actor_id, async (c) => {
+      await scheduleOperations(c, cipher, scope.tenant_id, "", now);
+    });
+}
 export async function collectionReply(c: any, cipher: any, r: any) {
   const config = (
     await c.query("select config from ab.wa_settings where tenant_id=$1", [
@@ -752,7 +794,7 @@ export async function collectionReply(c: any, cipher: any, r: any) {
   ).rows[0];
   return (
     last?.origin === "automation" &&
-    ["invoice_due", "payment_received"].includes(
+    ["invoice_due", "invoice_issued", "payment_received"].includes(
       cipher.open(last.payload_cipher).operation,
     )
   );

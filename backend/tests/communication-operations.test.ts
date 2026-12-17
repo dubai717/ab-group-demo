@@ -1,3 +1,7 @@
+import { internalReviewTick } from "../src/communication-operations.js";
+import { communicationReviewMigration } from "../deploy/business-centers-catalog.mjs";
+import { ledgerForm, formRevision } from "../src/ledger-pdf.js";
+import { PDFDocument } from "pdf-lib";
 import { issue } from "../src/vehicle-domain.js";
 import { cloudApi } from "../src/whatsapp-cloud.js";
 import { randomUUID } from "node:crypto";
@@ -23,6 +27,7 @@ test("financial communication settings use the ledger, shared queue and owner re
     const { admin, cipher, org } = f,
       path = "/api/communication/setup",
       numberId = "123456";
+    await f.admin.query(communicationReviewMigration().sql);
     const get = () => f.req("GET", path);
     const put = async (change: any, status = 200) =>
       f.req("POST", path, { version: (await get()).revision, change }, status);
@@ -34,7 +39,7 @@ test("financial communication settings use the ledger, shared queue and owner re
     assert.equal(rules.enabled, false);
     assert.deepEqual(rules.days, [30, 7, 0]);
     assert.equal(rules.interval, 7);
-    assert.equal(copies.length, 24);
+    assert.equal(copies.length, 28);
     assert(items.some((i: any) => i.id === f.items.loan));
     assert.deepEqual(rules.items, {});
     const save = (status = 200) =>
@@ -125,6 +130,7 @@ test("financial communication settings use the ledger, shared queue and owner re
             numberId,
             templateName: "ab_" + event,
             documents: true,
+            approvedForm: formRevision,
             content: operationCopy[event][3],
           },
         ],
@@ -198,7 +204,28 @@ test("financial communication settings use the ledger, shared queue and owner re
         const x = await tx((c) =>
           verifyOperation(c, cipher, org.tenant, numberId, id, data),
         );
-        assert.equal(x.rows?.length, 1);
+        assert.equal(x.forms?.length, 1);
+        const source = (
+          await admin.query(
+            "select receipt_number,amount from ab.finance_receipts where id=$1",
+            [x.ids![0]],
+          )
+        ).rows[0];
+        assert.equal(x.forms![0].number, String(source.receipt_number));
+        assert.equal(x.forms![0].amount, source.amount + " AED");
+        for (const mode of ["print", "export"]) {
+          const file = await f.req(
+            "GET",
+            "/api/ledger/forms/receipt/" + x.ids![0] + "?mode=" + mode,
+          );
+          assert.equal(file.number, x.forms![0].number);
+          assert(file.base64 === (await financialDocument(x))!.base64);
+          assert(
+            (await PDFDocument.load(Buffer.from(file.base64, "base64")))
+              .getTitle()
+              ?.includes(file.number),
+          );
+        }
         const doc = await financialDocument(x);
         assert.equal(
           Buffer.from(doc!.base64, "base64").subarray(0, 4).toString(),
@@ -288,6 +315,82 @@ test("financial communication settings use the ledger, shared queue and owner re
       },
     );
     await t.test(
+      "issue event after posting, shared bilingual PDF, exact original and no backfill",
+      async () => {
+        rules.invoice_issued = true;
+        await save();
+        await proof("invoice_issued");
+        assert.equal(await tick(), 0);
+        const bill = await f.bill("70", f.items.loan, {
+          description: "Synthetic service",
+        });
+        const row = (
+          await admin.query(
+            "select invoice_number,amount from ab.vehicle_invoices where id=$1",
+            [bill.id],
+          )
+        ).rows[0];
+        await admin.query(
+          "update ab.settings set value=value-'approvedForm' where key=$1",
+          ["wa-approval:" + thread.id + ":invoice_issued:ml"],
+        );
+        assert.equal(await tick(), 0);
+        await proof("invoice_issued");
+        assert.equal(await tick(), 1);
+        const { id, data } = await payload();
+        const check = () =>
+          tx((c) => verifyOperation(c, cipher, org.tenant, numberId, id, data));
+        const issued = await check();
+        await assert.rejects(
+          tx(async (c) =>
+            ledgerForm(
+              c,
+              cipher,
+              await model(c, f.worker.id, cipher),
+              "invoice",
+              bill.id,
+              "export",
+            ),
+          ),
+          /denied/,
+        );
+        await assert.rejects(
+          tx(async (c) =>
+            ledgerForm(
+              c,
+              cipher,
+              await model(c, org.user, cipher),
+              "invoice",
+              bill.id,
+              "send",
+              { company: String(f.co2), customer: String(f.client) },
+            ),
+          ),
+          /denied/,
+        );
+        assert.equal(issued.event, "invoice_issued");
+        assert.equal(issued.forms![0].number, String(row.invoice_number));
+        assert.equal(issued.forms![0].amount, row.amount + " AED");
+        for (const mode of ["print", "export"]) {
+          const file = await f.req(
+            "GET",
+            "/api/ledger/forms/invoice/" + bill.id + "?mode=" + mode,
+          );
+          assert.equal(file.number, String(row.invoice_number));
+          assert(file.base64 === (await financialDocument(issued))!.base64);
+          const pdf = await PDFDocument.load(
+            Buffer.from(file.base64, "base64"),
+          );
+          assert.equal(pdf.getCreator(), formRevision);
+          assert(pdf.getTitle()?.includes(file.number));
+        }
+        assert(await q.tick());
+        assert.equal(await tick(), 0);
+        rules.invoice_issued = false;
+        await save();
+      },
+    );
+    await t.test(
       "Dubai first day, unpaid weekly internal only and settle before dispatch",
       async () => {
         const first = new Date("2026-01-31T20:01:00Z");
@@ -308,8 +411,43 @@ test("financial communication settings use the ledger, shared queue and owner re
         assert(
           (await view(seventh)).review.some((r: any) => r.event === "weekly"),
         );
+        const count = async () =>
+          Number(
+            (
+              await admin.query(
+                "select count(*) n from ab.finance_notifications where action='customer:review_weekly' and user_id=$1",
+                [org.user],
+              )
+            ).rows[0].n,
+          );
+        const before = await count();
+        const due = (await view(seventh)).review.filter(
+          (v: any) => v.event === "weekly",
+        ).length;
+        assert(due > 0);
+        await Promise.all([
+          internalReviewTick(f.runtime, cipher, seventh),
+          internalReviewTick(f.runtime, cipher, seventh),
+        ]);
+        assert.equal(await count(), before + due);
+        const alerts = await f.req("GET", "/api/notifications");
+        assert(
+          alerts.rows.some(
+            (n: any) =>
+              n.action === "customer:review_weekly" &&
+              n.source === "customer" &&
+              n.entityId === f.client,
+          ),
+        );
         assert.equal(await tick(seventh), 0);
-        await f.collection("250");
+        assert.equal(await count(), before + due);
+        await f.collection("320");
+        await internalReviewTick(
+          f.runtime,
+          cipher,
+          new Date("2026-02-16T04:00:00Z"),
+        );
+        assert.equal(await count(), before + due);
         await assert.rejects(verify, /operationStopped/);
         assert(
           !(await view(seventh)).review.some((r: any) => r.event === "weekly"),
@@ -417,7 +555,19 @@ test("one scanned document header with a neutral confirmation, no separate messa
     key: "test",
     ref: "",
     event: "payment_received",
-    rows: ["RC-001   01/02/2026   AED 100"],
+    forms: [
+      {
+        kind: "receipt",
+        number: "001",
+        companyAr: "شركة",
+        companyEn: "Company",
+        customer: "Test",
+        customerNumber: "100",
+        amount: "100 AED",
+        date: "01/02/2026",
+        entries: [],
+      },
+    ],
   });
   const send = () =>
     api.send(
@@ -438,4 +588,56 @@ test("one scanned document header with a neutral confirmation, no separate messa
   blocked = true;
   await assert.rejects(send);
   assert.deepEqual(calls.slice(4), ["scan"]);
+});
+
+test("weekly owner notifications survive offline with no number, grants, channel or payment service", async () => {
+  const f = await communicationFixture(true, false);
+  try {
+    await f.admin.query(communicationReviewMigration().sql);
+    const path = "/api/communication/setup",
+      read = () => f.req("GET", path);
+    const setup = await read();
+    assert.equal(setup.transport, "offline");
+    assert.equal(setup.number.numberId, "");
+    const rules = setup.operations.rules;
+    rules.enabled = rules.weekly = true;
+    rules.items[f.items.loan] = { invoice: true, receipt: false };
+    const save = async () =>
+      f.req("POST", path, {
+        version: (await read()).revision,
+        change: { section: "operations", rules },
+      });
+    await save();
+    await f.bill("100");
+    const run = async (day: string) =>
+      internalReviewTick(f.runtime, f.cipher, new Date(day + "T12:00:00Z"));
+    const notices = async () =>
+      (await f.req("GET", "/api/notifications")).rows.filter(
+        (n: any) => n.action === "customer:review_weekly",
+      );
+    await run("2026-01-11");
+    assert.equal((await notices()).length, 0);
+    await Promise.all([run("2026-01-12"), run("2026-01-12")]);
+    assert.equal((await notices()).length, 1);
+    await run("2026-01-19");
+    assert.equal((await notices()).length, 2);
+    await f.collection("100");
+    await run("2026-01-26");
+    assert.equal((await notices()).length, 2);
+    rules.enabled = false;
+    await save();
+    assert.equal(
+      (await f.runtime.query("select * from ab.communication_review_scopes()"))
+        .rowCount,
+      0,
+    );
+    assert.equal(
+      (await f.admin.query("select 1 from ab.wa_jobs where direction='out'"))
+        .rowCount,
+      0,
+    );
+    assert.deepEqual(f.cloudRequests, []);
+  } finally {
+    await f.close();
+  }
 });

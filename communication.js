@@ -84,6 +84,7 @@
     appointment: ["موعد خدمة", "Service appointment"],
   };
   const opLabels = {
+    invoice_issued: ["عند إصدار الفاتورة", "When an invoice is issued"],
     invoice_due: ["فواتير أول الشهر", "First-of-month invoices"],
     weekly: ["متابعة المستحقات غير المسددة", "Outstanding invoice review"],
     payment_received: [
@@ -125,6 +126,7 @@
       .join("")}</div>
     <section data-panel="schedule" ${active === "schedule" ? "" : "hidden"}>
     <div class="wa-columns"><div><h3>${t("الفواتير والتحصيل", "Invoices & collections")}</h3>
+    ${toggle("invoice_issued", t("بعد تسجيل الإصدار المعتمد، دون الفواتير السابقة.", "After posting, excluding earlier invoices."))}
     ${toggle("invoice_due", t("يوم ١ بتوقيت دبي، لفواتير الشهر غير المسددة فقط.", "Day 1 in Dubai, open invoices for this month only."))}
     ${toggle("payment_received", t("رسالة واحدة بعد الاعتماد، دون مبالغ في النص.", "One message after clearance. No amounts in the text."))}
     ${toggle("weekly", t("تذكير داخلي فقط حتى السداد. لا يُرسل طلب تحصيل عبر واتساب.", "Internal only until settled. No WhatsApp debt requests."))}
