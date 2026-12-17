@@ -85,7 +85,7 @@
   };
   const opLabels = {
     invoice_issued: ["عند إصدار الفاتورة", "When an invoice is issued"],
-    invoice_due: ["فواتير أول الشهر", "First-of-month invoices"],
+    invoice_due: ["إشعار أول الشهر", "Monthly notice"],
     weekly: ["متابعة المستحقات غير المسددة", "Outstanding invoice review"],
     payment_received: [
       "تأكيد الدفعة وسند القبض",
@@ -127,7 +127,7 @@
     <section data-panel="schedule" ${active === "schedule" ? "" : "hidden"}>
     <div class="wa-columns"><div><h3>${t("الفواتير والتحصيل", "Invoices & collections")}</h3>
     ${toggle("invoice_issued", t("بعد تسجيل الإصدار المعتمد، دون الفواتير السابقة.", "After posting, excluding earlier invoices."))}
-    ${toggle("invoice_due", t("يوم ١ بتوقيت دبي، لفواتير الشهر غير المسددة فقط.", "Day 1 in Dubai, open invoices for this month only."))}
+    ${toggle("invoice_due", t("رسالة عامة واحدة لكل عميل في كل شركة، دون مرفقات، لفواتير الشهر غير المسددة فقط.", "One notice per customer per company for open invoices due this month. No attachments."))}
     ${toggle("payment_received", t("رسالة واحدة بعد الاعتماد، دون مبالغ في النص.", "One message after clearance. No amounts in the text."))}
     ${toggle("weekly", t("تذكير داخلي فقط حتى السداد. لا يُرسل طلب تحصيل عبر واتساب.", "Internal only until settled. No WhatsApp debt requests."))}
     <label class="wa-interval">${t("تكرار المتابعة كل", "Review every")}<input type="number" name="interval" min="1" max="90" required value="${r.interval}">${t("أيام", "days")}</label>

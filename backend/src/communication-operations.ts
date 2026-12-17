@@ -29,10 +29,10 @@ export const operationCopy = {
     "നിങ്ങളുടെ പുതിയ ഇൻവോയ്സ് ചേർത്തിട്ടുണ്ട്.",
   ],
   invoice_due: [
-    "فاتورة هذا الشهر مرفقة للاطلاع.",
-    "Your invoice for this month is attached.",
-    "اس ماہ کی انوائس منسلک ہے۔",
-    "ഈ മാസത്തെ ഇൻവോയ്സ് ചേർത്തിട്ടുണ്ട്.",
+    "إشعار شهري من مجموعة إيه بي. لديكم فواتير مستحقة هذا الشهر.",
+    "Monthly notice from AB Group. You have invoices due this month.",
+    "اے بی گروپ کی ماہانہ اطلاع۔ آپ کی انوائسز اس ماہ واجب الادا ہیں۔",
+    "എബി ഗ്രൂപ്പിൽ നിന്നുള്ള പ്രതിമാസ അറിയിപ്പ്. ഈ മാസം അടയ്ക്കേണ്ട ഇൻവോയ്സുകൾ ഉണ്ട്.",
   ],
   payment_received: [
     "تم استلام دفعتكم. سند القبض مرفق، شكراً لكم.",
@@ -301,6 +301,7 @@ async function candidates(
         );
   if (r.weekly || r.invoice_issued || (r.invoice_due && day.endsWith("-01")))
     for (const company of companies) {
+      const monthly = new Set<string>();
       const bills = await invoices(c, { companyId: company, customerId: only });
       if (
         items.some(
@@ -356,23 +357,27 @@ async function candidates(
           r.invoice_due &&
           day.endsWith("-01") &&
           i.dueOn.startsWith(day.slice(0, 7));
-        if (!recent && !month) continue;
-        // A first-day issue and the monthly notification share the same occurrence.
-        const key = month
-          ? "invoice:" + i.id + ":" + day
-          : "invoice:" + i.id + ":" + localDay(i.created_at);
+        if (month) monthly.add(i.customer_id);
+        if (recent)
+          result.push({
+            company,
+            customer: i.customer_id,
+            event: "invoice_issued",
+            key: "invoice:" + i.id + ":" + localDay(i.created_at),
+            ref: "",
+            ids: [i.id],
+          });
+      }
+      // Company and tenant are included by messageId. No invoice data belongs
+      // in the monthly payload or its identity, even if the open set changes.
+      for (const customer of monthly)
         result.push({
           company,
-          customer: i.customer_id,
-          event:
-            recent && (!month || localDay(i.created_at) === day)
-              ? "invoice_issued"
-              : "invoice_due",
-          key,
+          customer,
+          event: "invoice_due",
+          key: "monthly:" + customer + ":" + day.slice(0, 7),
           ref: "",
-          ids: [i.id],
         });
-      }
     }
   if (r.payment_received) {
     const batches = new Map<string, any[]>();

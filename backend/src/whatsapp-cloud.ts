@@ -164,14 +164,20 @@ export function cloudApi(opts: Options) {
                 },
               ],
       };
+      if (input.template === "ab_invoice_due") {
+        requireOk(
+          !input.document && input.reference === "",
+          422,
+          "invalidTemplate",
+        );
+        delete payload.template.components;
+      }
       if (input.document) {
         requireOk(
           input.document.mime === "application/pdf" &&
-            [
-              "ab_invoice_due",
-              "ab_invoice_issued",
-              "ab_payment_received",
-            ].includes(input.template),
+            ["ab_invoice_issued", "ab_payment_received"].includes(
+              input.template,
+            ),
           422,
           "invalidTemplate",
         );

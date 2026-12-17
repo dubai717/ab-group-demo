@@ -398,15 +398,43 @@ test("financial communication settings use the ledger, shared queue and owner re
           dueOn: "2026-02-02",
           issuedOn: "2026-02-01",
         });
+        const another = () =>
+          f.bill("40", f.items.loan, {
+            dueOn: "2026-02-05",
+            issuedOn: "2026-02-01",
+          });
+        await another();
         await proof("invoice_due");
+        await admin.query(
+          "update ab.settings set value=value-'documents'-'approvedForm' where key=$1",
+          ["wa-approval:" + thread.id + ":invoice_due:ml"],
+        );
+        assert.equal((await view(first)).scheduled, 1);
         assert.equal(await tick(new Date("2026-01-31T19:59:00Z")), 0);
-        assert.equal(await tick(first), 1);
+        assert.equal(
+          (await Promise.all([tick(first), tick(first)])).reduce(
+            (a, b) => a + b,
+          ),
+          1,
+        );
         const { id, data } = await payload();
         const verify = () =>
           tx((c) =>
             verifyOperation(c, cipher, org.tenant, numberId, id, data, first),
           );
-        assert.equal((await verify()).event, "invoice_due");
+        const monthly = await verify();
+        assert.equal(monthly.event, "invoice_due");
+        assert.equal(monthly.ids, undefined);
+        assert.equal(await financialDocument(monthly), undefined);
+        assert.deepEqual(data.input, {
+          template: "ab_invoice_due",
+          locale: "ml",
+          reference: "",
+        });
+        await another();
+        assert.deepEqual(await verify(), monthly);
+        assert.equal((await view(first)).scheduled, 1);
+        assert.equal(await tick(first), 0);
         const seventh = new Date("2026-02-09T04:00:00Z");
         assert(
           (await view(seventh)).review.some((r: any) => r.event === "weekly"),
@@ -441,7 +469,7 @@ test("financial communication settings use the ledger, shared queue and owner re
         );
         assert.equal(await tick(seventh), 0);
         assert.equal(await count(), before + due);
-        await f.collection("320");
+        await f.collection("400");
         await internalReviewTick(
           f.runtime,
           cipher,
@@ -505,6 +533,39 @@ test("financial communication settings use the ledger, shared queue and owner re
       await save();
       assert.equal((await view(day)).scheduled, 0);
     });
+    await t.test(
+      "monthly grouping separates clients and companies, excludes disallowed types",
+      async () => {
+        rules.enabled = true;
+        await save();
+        const april = new Date("2026-04-01T05:00Z");
+        const dates = { issuedOn: "2026-04-01", dueOn: "2026-04-27" };
+        await f.bill("10", f.items.salik, dates);
+        assert.equal((await view(april)).scheduled, 0);
+        const third = (
+          await admin.query(
+            "select customer_id from ab.wa_threads where id=$1",
+            [f.threads[2]],
+          )
+        ).rows[0].customer_id;
+        for (const [companyId, customerId] of [
+          [f.co1, f.client],
+          [f.co1, third],
+          [f.co2, f.client2],
+        ]) {
+          for (let n = 0; n < 2; n++)
+            await f.bill("20", f.items.loan, {
+              ...dates,
+              companyId,
+              customerId,
+            });
+        }
+        assert.equal((await view(april)).scheduled, 3);
+        rules.invoice_due = false;
+        await save();
+        assert.equal((await view(april)).scheduled, 0);
+      },
+    );
   } finally {
     await f.close();
   }
@@ -640,4 +701,44 @@ test("weekly owner notifications survive offline with no number, grants, channel
   } finally {
     await f.close();
   }
+});
+
+test("monthly Graph payload is static in all four languages, no upload, parameters or attachment", async () => {
+  const seen: string[] = [];
+  const graph = cloudApi({
+    token: "synthetic",
+    numberId: "123456",
+    version: "v22.0",
+    scan: async () => assert.fail("unexpected media"),
+    request: async (url, init) => {
+      assert(String(url).endsWith("/messages"));
+      const body = JSON.parse(String(init?.body));
+      const code = body.template.language.code;
+      assert.deepEqual(body.template, {
+        name: "ab_invoice_due",
+        language: { code },
+      });
+      seen.push(code);
+      return Response.json({ messages: [{ id: "synthetic" }] });
+    },
+  });
+  for (const locale of ["ar", "en", "ur", "ml"] as const) {
+    const input = { template: "ab_invoice_due", locale, reference: "" };
+    await graph.send("12025550123", input, randomUUID());
+    await assert.rejects(
+      graph.send(
+        "12025550123",
+        { ...input, reference: "INV-123" },
+        randomUUID(),
+      ),
+    );
+    await assert.rejects(
+      graph.send(
+        "12025550123",
+        { ...input, document: { mime: "application/pdf", base64: "AA==" } },
+        randomUUID(),
+      ),
+    );
+  }
+  assert.deepEqual(seen, ["ar", "en", "ur", "ml"]);
 });
