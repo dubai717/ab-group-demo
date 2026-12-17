@@ -1,3 +1,11 @@
+import {
+  collectionReply,
+  collectionRecipient,
+  operationsChange,
+  operationsView,
+  saveOperations,
+  supervised,
+} from "./communication-operations.js";
 import { validateNewPhone } from "./phone.js";
 import {
   serviceTemplates,
@@ -61,7 +69,8 @@ const settings = z
   .strict();
 const setupPath = "/api/communication/setup";
 const metaId = z.string().regex(/^([1-9][0-9]{4,24})?$/);
-const setupChange = z.discriminatedUnion("section", [
+const setupChange = () => z.discriminatedUnion("section", [
+  operationsChange,
   z.strictObject({
     section: z.literal("number"),
     phone: z.string().max(32),
@@ -137,17 +146,23 @@ export function registerCommunicationSetup(
         revision,
         config: costs(config),
         number: draft.number,
+        operations: await operationsView(c, cipher, m, draft),
         reviews: draft.reviews,
         templates: serviceTemplates,
         languages,
         transport: live ? "configured" : tenant ? "sandbox" : "offline",
       };
     const { version, change } = z
-      .strictObject({ version: z.string(), change: setupChange })
+      .strictObject({ version: z.string(), change: setupChange() })
       .parse(req.body);
     requireOk(version === revision, 409, "setupChanged");
     const fields: string[] = [change.section];
-    if (change.section === "number") {
+    if (change.section === "operations") {
+      await saveOperations(c, cipher, draft, change.rules, s.user_id);
+      if (change.rules.enabled && (change.rules.weekly || change.rules.payment_received))
+        config.reviewActor = s.user_id;
+      else delete config.reviewActor;
+    } else if (change.section === "number") {
       const { phone, numberId, waba, owned } = change;
       const normalized = validateNewPhone(phone);
       requireOk(normalized || !owned, 422, "invalidPhone");
@@ -316,6 +331,16 @@ export async function bindContact(
     .rows[0];
 }
 async function notify(c: any, cipher: any, r: any, messageId: string) {
+  const financial = await collectionReply(c, cipher, r);
+  if (financial && (await supervised(c, r)))
+    await c.query(
+      `insert into ab.audit_events(id,tenant_id,actor_id,actor_type,action,entity_type,entity_id,fields,request_id)
+       select gen_random_uuid(),tenant_id,sender_id,'service','whatsapp_collection_review','communication',thread_id,
+         ARRAY['manager','collector','collection_followup'],gen_random_uuid()
+       from ab.wa_messages where thread_id=$1 and origin='automation' and sender_id is not null
+       order by id desc limit 1`,
+      [r.id],
+    );
   const targets = (
     await c.query(
       "select id from ab.users where status='Active' and ($1::uuid is null or role_id in ('owner','general_manager','regional_manager') or id=$1)",
@@ -324,7 +349,8 @@ async function notify(c: any, cipher: any, r: any, messageId: string) {
   ).rows;
   for (const user of targets) {
     const m = await model(c, user.id, cipher);
-    if (!canChat(m, r)) continue;
+    if (!canChat(m, r) || (financial && !(await collectionRecipient(c, m, r))))
+      continue;
     const pref = (
       await c.query("select value from ab.settings where key=$1", [
         "notification-preferences:" + user.id,
@@ -339,7 +365,13 @@ async function notify(c: any, cipher: any, r: any, messageId: string) {
       await c.query(
         `insert into ab.finance_notifications(id,tenant_id,company_id,user_id,action,event_key,entity_id)
  values(gen_random_uuid(),$1,$2,$3,'communication:whatsapp',$4,$5) on conflict(tenant_id,user_id,event_key) do nothing returning id`,
-        [r.tenant_id, r.company_id, user.id, "wa:" + messageId, r.id],
+        [
+          r.tenant_id,
+          r.company_id,
+          user.id,
+          (financial ? "wa-collection:" : "wa:") + messageId,
+          r.id,
+        ],
       )
     ).rows[0];
     if (n)
@@ -359,6 +391,7 @@ export async function append(
   sender: string | null = null,
   price?: { category: string; estimate: number },
   created?: Date,
+  durableId?: string,
 ) {
   await c.query("select pg_advisory_xact_lock(hashtext($1))", [key]);
   if (
@@ -392,7 +425,7 @@ export async function append(
       "invalidFile",
     );
   }
-  const id = randomUUID();
+  const id = durableId ?? randomUUID();
   await c.query(
     "insert into ab.communication_messages(id,tenant_id,thread_id,sender_id,channel,body_cipher,created_at) values($1,$2,$3,$4,'whatsapp',$5,coalesce($6,clock_timestamp()))",
     [
@@ -452,7 +485,7 @@ export async function matchingContacts(c: any, cipher: any, phone: string) {
       ),
   );
 }
-async function verifyDestination(c: any, cipher: any, r: any) {
+export async function verifyDestination(c: any, cipher: any, r: any) {
   const phone = cipher.open(r.phone_cipher).phone;
   const matches = await matchingContacts(c, cipher, phone);
   const other = (
@@ -1015,7 +1048,11 @@ export function registerCommunication(
         [role, action],
       );
       const { locale } = preference(cipher.open(r.payload_cipher));
-      const suggestion = {
+      const reviewCollection =
+        (role === "manager" || role === "collector") &&
+        (await collectionReply(c, cipher, r)) &&
+        (await supervised(c, r));
+      const suggestion = reviewCollection ? "review_collection_reply" : {
         manager: r.assigned_to ? "review_assignment" : "claim_conversation",
         auditor: counts.failed ? "review_failures" : "review_complete",
         collector: "verify_invoice_manually",
@@ -1231,7 +1268,7 @@ export function registerCommunication(
           max(w.id) filter(where origin<>'customer') outgoing,
           max(w.id) filter(where status<>'failed' and not exists(select 1 from ab.wa_jobs j where j.direction='out' and j.job_key=w.message_id::text and j.state<>'done')) latest, max(w.id) last
         from ab.wa_messages w
-        left join ab.finance_notifications n on n.event_key='wa:'||w.message_id and n.user_id=$2 left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=$2
+        left join ab.finance_notifications n on n.event_key in ('wa:'||w.message_id,'wa-collection:'||w.message_id) and n.user_id=$2 left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=$2
         where w.thread_id=any($1::uuid[]) group by w.thread_id`,
           [allowed.map((r: any) => r.id), s.user_id],
         )
@@ -1371,7 +1408,7 @@ export function registerCommunication(
       const r = await thread(c, m, req);
       await c.query(
         `insert into ab.notification_receipts(tenant_id,notification_id,user_id)
- select $1,n.id,$3 from ab.finance_notifications n join ab.wa_messages w on n.event_key='wa:'||w.message_id
+ select $1,n.id,$3 from ab.finance_notifications n join ab.wa_messages w on n.event_key in ('wa:'||w.message_id,'wa-collection:'||w.message_id)
  where n.user_id=$3 and w.thread_id=$2 and w.id<=$4 and exists(select 1 from ab.wa_messages where thread_id=$2 and id=$4)
  on conflict do nothing`,
         [

@@ -1,5 +1,5 @@
 import {startResearchJobs} from './group-agent-research-jobs.js';
-import { startReportSchedules } from './report-jobs.js';
+
 import {remoteControl,markerPath} from '../reset/remote-control.js';
 import {actionsGateway,installMaintenance} from '../reset/gateway.js';
 import {configureMaintenance} from './core.js';
@@ -63,6 +63,7 @@ const resetEnabled=resetEnvironment(process.env);
 const resetStore=resetEnabled?remoteControl(process.env.SUPABASE_URL!,keys.secret,process.env.DATA_ENCRYPTION_KEY!):undefined;
 const resetWorker=resetStore&&process.env.RESET_WORKER_GITHUB_TOKEN?actionsGateway(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.RESET_WORKER_GITHUB_TOKEN,resetStore):undefined;
 const app = await build({
+  reportSchedules:true,
   pool,
   key: process.env.DATA_ENCRYPTION_KEY!,
   origin,
@@ -84,11 +85,11 @@ await app.listen({
 });
 const stopBilling=startVehicleBilling(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.VEHICLE_BILLING_ENABLED==='true');
 const stopFinancial=startFinancialJobs(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.FINANCIAL_JOBS_ENABLED==='true');
-const stopReports=startReportSchedules(pool,process.env.DATA_ENCRYPTION_KEY!);
+
 const stopResearch=startResearchJobs(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.AB_AGENTS_RESEARCH_WORKER_ENABLED==='true');
 const stop = async () => {
   await stopResearch();
-  await stopReports();
+
   stopPersonnelJobs();
   await stopFinancial();
   await stopBilling();

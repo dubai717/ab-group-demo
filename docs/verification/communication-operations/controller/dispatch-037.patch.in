@@ -1,0 +1,99 @@
+--- a/.github/workflows/staging-delivery-dispatch.yml
++++ b/.github/workflows/staging-delivery-dispatch.yml
+@@ -32,5 +32,5 @@
+           NODE
+   backup-approval:
+-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-backup-211'
++    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-backup-214'
+     runs-on: ubuntu-latest
+     environment: staging-owner-approval
+@@ -41,5 +41,5 @@
+         env:
+           GH_TOKEN: ${{ github.token }}
+-        run: test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
++        run: test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = a742923b9a6f5dd9868fd30f6a3c81f96d21e3d1
+   verify-backup:
+     needs: backup-approval
+@@ -53,14 +53,14 @@
+       cancel-in-progress: false
+     env:
+-      AB_STAGING_SOURCE_SHA: 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
+-    steps:
+-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+-        with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
+-          fetch-depth: 0
+-          persist-credentials: false
+-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+-        with:
+-          ref: 703d06ef0be2a1ad70e014a9ce0d9dbf1e964e67
++      AB_STAGING_SOURCE_SHA: REVIEWED_APP_COMMIT
++    steps:
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
++        with:
++          ref: REVIEWED_CONTROLLER_COMMIT
++          fetch-depth: 0
++          persist-credentials: false
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
++        with:
++          ref: REVIEWED_APP_COMMIT
+           path: candidate
+           fetch-depth: 0
+@@ -140,5 +140,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           fetch-depth: 0
+           persist-credentials: false
+@@ -203,5 +203,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           fetch-depth: 0
+           persist-credentials: false
+@@ -303,5 +303,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           fetch-depth: 0
+           persist-credentials: false
+@@ -348,5 +348,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           fetch-depth: 0
+           persist-credentials: false
+@@ -464,5 +464,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           fetch-depth: 0
+           persist-credentials: false
+@@ -505,5 +505,5 @@
+       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+         with:
+-          ref: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++          ref: REVIEWED_CONTROLLER_COMMIT
+           persist-credentials: false
+       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+@@ -530,5 +530,5 @@
+     inputs:
+       mode:
+-        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-211: gated read-only source restore drill"
++        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-214: gated read-only source restore drill"
+         required: true
+         default: deploy
+@@ -537,6 +537,6 @@
+           - deploy
+           - approval-test
+-          - verify-backup-211
++          - verify-backup-214
+ env:
+   AB_CONTROLLER_VERIFIED: protected-v2
+-  AB_CONTROLLER_REF: de775e188e2d39a2cc5504ab3a03bf96ed3acd3f
++  AB_CONTROLLER_REF: REVIEWED_CONTROLLER_COMMIT

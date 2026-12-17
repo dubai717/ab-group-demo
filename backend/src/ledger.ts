@@ -1,3 +1,4 @@
+import {ledgerForm,renderLedgerPdf} from "./ledger-pdf.js";
 import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
@@ -262,6 +263,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         }
     });
     registerReceivables(app,route,cipher);
+    app.get('/api/ledger/forms/:kind/:id',route(async(c:any,m:any,s:any,req:any)=>{
+        const kind=z.enum(['invoice','receipt']).parse(req.params.kind);
+        const {mode}=z.strictObject({mode:z.enum(['print','export'])}).parse(req.query);
+        const form=await ledgerForm(c,cipher,m,kind,id.parse(req.params.id),mode);
+        return {number:form.number,...await renderLedgerPdf([form])};
+    }));
     app.post('/api/ledger/deposit-receipt-review',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({companyId:id,bankAccountId:id,documentVersionId:id,amount:positive,effectiveOn:day,reference:text}).strict().parse(req.body);need(m,'deposit',d.companyId);return reviewDepositReceipt(c,m,cipher,options.objects,d);}));
     app.get('/api/ledger/capabilities', call(async (c: any, m: any) => ({ available: !!(await c.query("select to_regclass('ab.finance_journals') ok")).rows[0].ok, companies: m.state.companies.filter((co: any) => L.canEnter(ledgerRights(m,co.id))).map((co:any)=>({...co,reportAccess:L.canOpen('reports',ledgerRights(m,co.id))})), rights: L.rights, ocr: true, ocrMode:'local-image-or-PDF-text-review-only',bankFeed: false, whatsapp: false, cloudMigrationsAppliedByThisFeature: false })));
     app.get('/api/ledger/register-view',route(async(c:any,m:any,s:any,req:any)=>{const q=z.object({companyId:id,source:z.enum(['finance_accounts','finance_items','finance_chart','finance_funds','finance_vouchers','finance_deposits','finance_custody_transfers','finance_journals','finance_periods','finance_cards','finance_card_charges','finance_statements','finance_intercompany','finance_kpi_facts','receipts','custody','invoices']),columns:z.string().max(2000),page:z.coerce.number().int().min(0).max(10000).default(0),...registerArgs,format:z.enum(['json','csv','excel','print']).default('json')}).strict().parse(req.query);const has=ledgerRights(m,q.companyId),custodySource=custodySources.has(q.source);
@@ -635,7 +642,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(row&&(!row.contracting_company_id||contractingRight(m,'view',companyId)),404,'notFound');
         const stored=(await c.query('select payload_cipher from ab.vehicle_invoices where id=$1 and company_id=$2',[invoiceId,companyId])).rows[0];
         const details=cipher.open(stored.payload_cipher);
-        return {...row,description:details.description||'',externalReference:details.externalReference||''};
+        return {...row,canPrint:financeRight(m,'ledger_print',companyId),canDownload:financeRight(m,'ledger_export',companyId),description:details.description||'',externalReference:details.externalReference||''};
     }));
     app.post('/api/ledger/invoices', route(async (c: any, m: any, s: any, req: any) => { const d = invoiceSchema.parse(req.body); need(m, 'invoice_create', d.companyId); return invoice(c, cipher, m, s, d); }));
     app.post('/api/ledger/invoices/adopt', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ invoiceId: id, itemId: id, issuedOn: day, confirmHistoricalClassification: z.literal(true) }).strict().parse(req.body), i = (await c.query('select * from ab.vehicle_invoices where id=$1', [d.invoiceId])).rows[0]; requireOk(i, 404, 'notFound'); need(m, 'invoice_create', i.company_id); need(m, 'journal_approve', i.company_id); requireOk(!(await c.query('select 1 from ab.vehicle_allocations where invoice_id=$1', [i.id])).rowCount && !(await c.query('select 1 from ab.vehicle_invoice_adjustments where invoice_id=$1', [i.id])).rowCount, 409, 'historicalAccountingReviewRequired'); const it = await item(c, cipher, m, d.itemId, i.company_id); await linkInvoice(c, cipher, m, s, i.id, it, d.issuedOn, 'vehicle:' + i.id); return { id: i.id }; }));

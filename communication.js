@@ -68,6 +68,7 @@
   const visible = () => canSetup() || enabled();
   const sections = {
     number: ["إعداد الرقم", "Number setup"],
+    operations: ["الرسائل التلقائية", "Automatic messages"],
     template: [
       "القوالب واللغات والموافقات",
       "Templates, languages & approvals",
@@ -82,7 +83,122 @@
     order_status: ["حالة الطلب", "Order status"],
     appointment: ["موعد خدمة", "Service appointment"],
   };
+  const opLabels = {
+    invoice_issued: ["عند إصدار الفاتورة", "When an invoice is issued"],
+    invoice_due: ["إشعار أول الشهر", "Monthly notice"],
+    weekly: ["متابعة المستحقات غير المسددة", "Outstanding invoice review"],
+    payment_received: [
+      "تأكيد الدفعة وسند القبض",
+      "Payment confirmation & receipt",
+    ],
+    ownership: ["ملكية المركبة", "Vehicle registration"],
+    residence: ["الإقامة", "Residence permit"],
+    passport: ["جواز السفر", "Passport"],
+    emiratesId: ["الهوية الإماراتية", "Emirates ID"],
+    routeReplies: ["توجيه ردود التحصيل", "Route collection replies"],
+  };
+  function operationsPanel(ops, active) {
+    if (!ops) return "";
+    const { rules: r, items, copies, review, scheduled, companies } = ops;
+    const checked = (flag) => (flag ? "checked" : "");
+    const label = (key) => t(...opLabels[key]);
+    const toggle = (key, desc = "") =>
+      `<label class="wa-option"><input type="checkbox" name="${key}" ${checked(r[key])}><span>${label(key)}${desc ? `<small>${desc}</small>` : ""}</span></label>`;
+    const tabs = {
+      schedule: t("المواعيد", "Schedule"),
+      types: t("الفواتير وسندات القبض", "Invoices & receipts"),
+      texts: t("اعتماد النصوص", "Text approvals"),
+      review:
+        t("المراجعة اليدوية", "Manual review") + " (" + review.length + ")",
+    };
+    const col = (it, k) =>
+      `<input type="checkbox" aria-label="${e(t(it.ar, it.en))} · ${k === "invoice" ? t("الفاتورة", "Invoice") : t("السند", "Receipt")}" name="${k}-${it.id}" ${it[k] ? checked(r.items[it.id]?.[k]) : "disabled"}>`;
+    const name = (id) => {
+      const co = companies.find((v) => v.id === id);
+      return co ? e(t(co.ar, co.en) || co.en || co.ar || "") : "";
+    };
+    return `<div class="wa-master"><label class="wa-option"><input type="checkbox" name="enabled" ${checked(r.enabled)}><span>${t("تشغيل الجدولة", "Enable schedules")}</span></label><small>${t("تُطبّق القواعد بعد الحفظ. لا يمكن تشغيل قناة الإرسال من هنا.", "Rules apply after saving. This does not activate the channel.")}</small></div>
+    <div class="wa-sub">${Object.entries(tabs)
+      .map(
+        ([key, title]) =>
+          `<button type="button" data-op="${key}" aria-pressed="${key === active}">${title}</button>`,
+      )
+      .join("")}</div>
+    <section data-panel="schedule" ${active === "schedule" ? "" : "hidden"}>
+    <div class="wa-columns"><div><h3>${t("الفواتير والتحصيل", "Invoices & collections")}</h3>
+    ${toggle("invoice_issued", t("بعد تسجيل الإصدار المعتمد، دون الفواتير السابقة.", "After posting, excluding earlier invoices."))}
+    ${toggle("invoice_due", t("رسالة عامة واحدة لكل عميل في كل شركة، دون مرفقات، لفواتير الشهر غير المسددة فقط.", "One notice per customer per company for open invoices due this month. No attachments."))}
+    ${toggle("payment_received", t("رسالة واحدة بعد الاعتماد، دون مبالغ في النص.", "One message after clearance. No amounts in the text."))}
+    ${toggle("weekly", t("تذكير داخلي فقط حتى السداد. لا يُرسل طلب تحصيل عبر واتساب.", "Internal only until settled. No WhatsApp debt requests."))}
+    <label class="wa-interval">${t("تكرار المتابعة كل", "Review every")}<input type="number" name="interval" min="1" max="90" required value="${r.interval}">${t("أيام", "days")}</label>
+    </div><div><h3>${t("انتهاء الوثائق", "Document expiry")}</h3>
+    <div class="wa-pair">${["ownership", "residence", "passport", "emiratesId"].map((k) => toggle(k)).join("")}</div>
+    <label>${t("أيام التذكير قبل الانتهاء", "Days before expiry")}<input name="days" dir="ltr" required value="${r.days.join(", ")}"></label>
+    <small>${t("افصل الأرقام بفاصلة. الصفر يعني يوم الانتهاء.", "Separate days by commas. Zero means the expiry date.")}</small>
+    ${toggle("routeReplies", t("للمحصّلين المخوّلين ضمن الشركة، بإشراف «محصل» تحت «مدير» حسب التفويض.", "Authorized company collectors only, supervised by Collector under Manager when delegated."))}
+    </div></div></section>
+    <section data-panel="types" ${active === "types" ? "" : "hidden"}>
+    <h3>${t("السماح بالإرسال التلقائي حسب البند", "Allow automatic delivery by item")}</h3>
+    <p>${t("كل بند جديد مستثنى، بما فيه رسوم الإقامة. تُحال الدفعة المختلطة بالكامل للمراجعة. الخيار الرمادي غير متاح في الدليل المالي.", "New items, including residence fees, are excluded. Mixed batches require manual review. Grey controls are unavailable in the ledger.")}</p>
+    <div class="wa-type-list"><div class="wa-type head"><span>${t("البند المالي", "Financial item")}</span><span>${t("فاتورة", "Invoice")}</span><span>${t("سند قبض", "Receipt")}</span></div>
+    ${items.map((it) => `<div class="wa-type"><span>${e(t(it.ar, it.en))}<small dir="auto">${e(it.code)} · ${it.companies.length ? it.companies.map(name).join("، ") : t("حسب نطاق البند", "Item scope")}</small></span>${col(it, "invoice")}${col(it, "receipt")}</div>`).join("") || t("لا توجد بنود متاحة", "No items available")}</div></section>
+    <section data-panel="texts" ${active === "texts" ? "" : "hidden"}>
+    <h3>${t("اعتماد المالك لكل لغة", "Owner approval per language")}</h3>
+    <p>${t("لا يغني الاعتماد عن موافقة المستلم والقالب الرسمي وحد الإنفاق. يُستبدل {{1}} بتاريخ الانتهاء.", "Recipient consent, official template approval and budget are also required. {{1}} is the expiry date.")}</p>
+    ${Object.keys(opLabels)
+      .filter((k) => copies.some((x) => x.event === k))
+      .map(
+        (key) =>
+          `<details><summary>${label(key)}</summary>${copies
+            .filter((x) => x.event === key)
+            .map(
+              (x) =>
+                `<label class="wa-option"><input type="checkbox" name="reviewed" value="${x.key}" ${checked(r.reviewed.includes(x.key))}><b>${x.locale.toUpperCase()}</b><span dir="auto" lang="${x.locale}">${e(x.text)}</span></label>`,
+            )
+            .join("")}</details>`,
+      )
+      .join("")}</section>
+    <section data-panel="review" ${active === "review" ? "" : "hidden"}>
+    <h3>${t("مراجعة المالك", "Owner review")}</h3>
+    <p>${t("حسب آخر إعدادات محفوظة. عدد الحالات المجدولة قبل فحص الموافقة والتكلفة", "Saved rules. Candidates before consent and cost checks")} · ${scheduled}</p>
+    ${review.map((v) => `<article>${name(v.company)} · ${v.event === "mixed" ? t("سند مختلط", "Mixed receipt") : t("متابعة داخلية لفاتورة", "Internal invoice review")} <bdi>${e(v.ref)}</bdi></article>`).join("") || t("لا توجد حالات تحتاج إلى مراجعة حالياً.", "Nothing to review right now.")}</section>`;
+  }
+  function operationValues(form, ops) {
+    const fd = new FormData(form),
+      values = String(fd.get("days"))
+        .replace(/[٠-٩]/g, (n) => String(n.charCodeAt(0) - 1632))
+        .split(/[,،]/)
+        .map((v) => v.trim());
+    if (
+      !values.every((v) => /^\d{1,3}$/.test(v) && Number(v) <= 365) ||
+      new Set(values.map(Number)).size !== values.length ||
+      values.length > 12
+    )
+      return;
+    const items = {};
+    for (const it of ops.items) {
+      const invoice = fd.has("invoice-" + it.id),
+        receipt = fd.has("receipt-" + it.id);
+      if (invoice || receipt) items[it.id] = { invoice, receipt };
+    }
+    return {
+      section: "operations",
+      rules: {
+        ...Object.fromEntries(
+          ["enabled", ...Object.keys(opLabels)].map((key) => [
+            key,
+            fd.has(key),
+          ]),
+        ),
+        days: values.map(Number),
+        interval: Number(fd.get("interval")),
+        items,
+        reviewed: fd.getAll("reviewed"),
+      },
+    };
+  }
   async function setup(panel) {
+    let opTab = "schedule";
     const current = () => panel.isConnected && canSetup();
     let data,
       section = "number",
@@ -161,6 +277,8 @@
       ${input("rate", t("سعر الرسالة التقديري", "Estimated message rate"), "number", 'min="0" max="10000000" step="0.000001"')}
       ${input("freeLimit", t("حد الرسائل المجانية للتنبيه", "Free message alert threshold"), "number", 'min="1" step="1"')}
       <small>${t("يتوقف حجز الرسائل المدفوعة عند غياب الحد أو السعر الموجب. يَظهر التنبيه في التقارير عند بلوغ ٨٠٪ من الحد.", "Paid reservations require a cap and a positive rate. Reports warn at 80% of a limit.")}</small>`;
+      const operations =
+        section === "operations" ? operationsPanel(data.operations, opTab) : "";
       panel.innerHTML = `<div class="wa-heading"><div><h2>WhatsApp Business</h2><span>${live ? t("الإعدادات لا تغيّر حالة التشغيل", "Setup cannot change transport status") : t("الإرسال الفعلي معطّل", "Live sending disabled")}</span></div><strong>${status}</strong></div>
       <div class="wa-tabs">${Object.entries(sections)
         .map(
@@ -168,8 +286,8 @@
             `<button type="button" data-section="${key}" aria-pressed="${key === section}">${t(...title)}</button>`,
         )
         .join("")}</div>
-      <div class="wa-work"><form id="wa-owner-form">${{ number, template, budget }[section]}
-      <div class="wa-actions"><button class="primary-btn" value="save">${section === "budget" ? t("حفظ الحدود", "Save limits") : t("حفظ المسودة", "Save draft")}</button>
+      <div class="wa-work ${operations ? "wa-operations" : ""}"><form id="wa-owner-form">${{ number, template, budget, operations }[section]}
+      <div class="wa-actions"><button class="primary-btn" value="save">${operations ? t("حفظ إعدادات الرسائل", "Save message settings") : section === "budget" ? t("حفظ الحدود", "Save limits") : t("حفظ المسودة", "Save draft")}</button>
       ${section === "template" ? `<button class="secondary-btn" value="${saved?.approved ? "revoke" : "approve"}">${saved?.approved ? t("سحب الاعتماد", "Revoke approval") : t("اعتماد داخلي", "Approve internally")}</button>` : ""}</div>
       <span role="status"></span></form>
       <div class="wa-progress"><h3>${t("جاهزية الإعداد", "Setup progress")}</h3>
@@ -197,11 +315,33 @@
           (form.querySelector(".secondary-btn").disabled =
             fields.text.value !== value);
       }
+      if (operations) {
+        form.querySelectorAll("[data-op]").forEach(
+          (button) =>
+            (button.onclick = () => {
+              opTab = button.dataset.op;
+              form
+                .querySelectorAll("[data-op]")
+                .forEach((b) =>
+                  b.setAttribute("aria-pressed", String(b === button)),
+                );
+              form
+                .querySelectorAll("[data-panel]")
+                .forEach((s) => (s.hidden = s.dataset.panel !== opTab));
+            }),
+        );
+        form.addEventListener(
+          "invalid",
+          () => form.querySelector("[data-op=schedule]").click(),
+          true,
+        );
+      }
       form.onsubmit = async (ev) => {
         ev.preventDefault();
         const raw = Object.fromEntries(new FormData(form));
-        const change =
-          section === "number"
+        const change = operations
+          ? operationValues(form, data.operations)
+          : section === "number"
             ? { ...raw, section, owned: fields.owned.checked }
             : section === "template"
               ? { ...raw, section, action: ev.submitter?.value || "save" }
@@ -214,7 +354,17 @@
                     ]),
                   ),
                 };
-        const controls = panel.querySelectorAll("input,textarea,select,button");
+        if (!change) {
+          form.querySelector("[data-op=schedule]").click();
+          msg.textContent = t(
+            "حدّد من ١ إلى ١٢ موعداً دون تكرار، من ٠ إلى ٣٦٥ يوماً.",
+            "Use 1–12 unique days from 0 to 365.",
+          );
+          return;
+        }
+        const controls = [
+          ...panel.querySelectorAll("input,textarea,select,button"),
+        ].filter((el) => !el.disabled);
         controls.forEach((el) => (el.disabled = true));
         try {
           await api("/setup", { version: data.revision, change });
@@ -749,7 +899,7 @@
    )
    .join(
      "",
-   )}<button class="primary-btn">${t("حفظ", "Save")}</button></form><p>${t("جميع الرسائل الآلية معطلة", "All automations disabled")}</p>`;
+   )}<button class="primary-btn">${t("حفظ", "Save")}</button></form><p>${t("راجع قواعد التشغيل في الرسائل التلقائية", "Check rules under Automatic messages")}</p>`;
     $("setup").onclick = () => {
       detail.innerHTML = '<div id="wa-admin"></div>';
       void setup($("admin"));

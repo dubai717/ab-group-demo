@@ -1,3 +1,4 @@
+import { collectionRecipient } from "./communication-operations.js";
 import webpush from "web-push";
 import { z } from "zod";
 import { model } from "./data.js";
@@ -66,7 +67,7 @@ export async function deliverPush(
   send: typeof webpush.sendNotification,
 ) {
   const jobs = (
-    await c.query(`select q.*,n.user_id,n.entity_id,d.subscription_cipher,r.notification_id receipt
+    await c.query(`select q.*,n.event_key,n.user_id,n.entity_id,d.subscription_cipher,r.notification_id receipt
  from ab.wa_push q join ab.finance_notifications n on n.id=q.notification_id
  left join ab.wa_devices d on d.user_id=n.user_id and d.digest=q.device
  left join ab.notification_receipts r on r.notification_id=n.id and r.user_id=n.user_id
@@ -84,7 +85,13 @@ export async function deliverPush(
       thread &&
       job.subscription_cipher &&
       !job.receipt &&
-      canChat(await model(c, job.user_id, cipher), thread)
+      canChat(await model(c, job.user_id, cipher), thread) &&
+      (!job.event_key.startsWith("wa-collection:") ||
+        (await collectionRecipient(
+          c,
+          await model(c, job.user_id, cipher),
+          thread,
+        )))
     ) {
       try {
         const sub = subscription.parse(cipher.open(job.subscription_cipher));

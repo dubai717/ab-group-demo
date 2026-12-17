@@ -1,0 +1,190 @@
+diff --git a/backend/deploy/business-centers-catalog.mjs b/backend/deploy/business-centers-catalog.mjs
+index 2eed32a1eaa2e9df30854ed718c46ecdabdb1376..b594146622ea959bbb42cceec3363da6eac5ead0 100644
+--- a/backend/deploy/business-centers-catalog.mjs
++++ b/backend/deploy/business-centers-catalog.mjs
+@@ -86,4 +86,8 @@ const communicationPins = [
+     "036_whatsapp_queue.sql",
+     "599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350"
++  ],
++  [
++    "037_communication_review_scopes.sql",
++    "3bf7af911f7fd09f143d2349385b32a7004bed18964d3ceca6279f59cda915ef"
+   ]
+ ];
+@@ -157,6 +161,8 @@ export function validateBusinessLedger(rows,base,plan=businessCatalog()){
+   need(prior.some(m=>m.name===settlementName)&&old.some(m=>m.name===settlementName)&&
+        validateBusinessLedger(old,base,prior).length===0,'COMMUNICATION_REQUIRES_COMPLETE_041');
+-  need(current.length===0||current.length===3&&expected.every(m=>current.some(r=>r.name===m.name&&r.sha256===m.sha256)),'COMMUNICATION_LEDGER');
+-  return current.length?[]:expected;
++  // Accept only the original atomic bundle or the full pinned extension.
++  need([0,3,4].includes(current.length)&&expected.slice(0,current.length).every(m=>
++       current.some(r=>r.name===m.name&&r.sha256===m.sha256)),'COMMUNICATION_LEDGER');
++  return expected.slice(current.length);
+  }
+  need(rows.length>=base.length&&rows.length<=base.length+plan.length,'BUSINESS_LEDGER_COUNT');
+diff --git a/backend/deploy/business-centers-release.ts b/backend/deploy/business-centers-release.ts
+index 1a59a38d2773f79286c0ae2931bd0f85da5bad86..6a39e77b8bc852042745a6a23a6c64e3237d7b67 100644
+--- a/backend/deploy/business-centers-release.ts
++++ b/backend/deploy/business-centers-release.ts
+@@ -18,5 +18,5 @@ async function integrity(c:PoolClient){
+ async function guardSnapshot(c:PoolClient){
+  const structure=await manifest(c),roles=(await c.query("select rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolconfig from pg_roles order by rolname")).rows,members=(await c.query('select * from pg_auth_members order by roleid,member,grantor')).rows;
+- const columns=(await c.query("select n.nspname s,t.relname t,a.attname n,format_type(a.atttypid,a.atttypmod)type,a.attnotnull required,pg_get_expr(d.adbin,d.adrelid)def from pg_attribute a join pg_class t on t.oid=a.attrelid join pg_namespace n on n.oid=t.relnamespace left join pg_attrdef d on d.adrelid=t.oid and d.adnum=a.attnum where n.nspname='ab'and t.relkind in('r','p')and a.attnum>0 and not a.attisdropped order by 1,2,a.attnum")).rows;
++ const columns=(await c.query("select n.nspname s,t.relname t,a.attname n,format_type(a.atttypid,a.atttypmod)type,a.attnotnull required,pg_get_expr(d.adbin,d.adrelid)def from pg_attribute a join pg_class t on t.oid=a.attrelid join pg_namespace n on n.oid=t.relnamespace left join pg_attrdef d on d.adrelid=t.oid and d.adnum=a.attnum where n.nspname='ab'and t.relkind in('r','p','v')and a.attnum>0 and not a.attisdropped order by 1,2,a.attnum")).rows;
+  const schemaAcl=(await c.query("select nspname,nspacl::text from pg_namespace where nspname in('ab','public','auth','storage')order by nspname")).rows;
+  const columnAcl=(await c.query("select table_schema,table_name,column_name,grantee,privilege_type,is_grantable from information_schema.column_privileges where table_schema='ab'order by 1,2,3,4,5,6")).rows;
+@@ -177,7 +177,8 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
+  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
+  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
+- const communication=pending.some(m=>isCommunication(m.name));
+- const guards=pending.map(m=>isCommunication(m.name)?'communication':m.name.slice(0,3));
+- if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication);
++ const review='037_communication_review_scopes.sql';
++ const communication=pending.some(m=>isCommunication(m.name)&&m.name!==review);
++ const guards=pending.map(m=>m.name===review?'communication-review':isCommunication(m.name)?'communication':m.name.slice(0,3));
++ if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication,ledger.some(r=>r.name===review));
+  if(!pending.length){
+   if(ledger.some(r=>r.name==='041_investor_principal_settlement.sql'))await assertPrincipalSettlementGuard(c,true);
+@@ -211,4 +212,5 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
+  if([...pending,...ledger].some(m=>m.name==='035_investor_agreement_draft_before_scan.sql'))await assertInvestorDraftSchema(c);
+  if(communication)await reconcileCommunication(c,before.policies,guard.structure);
++ else if(pending.some(m=>m.name===review))await checkCommunication(c,true,true);
+  const preserved=await reviewedInvestorPreservation(c,before,guards);
+  const afterGroup=groupChanged?await reviewedGroupInvestorPreservation(c,preserved):preserved;
+diff --git a/backend/deploy/communication-guards.ts b/backend/deploy/communication-guards.ts
+index 4824937de521109f4899ffb728332befe5ae6443..2413df1d6b702b3617fa20f98be688e28289610e 100644
+--- a/backend/deploy/communication-guards.ts
++++ b/backend/deploy/communication-guards.ts
+@@ -12,5 +12,20 @@ const newCheck="CHECK ((((channel = 'internal'::text) AND (sender_id IS NOT NULL
+
+ // Only these exact PostgreSQL 17 definitions can replace the two restrictive policies.
+-export async function checkCommunication(c:PoolClient,applied:boolean){
++export async function checkCommunication(c:PoolClient,applied:boolean,review:boolean){
++ const routines=(await c.query(`select p.prosrc,p.prosecdef,p.provolatile,p.pronargs,p.proconfig,
++   pg_get_function_result(p.oid) result,l.lanname,
++   p.proowner=(select relowner from pg_class where oid=to_regclass('ab.wa_settings')) owned,
++   has_function_privilege('ab_runtime',p.oid,'EXECUTE') runtime,
++   not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
++     where a.grantee<>p.proowner and (a.grantee<>'ab_runtime'::regrole or a.is_grantable)) restricted
++   from pg_proc p join pg_language l on l.oid=p.prolang
++   where p.pronamespace='ab'::regnamespace and p.proname='communication_review_scopes'`)).rows;
++ need(routines.length===(review?1:0),'COMMUNICATION_REVIEW_COLLISION');
++ if(review){
++  const r=routines[0],expected=communicationPlan()[3].sql.split('$$')[1];
++  need(applied&&r.prosrc===expected&&r.lanname==='sql'&&r.prosecdef&&r.provolatile==='s'&&r.pronargs===0&&
++   r.result==='TABLE(tenant_id uuid, actor_id uuid)'&&String(r.proconfig)==='search_path=pg_catalog, ab'&&
++   r.owned&&r.runtime&&r.restricted,'COMMUNICATION_REVIEW_DRIFT');
++ }
+  const policies=(await c.query("select * from pg_policies where schemaname='ab' and tablename in ('audit_events','settings') and policyname='personnel_active_actor'")).rows;
+  for(const [table,hash] of Object.entries(checks)){
+@@ -37,5 +52,5 @@ export async function checkCommunication(c:PoolClient,applied:boolean){
+ // Keep the general preservation checks intact for every other object.
+ export async function reconcileCommunication(c:PoolClient,original:any[],structure:any){
+- const policies=await checkCommunication(c,true);
++ const policies=await checkCommunication(c,true,true);
+  for(const list of [original,structure.policies]){
+   for(const p of policies){
+diff --git a/backend/deploy/preserved-staging-release.ts b/backend/deploy/preserved-staging-release.ts
+index 8d53dd8b8d4e870ec378d34360c718ecc03086c2..c37da3185b138f7b2070e44a89358d969d040c6c 100644
+--- a/backend/deploy/preserved-staging-release.ts
++++ b/backend/deploy/preserved-staging-release.ts
+@@ -30,5 +30,8 @@ export async function assertPreserved(c:PoolClient,before:Snapshot,options:{cata
+   if(!additive)need(JSON.stringify(after)===JSON.stringify(t.hashes),'EXISTING_ROWS_CHANGED');else{const counts=new Map<string,number>();for(const h of after)counts.set(h,(counts.get(h)||0)+1);for(const h of t.hashes){need((counts.get(h)||0)>0,'EXISTING_CATALOG_ROW_LOST');counts.set(h,counts.get(h)!-1);}}
+  }
+- const grants=(await c.query("select table_schema,table_name,grantee,privilege_type,is_grantable from information_schema.table_privileges where table_schema='ab' order by 1,2,3,4,5")).rows.filter(r=>before.tables.some(t=>t.s===r.table_schema&&t.t===r.table_name));if(options.catalogueChanged){
++ // The original ACL snapshot also covers views (including wa_threads and wa_messages).
++ // Compare all grants on every pre-existing relation, including tables without prior grants.
++ const existing=new Set([...before.tables.map(t=>t.s+'.'+t.t),...before.grants.map(g=>g.table_schema+'.'+g.table_name)]);
++ const grants=(await c.query("select table_schema,table_name,grantee,privilege_type,is_grantable from information_schema.table_privileges where table_schema='ab' order by 1,2,3,4,5")).rows.filter(r=>existing.has(r.table_schema+'.'+r.table_name));if(options.catalogueChanged){
+   const isCatalogueDelete=(grant:any)=>grant.table_schema==='ab'&&grant.table_name==='finance_items'&&grant.grantee==='ab_runtime'&&grant.privilege_type==='DELETE'&&grant.is_grantable==='NO';
+   need(!before.grants.some(isCatalogueDelete)&&grants.filter(isCatalogueDelete).length===1,'CATALOGUE_EXACT_DELETE_GRANT_REQUIRED');
+diff --git a/backend/deploy/schema-readiness.ts b/backend/deploy/schema-readiness.ts
+index 9eb79257a153f095ab70ab8149cc35a001c5fc3b..59bd8b3193776b0fda671ecd2b52bbd7e8af0047 100644
+--- a/backend/deploy/schema-readiness.ts
++++ b/backend/deploy/schema-readiness.ts
+@@ -15,5 +15,5 @@ export async function schemaReadiness(admin:Pool,runtime:Pool,catalogueSelected=
+  const c=await admin.connect();try{await c.query('BEGIN READ ONLY');
+   const plan=[...businessCatalog(),...(catalogueSelected?[catalogueMigration()]:[]),...(scopedPermissionsSelected?[scopedLedgerPermissionsMigration()]:[]),...(collectionFollowupsSelected?[collectionAccountFollowupsMigration()]:[]),...(assignedCollectorSelected?[assignedCollectorPermissionMigration()]:[]),...(groupInvestorSelected?[groupInvestorMigration()]:[]),...(investorDraftSelected?[investorDraftMigration()]:[]),...(manualInvestorSelected?[manualInvestorMigration()]:[]),...(investorAmendmentSelected?[investorAmendmentMigration()]:[]),...(vehiclePinSelected?[vehiclePinMigration()]:[]),...(cashReceiptsSelected?[cashReceiptMigration()]:[]),...(cashRefundsSelected?[cashRefundMigration()]:[]),...(principalSettlementSelected?[principalSettlementMigration()]:[]),...(communicationSelected?communicationPlan():[])],ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
+-  if(communicationSelected)await checkCommunication(c,!pending.length);
++  if(communicationSelected)await checkCommunication(c,ledger.some(r=>r.name==='036_whatsapp_queue.sql'),ledger.some(r=>r.name==='037_communication_review_scopes.sql'));
+   if(principalSettlementSelected)await assertPrincipalSettlementGuard(c,ledger.some(row=>row.name==='041_investor_principal_settlement.sql'));
+   if(ledger.some(row=>row.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
+diff --git a/backend/deploy/v2/policy.test.mjs b/backend/deploy/v2/policy.test.mjs
+index dda4a9dad9ec7e09401d075aef8763a197d49ed0..6de3e64234f3784aea88f0b154b3436b4774833e 100644
+--- a/backend/deploy/v2/policy.test.mjs
++++ b/backend/deploy/v2/policy.test.mjs
+@@ -45,5 +45,5 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
+   const path032='supabase/proposed/032_collection_account_followups.sql',sql032=readFileSync(path032,'utf8');
+   const path031='supabase/proposed/031_ledger_scoped_read_permissions.sql',sql031=readFileSync(path031,'utf8');
+-  const comm=['034_group_agent_research_jobs','035_whatsapp','036_whatsapp_queue'].map(n=>'supabase/proposed/'+n+'.sql').map(path=>[path,readFileSync(path,'utf8')]);
++  const comm=['034_group_agent_research_jobs','035_whatsapp','036_whatsapp_queue','037_communication_review_scopes'].map(n=>'supabase/proposed/'+n+'.sql').map(path=>[path,readFileSync(path,'utf8')]);
+   process.chdir(dir);const env=()=>({...base,AB_STAGING_SOURCE_SHA:source,AB_SOURCE_RUN_ID:'1',GITHUB_OUTPUT:join(dir,'outputs')});
+   assert.equal((await preflight(env(),api,request)).requiresOwner,false);
+diff --git a/backend/tests/accounting-catalogue-restore.test.ts b/backend/tests/accounting-catalogue-restore.test.ts
+index 2ee15427d78ac9db36df7382c87b385decf7ebac..e2812aa6bb03394b62ffff407536e35d8432ec29 100644
+--- a/backend/tests/accounting-catalogue-restore.test.ts
++++ b/backend/tests/accounting-catalogue-restore.test.ts
+@@ -1,2 +1,3 @@
++import {preserveSnapshot as aclSnapshot,assertPreserved as verifyAcl} from '../deploy/preserved-staging-release.js';
+ import {test} from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -299,11 +300,32 @@ async function rehearsal(testLater:boolean,testPermissions=false){
+             assert.throws(()=>validateBusinessLedger(final041,base,[...settlementPlan,...bundle.slice().reverse()]));
+             const readyJoint=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true,true,true);
+-            assert.equal((await readyJoint()).pending,3);
+-            const beforeJoint=await context();
+-            assert.equal((await applyBusinessCenters(target,beforeJoint,{dryRun:true,plan:combined})).applied,3);
++            assert.equal((await readyJoint()).pending,4);
++            assert.equal((await applyBusinessCenters(target,await context(),{dryRun:true,plan:combined})).applied,4);
+             assert.deepEqual(await ledger(),final041);
+-            assert.equal((await applyBusinessCenters(target,beforeJoint,{rehearsed:true,plan:combined})).applied,3);
++            // Recreate the already deployed, checksum-pinned 034–036 on the isolated restore only.
++            for(const m of bundle.slice(0,3)){
++                await target.query(m.sql);
++                await target.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);
++            }
++            const grantsClient=await target.connect();
++            try{
++                await grantsClient.query('begin');
++                const original=await aclSnapshot(grantsClient);
++                await grantsClient.query('revoke select on ab.wa_messages from ab_runtime');
++                await assert.rejects(verifyAcl(grantsClient,original),/EXISTING_GRANTS_CHANGED/);
++            }finally{await grantsClient.query('rollback');grantsClient.release();}
++            const prior=await ledger(),beforeJoint=await context();
++            assert.equal((await readyJoint()).pending,1);
++            assert.deepEqual(validateBusinessLedger(prior,base,combined),[bundle[3]]);
++            assert.throws(()=>validateBusinessLedger([...final041,bundle[0],bundle[1],bundle[3]],base,combined));
++            assert.equal((await applyBusinessCenters(target,beforeJoint,{dryRun:true,plan:combined})).applied,1);
++            assert.deepEqual(await ledger(),prior);
++            assert.equal((await applyBusinessCenters(target,beforeJoint,{rehearsed:true,plan:combined})).applied,1);
+             const joint=await ledger();
+-            assert.equal(joint.length,final041.length+3);
++            assert.equal(joint.length,final041.length+4);
++            assert.throws(()=>validateBusinessLedger(joint.map(r=>r.name===bundle[3].name?{...r,sha256:'bad'}:r),base,combined));
++            await target.query('grant execute on function ab.communication_review_scopes() to public');
++            await assert.rejects(readyJoint,/COMMUNICATION_REVIEW_DRIFT/);
++            await target.query('revoke execute on function ab.communication_review_scopes() from public');
+             assert.equal((await readyJoint()).pending,0);
+             assert.deepEqual(await snapshot(target),before);
+@@ -375,3 +397,3 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
+ },()=>rehearsal(true));
+
+-test('031–041 plus agent and WhatsApp 034–036 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
++test('031–041 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+diff --git a/supabase/proposed/037_communication_review_scopes.sql b/supabase/proposed/037_communication_review_scopes.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d4b1e6b6a9ad5e6b109cef1aae1adaa830e1886
+--- /dev/null
++++ b/supabase/proposed/037_communication_review_scopes.sql
+@@ -0,0 +1,11 @@
++BEGIN;
++-- Discover approved internal review scopes only. The job still runs inside tenant RLS.
++CREATE FUNCTION ab.communication_review_scopes() RETURNS TABLE(tenant_id uuid,actor_id uuid)
++LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ab AS $$
++ SELECT w.tenant_id,u.id FROM ab.wa_settings w JOIN ab.users u
++ ON u.tenant_id=w.tenant_id AND u.id::text=w.config->>'reviewActor'
++ WHERE u.status='Active' AND u.role_id='owner'
++$$;
++REVOKE ALL ON FUNCTION ab.communication_review_scopes() FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION ab.communication_review_scopes() TO ab_runtime;
++COMMIT;

@@ -105,3 +105,13 @@ export function whatsappQueueMigration(root='.'){
  need(envelope,'WHATSAPP_QUEUE_TRANSACTION_ENVELOPE');
  return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
 }
+
+export function communicationReviewMigration(root='.'){
+ const path='supabase/proposed/037_communication_review_scopes.sql';
+ const sha256='3bf7af911f7fd09f143d2349385b32a7004bed18964d3ceca6279f59cda915ef';
+ const body=readFileSync(root+'/'+path,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'COMMUNICATION_REVIEW_SQL_HASH');
+ const envelope=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'COMMUNICATION_REVIEW_TRANSACTION_ENVELOPE');
+ return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
+}
