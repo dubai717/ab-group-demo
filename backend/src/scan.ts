@@ -1,3 +1,4 @@
+import {documentScanner} from "./document-scanner.js";
 import { Pool } from "pg";
 import { databaseOptions } from "./database.js";
 import { security, sha, supabase, supabaseKeys } from "./core.js";
@@ -51,19 +52,7 @@ try {
       await record(row,"rejected","integrity_mismatch");
       continue;
     }
-    const r = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + process.env.SCANNER_TOKEN,
-        "Content-Type": row.mime,
-      },
-      body: new Uint8Array(bytes),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!r.ok) throw Error("Scanner unavailable; document remains quarantined");
-    const result = (await r.json()) as any;
-    if (!["clean", "rejected"].includes(result.status))
-      throw Error("Scanner returned invalid result");
+    const result = {status:await documentScanner(endpoint,process.env.SCANNER_TOKEN!)(bytes,row.mime)};
     await record(row,result.status,result.status==="rejected"?"scanner_rejected":null);
   }
 } finally {
