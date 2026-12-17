@@ -44,6 +44,7 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   const path033='supabase/proposed/033_assigned_collection_followup_permission.sql',sql033=readFileSync(path033,'utf8');
   const path032='supabase/proposed/032_collection_account_followups.sql',sql032=readFileSync(path032,'utf8');
   const path031='supabase/proposed/031_ledger_scoped_read_permissions.sql',sql031=readFileSync(path031,'utf8');
+  const comm=['034_group_agent_research_jobs','035_whatsapp','036_whatsapp_queue'].map(n=>'supabase/proposed/'+n+'.sql').map(path=>[path,readFileSync(path,'utf8')]);
   process.chdir(dir);const env=()=>({...base,AB_STAGING_SOURCE_SHA:source,AB_SOURCE_RUN_ID:'1',GITHUB_OUTPUT:join(dir,'outputs')});
   assert.equal((await preflight(env(),api,request)).requiresOwner,false);
   put('candidate/unknown-runtime.js','const example=1');source=commit();assert.equal((await preflight(env(),api,request)).requiresOwner,true);
@@ -112,6 +113,15 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   put('candidate/'+path041,sql041+'-- changed');source=commit();
   await assert.rejects(preflight(env(),api,request),/PRINCIPAL_SETTLEMENT_SQL_HASH/);
   put('candidate/'+path041,sql041);
+  for(const [path,sql] of comm){put(path,sql);put('candidate/'+path,sql);}
+  source=commit();
+  assert.equal((await preflight(env(),api,request)).requiresOwner,true);
+  assert.match(readFileSync(join(dir,'outputs'),'utf8'),/communication_selected=true/);
+  for(const [path,sql] of comm){
+   put('candidate/'+path,sql+'-- changed');source=commit();
+   await assert.rejects(preflight(env(),api,request),/COMMUNICATION_SQL_HASH/);
+   put('candidate/'+path,sql);
+  }
   put('candidate/supabase/additive/014_fixture.sql','-- unexpected SQL');source=commit();await assert.rejects(preflight(env(),api,request),/BUSINESS_SQL_HASH/);put('candidate/supabase/additive/014_fixture.sql','-- synthetic reviewed business schema 14');
   put('candidate/supabase/migrations/001_fixture.sql','-- changed');source=commit();await assert.rejects(preflight(env(),api,request),/IMMUTABLE_APPROVED_SQL_REQUIRED/);
  }finally{process.chdir(original);rmSync(dir,{recursive:true,force:true});}

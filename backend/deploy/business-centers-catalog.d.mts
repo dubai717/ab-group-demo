@@ -21,3 +21,6 @@ export function vehiclePinMigration(root?:string):BusinessMigration;
 export function cashReceiptMigration(root?:string):BusinessMigration;
 export function cashRefundMigration(root?:string):BusinessMigration;
 export function principalSettlementMigration(root?:string):BusinessMigration;
+
+export function communicationPlan(root?:string):BusinessMigration[];
+export function isCommunication(name:string):boolean;

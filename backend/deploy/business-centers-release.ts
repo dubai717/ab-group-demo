@@ -6,7 +6,8 @@ import type {Pool,PoolClient} from 'pg';
 import {manifest} from './backup-restore-drill.js';
 import {preserveSnapshot,assertPreserved} from './preserved-staging-release.js';
 import {approvedCatalog} from './safe-staging-additives.js';
-import {businessCatalog,collectionAccountFollowupsMigration,validateBusinessLedger,type BusinessMigration} from './business-centers-catalog.mjs';
+import {checkCommunication,reconcileCommunication} from './communication-guards.js';
+import {isCommunication,businessCatalog,collectionAccountFollowupsMigration,validateBusinessLedger,type BusinessMigration} from './business-centers-catalog.mjs';
 const qi=(s:string)=>'"'+s.replaceAll('"','""')+'"';
 function need(ok:unknown,label:string):asserts ok{if(!ok)throw Error(label);}
 async function integrity(c:PoolClient){
@@ -24,7 +25,7 @@ async function guardSnapshot(c:PoolClient){
 async function checkGuard(c:PoolClient,before:Awaited<ReturnType<typeof guardSnapshot>>,pending:string[]){
  const after=await guardSnapshot(c),columnMap=new Map(after.columns.map(x=>[x.s+'.'+x.t+'.'+x.n,x])),aclSet=new Set(after.columnAcl.map(x=>JSON.stringify(x)));
  for(const key of ['roles','members','schemaAcl']as const)need(JSON.stringify(before[key])===JSON.stringify(after[key]),'BUSINESS_EXISTING_SECURITY_CHANGED');
- for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');const relaxed=pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id'||pending.includes('034')&&['investor_agreements','investor_agreement_series'].includes(old.t)&&old.n==='company_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
+ for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');const relaxed=pending.includes('communication')&&old.t==='communication_messages'&&old.n==='sender_id'||pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id'||pending.includes('034')&&['investor_agreements','investor_agreement_series'].includes(old.t)&&old.n==='company_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
  for(const old of before.columnAcl)need(aclSet.has(JSON.stringify(old)),'BUSINESS_COLUMN_GRANT_LOST');
  const oldColumns=new Set(before.columns.map(x=>x.t+'.'+x.n));const newAgreementColumnGrant=(x:any)=>x.table_name==='investor_agreement_versions'&&x.column_name==='document_version_id'&&x.grantee==='ab_runtime'&&x.privilege_type==='UPDATE'&&x.is_grantable==='NO';
  const amendment=pending.includes('037');
@@ -175,6 +176,9 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const c=await pool.connect();let phase='BEGIN',committed=false;try{
  await c.query('BEGIN');await c.query("set local lock_timeout='10s'");await c.query("set local statement_timeout='120s'");await c.query("select pg_advisory_xact_lock(hashtext('ab-schema-migrations'))");
  const ledger=(await c.query('select name,sha256 from public.ab_schema_migrations order by name')).rows,plan=options.plan||businessCatalog(),pending=validateBusinessLedger(ledger,await approvedCatalog(),plan);
+ const communication=pending.some(m=>isCommunication(m.name));
+ const guards=pending.map(m=>isCommunication(m.name)?'communication':m.name.slice(0,3));
+ if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication);
  if(!pending.length){
   if(ledger.some(r=>r.name==='041_investor_principal_settlement.sql'))await assertPrincipalSettlementGuard(c,true);
   if(ledger.some(r=>r.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
@@ -205,7 +209,8 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  if([...pending,...ledger].some(m=>m.name==='036_staging_investor_manual_approval.sql'))await assertManualInvestorSchema(c);
  const draftChanged=pending.some(m=>m.name==='035_investor_agreement_draft_before_scan.sql');
  if([...pending,...ledger].some(m=>m.name==='035_investor_agreement_draft_before_scan.sql'))await assertInvestorDraftSchema(c);
- const preserved=await reviewedInvestorPreservation(c,before,pending.map(m=>m.name.slice(0,3)));
+ if(communication)await reconcileCommunication(c,before.policies,guard.structure);
+ const preserved=await reviewedInvestorPreservation(c,before,guards);
  const afterGroup=groupChanged?await reviewedGroupInvestorPreservation(c,preserved):preserved;
  const afterDraft=draftChanged?await reviewedInvestorDraftPreservation(c,afterGroup):afterGroup;
  const afterManual=manualChanged?await reviewedManualInvestorPreservation(c,afterDraft):afterDraft;
@@ -221,7 +226,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const refundChanged=pending.some(m=>m.name==='040_investor_cash_refunds.sql');
  if([...pending,...ledger].some(m=>m.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
  const afterRefund=refundChanged?await reviewedRefundBudgetPreservation(c,afterCash):afterCash;
- await assertPreserved(c,settlementChanged?await reviewedSettlementPreservation(c,afterRefund):afterRefund,{catalogueChanged});await checkGuard(c,guard,pending.map(m=>m.name.slice(0,3)));await integrity(c);
+ await assertPreserved(c,settlementChanged?await reviewedSettlementPreservation(c,afterRefund):afterRefund,{catalogueChanged});await checkGuard(c,guard,guards);await integrity(c);
  if(options.runtimePool){need(!options.dryRun&&options.rehearsed===true,'BUSINESS_ISOLATED_RUNTIME_REHEARSAL_REQUIRED');const rights=(await c.query("select bool_and(has_table_privilege('ab_runtime','ab.'||t,'SELECT')) ok from unnest($1::text[])t",[plan.flatMap(m=>m.tables)])).rows[0];need(rights?.ok,'BUSINESS_RUNTIME_NEW_TABLE_ACCESS');}else{phase='ISOLATED_RUNTIME_IMPERSONATION';await runtimeReads(c,plan.flatMap(m=>m.tables));}
  phase='COMMIT_VERIFIED_SCHEMA';await c.query(options.dryRun?'ROLLBACK':'COMMIT');committed=!options.dryRun;
  // Hosted operator is NOT granted SET ROLE. New schema cannot be read by a

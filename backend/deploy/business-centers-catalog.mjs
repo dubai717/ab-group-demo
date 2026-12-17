@@ -72,7 +72,34 @@ export function principalSettlementMigration(root='.'){
  need(createHash('sha256').update(sql).digest('hex')===sha256,'PRINCIPAL_SETTLEMENT_SQL_HASH');
  return {name:settlementName,path:settlementPath,sha256,tables:['investor_custody'],sql};
 }
-export const requiresSchemaOwner=plan=>plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
+// Deployed investor entries already use the same numeric prefixes. Match full identities.
+const communicationPins = [
+  [
+    "034_group_agent_research_jobs.sql",
+    "3f017bbe29c2c51efe41c064151700b30074a770a6949afca9d50ff52fdef7f7"
+  ],
+  [
+    "035_whatsapp.sql",
+    "fd8b58ff220e4ba81b7359cfed22aad259f83a3ad4149c30bb0e8bc71ef0e894"
+  ],
+  [
+    "036_whatsapp_queue.sql",
+    "599aab1e422f01c8aa153b3f3a2760c385abcc58e1a67acfc5c5050cedc74350"
+  ]
+];
+export const isCommunication = name => communicationPins.some(([id]) => id===name);
+export function communicationPlan(root='.'){
+ return communicationPins.map(([name,sha256])=>{
+  const path='supabase/proposed/'+name;
+  const body=readFileSync(root+'/'+path,'utf8');
+  need(createHash('sha256').update(body).digest('hex')===sha256,'COMMUNICATION_SQL_HASH');
+  const sql=/^BEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body)?.[1];
+  need(sql,'COMMUNICATION_TRANSACTION_ENVELOPE');
+  const tables=Array.from(sql.matchAll(/CREATE TABLE ab\.(wa_[a-z_]+)\(/g),m=>m[1]);
+  return {name,path,sha256,sql,tables};
+ });
+}
+export const requiresSchemaOwner=plan=>plan.some(m=>isCommunication(m.name))||plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
  const body=readFileSync(root+'/'+permissionsPath,'utf8');
  need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
@@ -122,6 +149,16 @@ export function businessCatalog(root='.'){
  });
 }
 export function validateBusinessLedger(rows,base,plan=businessCatalog()){
+ if(plan.some(m=>isCommunication(m.name))){
+  const expected=communicationPlan(), prior=plan.filter(m=>!isCommunication(m.name));
+  need(JSON.stringify(plan)===JSON.stringify([...prior,...expected]),'COMMUNICATION_PIN_ORDER');
+  const current=rows.filter(m=>isCommunication(m.name));
+  const old=rows.filter(m=>!isCommunication(m.name));
+  need(prior.some(m=>m.name===settlementName)&&old.some(m=>m.name===settlementName)&&
+       validateBusinessLedger(old,base,prior).length===0,'COMMUNICATION_REQUIRES_COMPLETE_041');
+  need(current.length===0||current.length===3&&expected.every(m=>current.some(r=>r.name===m.name&&r.sha256===m.sha256)),'COMMUNICATION_LEDGER');
+  return current.length?[]:expected;
+ }
  need(rows.length>=base.length&&rows.length<=base.length+plan.length,'BUSINESS_LEDGER_COUNT');
  need(base.length===13&&base.every(m=>rows.some(r=>r.name===m.name&&r.sha256===m.sha256)),'BUSINESS_BASE_LEDGER');
  const applied=rows.filter(r=>!base.some(m=>m.name===r.name));
@@ -217,6 +254,11 @@ export function verifyBusinessCandidate(){
  if(existsSync('candidate/'+settlementPath)){
   need(plan.some(m=>m.name===refundName),'PRINCIPAL_SETTLEMENT_REQUIRES_040');
   const trusted=principalSettlementMigration();principalSettlementMigration('candidate');plan.push(trusted);
+ }
+ if(communicationPins.some(([name])=>existsSync('candidate/supabase/proposed/'+name))){
+  need(plan.some(m=>m.name===settlementName),'COMMUNICATION_REQUIRES_041');
+  communicationPlan('candidate');
+  plan.push(...communicationPlan());
  }
  return plan;
 }
