@@ -104,6 +104,14 @@ async function reserve(
   expected: string | null,
   write: (price: number) => Promise<void>,
 ) {
+  const price = await reserveTemplateCost(c, tenant);
+  await lockReply(c, id, expected);
+  await write(price);
+}
+export async function reserveTemplateCost(
+  c: any,
+  tenant: string,
+): Promise<number> {
   const config = (
     await c.query(
       "select config from ab.wa_settings where tenant_id=$1 for update",
@@ -122,8 +130,7 @@ async function reserve(
     )
   ).rows[0].allowed;
   requireOk(ok, 409, "spendingLimit");
-  await lockReply(c, id, expected);
-  await write(config.rate);
+  return config.rate;
 }
 export async function bindContact(
   c: any,
@@ -293,7 +300,7 @@ export async function append(
     );
   return id;
 }
-async function matchingContacts(c: any, cipher: any, phone: string) {
+export async function matchingContacts(c: any, cipher: any, phone: string) {
   return (
     await c.query(
       "select id,payload_cipher from ab.customers where status='Active'",
@@ -471,17 +478,20 @@ export async function verifyDispatch(
       403,
       "approvalRequired",
     );
-    requireOk(
-      (
-        await c.query(
-          `select 1 from ab.wa_settings where (config->>'rate')::numeric>0 and (config->>'limit')::numeric >= (select sum(greatest(coalesce(actual_aed,estimated_aed,0),(config->>'rate')::numeric)) from ab.wa_messages where paid and ${month}) and exists(select 1 from ab.wa_messages where message_id=$1 and ${month})`,
-          [id],
-        )
-      ).rowCount,
-      403,
-      "spendingLimit",
-    );
+    await verifyTemplateSpend(c, id);
   }
+}
+export async function verifyTemplateSpend(c: any, id: string) {
+  requireOk(
+    (
+      await c.query(
+        `select 1 from ab.wa_settings where (config->>'rate')::numeric>0 and (config->>'limit')::numeric >= (select sum(greatest(coalesce(actual_aed,estimated_aed,0),(config->>'rate')::numeric)) from ab.wa_messages where paid and ${month}) and exists(select 1 from ab.wa_messages where message_id=$1 and ${month})`,
+        [id],
+      )
+    ).rowCount,
+    403,
+    "spendingLimit",
+  );
 }
 export async function receiveMeta(
   c: any,

@@ -1,3 +1,5 @@
+import { worker } from "../src/whatsapp-worker.js";
+import { reportCopy } from "../src/whatsapp-reports.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -211,9 +213,76 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
     await t.test(
       "custom schedule update, pause, resume, concurrent enqueue, revocation, expiry",
       async () => {
-        const manager=await f.employee("general_manager");
-        for(const permission of ["ledger_view","ledger_report","contracting_view"])
-          await f.req("POST","/api/users/"+manager.id+"/grants",{action:permission,scope:{type:"company",id:f.co1},delegable:false});
+        const manager = await f.employee("general_manager");
+        const operator = await f.employee("finance_manager");
+        const since = "2024-01-01T00:00:00Z";
+        const put = (k: string, v: any) =>
+          f.admin.query(
+            "insert into ab.settings(tenant_id,key,value) values($1,$2,$3)",
+            [f.org.tenant, k, v],
+          );
+        const consent = "/api/communication/report-consent";
+        const staff = [
+          { id: f.org.user, locale: "ar", phone: "+447700900121" },
+          { ...manager, locale: "ur", phone: "+447700900122" },
+          { ...operator, locale: "ml", phone: "+447700900123" },
+        ] as const;
+        for (const u of staff) {
+          const old = (
+            await f.admin.query(
+              "select private_cipher from ab.users where id=$1",
+              [u.id],
+            )
+          ).rows[0].private_cipher;
+          await f.admin.query(
+            "update ab.users set private_cipher=$2 where id=$1",
+            [
+              u.id,
+              f.cipher.seal({
+                ...(old ? f.cipher.open(old) : {}),
+                phone: u.phone,
+              }),
+            ],
+          );
+          await put("wa-report-verified:" + u.id, {
+            at: since,
+            verified: true,
+            digest: f.cipher.digest("wa-staff:" + u.id + ":" + u.phone),
+          });
+          await put("wa-report-template:" + u.locale, {
+            at: since,
+            owner: true,
+            policy: true,
+            template: "ab_staff_report_v1",
+            numberId: "100",
+            content: reportCopy[u.locale],
+          });
+          if ("username" in u) await f.login(u.username, u.password);
+          await f.req("POST", consent, { enabled: true, locale: u.locale });
+        }
+        await f.login();
+        const queue = worker(f.runtime, f.cipher, {
+          ...f.webhook!,
+          verifyToken: f.webhook!.verifyToken!,
+          graph: f.webhook!.emulator,
+          reportNotices: true,
+        });
+        await f.req("POST", root + "/settings", {
+          limit: 8,
+          rate: 1,
+          freeLimit: null,
+        });
+        for (const grantee of [manager, operator])
+          for (const permission of [
+            "ledger_view",
+            "ledger_report",
+            "contracting_view",
+          ])
+            await f.req("POST", "/api/users/" + grantee.id + "/grants", {
+              action: permission,
+              scope: { type: "company", id: f.co1 },
+              delegable: false,
+            });
         const scheduleId = randomUUID(),
           key = "group-agent-research-schedule:" + scheduleId;
         const config = {
@@ -226,7 +295,10 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
           firstOn: "2025-01-01",
           at: "10:00",
           text: "تقرير تجريبي",
-          sources: [],recipientIds:[f.org.user,manager.id,manager.id],responsibleUserId:manager.id,channels:["internal","whatsapp"],
+          sources: [],
+          recipientIds: [f.org.user, manager.id, manager.id, operator.id],
+          responsibleUserId: manager.id,
+          channels: ["internal", "whatsapp"],
         };
         const save = (patch: any) =>
           f.req("POST", schedules, { ...config, ...patch });
@@ -236,6 +308,12 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
           (await f.req("GET", schedules)).find(
             (s: any) => s.scheduleId === scheduleId,
           );
+        await f.req(
+          "POST",
+          schedules,
+          { ...config, recipientIds: [f.worker.id] },
+          403,
+        );
         await save({});
         await save({ enabled: false, at: "11:00" });
         await enqueue();
@@ -247,16 +325,79 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
         assert.equal(row.lastRun.status, "queued");
         await job(row.lastRun.id);
         assert.equal((await readSchedule()).lastRun.status, "completed");
-        assert.equal((await readSchedule()).lastRun.delivery.state,"distributed");
-        await Promise.all([job(row.lastRun.id),job(row.lastRun.id)]);
-        const notices=(await f.admin.query("select user_id from ab.finance_notifications where tenant_id=$1 and entity_id=$2 and action='agent-report:available'",[f.org.tenant,row.lastRun.id])).rows;
-        assert.equal(notices.length,2);
-        await f.login(manager.username,manager.password);
-        const received=await f.req("GET",agents+"/received-reports/"+row.lastRun.id);
-        assert.equal(received.responsible,true);
-        assert.equal((await f.req("GET","/api/notifications")).rows.filter((n:any)=>n.entityId===row.lastRun.id).length,1);
+        assert.equal(
+          (await readSchedule()).lastRun.delivery.state,
+          "distributed",
+        );
+        await Promise.all([job(row.lastRun.id), job(row.lastRun.id)]);
+        const notices = (
+          await f.admin.query(
+            "select user_id from ab.finance_notifications where tenant_id=$1 and entity_id=$2 and action='agent-report:available'",
+            [f.org.tenant, row.lastRun.id],
+          )
+        ).rows;
+        assert.equal(notices.length, 3);
+        await Promise.all([queue.sweep(), queue.sweep()]);
+        const processed = await readSchedule();
+        assert.equal(
+          processed.lastRun.delivery.recipients.filter(
+            (r: any) => r.whatsapp === "queued",
+          ).length,
+          3,
+        );
+        assert.equal(f.cloudRequests.length, 4);
+        await f.login(operator.username, operator.password);
+        assert.equal(
+          (await f.req("GET", agents + "/received-reports/" + row.lastRun.id))
+            .responsible,
+          false,
+        );
+        await f.req("POST", consent, { enabled: false, locale: "ml" });
+        await f.login(f.worker.username, f.worker.password);
+        await f.req(
+          "GET",
+          agents + "/received-reports/" + row.lastRun.id,
+          undefined,
+          404,
+        );
         await f.login();
-        assert.equal(f.cloudRequests.length,4);
+        for (let i = 0; i < 3; i++) assert.equal(await queue.tick(), true);
+        assert.equal(await queue.tick(), false);
+        assert.equal(f.cloudRequests.length, 6);
+        assert.equal(
+          (
+            await f.admin.query(
+              "select count(*)::int n from ab.wa_jobs where state='dead'",
+            )
+          ).rows[0].n,
+          1,
+        );
+        await job(row.lastRun.id);
+        await queue.sweep();
+        assert.equal(await queue.tick(), false);
+        assert.equal(
+          (
+            await f.admin.query(
+              "select user_id from ab.finance_notifications where entity_id=$1",
+              [row.lastRun.id],
+            )
+          ).rowCount,
+          3,
+        );
+        await f.login(manager.username, manager.password);
+        const received = await f.req(
+          "GET",
+          agents + "/received-reports/" + row.lastRun.id,
+        );
+        assert.equal(received.responsible, true);
+        assert.equal(
+          (await f.req("GET", "/api/notifications")).rows.filter(
+            (n: any) => n.entityId === row.lastRun.id,
+          ).length,
+          1,
+        );
+        await f.login();
+        assert.equal(f.cloudRequests.length, 6);
         assert.equal(
           (await f.req("GET", agents)).directives.filter(
             (d: any) => d.scheduleKind === "collection",
@@ -274,8 +415,8 @@ test("joint 034 → 035 → 036: executive tasks and WhatsApp in the same tenant
         await save({ firstOn: "2025-01-03", endOn: "2025-01-04" });
         await enqueue();
         assert.equal((await readSchedule()).state, "expired");
-        assert.equal((await readSchedule()).enabled,false);
-        assert.equal(f.cloudRequests.length, 4);
+        assert.equal((await readSchedule()).enabled, false);
+        assert.equal(f.cloudRequests.length, 6);
       },
     );
   } finally {

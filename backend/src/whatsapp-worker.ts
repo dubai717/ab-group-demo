@@ -1,3 +1,7 @@
+import {
+  collectReportNotices,
+  verifyReportNotice,
+} from "./whatsapp-reports.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { transaction, requireOk, security } from "./core.js";
@@ -14,7 +18,7 @@ type Binding = {
 };
 type Cipher = ReturnType<typeof security>;
 type Graph = ReturnType<typeof cloudApi>;
-export type Transport = Binding & { graph: Graph };
+export type Transport = Binding & { graph: Graph; reportNotices?: boolean };
 // No environment autostart. Only construct in a separately approved composition root.
 export function officialTransport(
   binding: Binding,
@@ -24,7 +28,11 @@ export function officialTransport(
     scanner: URL;
     scannerToken: string;
   },
-  approval: { ownerApproved: boolean; coexistenceConfirmed: boolean },
+  approval: {
+    ownerApproved: boolean;
+    coexistenceConfirmed: boolean;
+    reportNotices?: boolean;
+  },
 ): Transport {
   requireOk(
     approval.ownerApproved === true &&
@@ -37,6 +45,7 @@ export function officialTransport(
   );
   return {
     ...binding,
+    reportNotices: approval.reportNotices === true,
     graph: cloudApi({
       version: credentials.version,
       numberId: binding.numberId,
@@ -81,6 +90,8 @@ export function worker(pool: Pool, cipher: Cipher, b: Transport) {
         "delete from ab.wa_jobs where direction='in' and state in ('done','dead') and created_at<now()-interval '30 days'",
       );
     });
+    if (b.reportNotices === true)
+      await tx((c) => collectReportNotices(c, cipher, b.tenant, b.numberId));
   }
   async function tick() {
     const j = await tx(
@@ -157,7 +168,17 @@ export function worker(pool: Pool, cipher: Cipher, b: Transport) {
           async () => {
             await tx(async (c) => {
               await own(c);
-              await verifyDispatch(c, cipher, j.job_key, data);
+              if (data.staff) {
+                requireOk(b.reportNotices === true, 403, "channelDisabled");
+                await verifyReportNotice(
+                  c,
+                  cipher,
+                  b.tenant,
+                  b.numberId,
+                  j.job_key,
+                  data,
+                );
+              } else await verifyDispatch(c, cipher, j.job_key, data);
               await c.query(
                 "update ab.wa_jobs set state='dispatching' where " + fence,
                 key,
@@ -194,11 +215,18 @@ export function worker(pool: Pool, cipher: Cipher, b: Transport) {
             ? "dead"
             : "ready";
       await tx(async (c) => {
-        await c.query(
+        const changed = await c.query(
           "update ab.wa_jobs set state=$4,payload_cipher=case when $4='ready' then payload_cipher end,available_at=now()+interval '10 seconds'*power(2,attempts) where " +
             fence,
           [...key, state],
         );
+        // Only definite rejections release reserved spend. Ambiguous POSTs stay reserved.
+        if (changed.rowCount && j.direction === "out" && state === "dead") {
+          await c.query(
+            "update ab.wa_delivery set status='failed',paid=false,estimated_aed=null where message_id=$1 and actual_aed is null and status='sent'",
+            [j.job_key],
+          );
+        }
       });
     }
     return true;

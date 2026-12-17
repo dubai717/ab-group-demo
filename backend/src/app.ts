@@ -1,3 +1,4 @@
+import {registerReportConsent} from "./whatsapp-reports.js";
 import {worker,queueInbound,type Transport} from "./whatsapp-worker.js";
 import {challenge,cloudApi} from './whatsapp-cloud.js';
 import {registerPush,deliverPush,attachPushWorker,type BackgroundPush} from './communication-push.js';
@@ -304,7 +305,10 @@ export async function build(options: Options) {
     const interval=setInterval(async()=>{
       if(busy)return
       busy=true
-      try{await queue.sweep();for(let i=0;i<10&&await queue.tick();i++){}}
+      try{
+        try{await queue.sweep()}catch{app.log.warn("Communication maintenance deferred")}
+        for(let i=0;i<10&&await queue.tick();i++){}
+      }
       catch{app.log.warn("Communication worker deferred")}
       finally{busy=false}
     },5000)
@@ -312,6 +316,7 @@ export async function build(options: Options) {
     app.addHook("onClose",async()=>{clearInterval(interval)})
   }
   if (sandbox) {
+    registerReportConsent(app,call,cipher,sandbox.tenant);
     registerCommunication(app, call, cipher,options.communicationSandbox?.emulator,live?.tenant);
     const push=sandbox.push;
     registerPush(app,call,cipher,push?.vapid.publicKey);
