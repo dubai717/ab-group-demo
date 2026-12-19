@@ -1436,7 +1436,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {rows,pending:m.actor.roleId==='owner'?pending.filter((r:any)=>!cipher.open(r.payload_cipher).siteDeposit)
             .map(({payload_cipher,...rest}:any)=>rest):[]};
     }));
-    async function reservedDepositReceipts(c:any,co:string,holder:string,cur:string,except?:string){
+    async function reservedDepositReceipts(c:any,co:string,holder:string,cur:string,asOf:string,except?:string){
         const waiting=(await c.query(`select payload_cipher from ab.finance_deposits
             where company_id=$1 and holder_id=$2 and currency=$3 and status='Review'
               and ($4::uuid is null or id<>$4)`,[co,holder,cur,except||null])).rows;
@@ -1445,16 +1445,29 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             for(const allocation of cipher.open(row.payload_cipher).receiptAllocations||[])
                 reserved.set(allocation.id,(reserved.get(allocation.id)||0n)+L.units(allocation.amount));
         }
-        // Never consume another site's untransferred receipts in FIFO or explicit allocations.
+        // A backdated debit must leave every subsequent daily balance nonnegative.
+        // Collapse earlier moves into the opening balance on the requested date.
+        const limits=await c.query(`with daily as (
+            select receipt_id,greatest(effective_on,$4::date) as day,sum(amount) delta
+            from ab.finance_custody_moves where company_id=$1 and holder_id=$2 and currency=$3
+            group by receipt_id,greatest(effective_on,$4::date)
+        ), balances as (
+            select receipt_id,day,sum(delta) over(partition by receipt_id order by day) balance from daily
+        ) select b.receipt_id, greatest(0,min(balance))::text amount from balances b
+            join ab.finance_receipts r on r.id=b.receipt_id and r.company_id=$1
+            where r.received_on<=$4 group by b.receipt_id having min(day)=$4`,[co,holder,cur,asOf]);
+        const dated=new Map<string,bigint>(limits.rows.map((r:any)=>[r.receipt_id,L.units(r.amount)]));
         for(const r of await siteBalances(c,cipher,co,holder)){
-            if(r.currency===cur&&!r.depositable)reserved.set(r.id,L.units(r.amount));
+            if(r.currency!==cur)continue;
+            const unavailable=L.units(r.amount)-(r.depositable?(dated.get(r.id)||0n):0n);
+            if(unavailable>(reserved.get(r.id)||0n))reserved.set(r.id,unavailable);
         }
         return reserved;
     }
     async function depositReceiptAllocations(c:any,s:any,d:{companyId:string;currency:string;amount:string;effectiveOn:string},receiptIds:string[]){
         if(!receiptIds.length)return undefined;
         const available=await custody(c,d.companyId,s.user_id,d.currency);
-        const reserved=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency);
+        const reserved=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn);
         const receipts=(await c.query(`select id from ab.finance_receipts where company_id=$1 and currency=$2 and kind='cash'
             and received_on<=$3 and id=any($4::uuid[])`,[d.companyId,d.currency,d.effectiveOn,receiptIds])).rows;
         requireOk(receipts.length===receiptIds.length,422,'unmatchedReceipt');
@@ -1477,7 +1490,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         let remaining=L.units(d.confirmedAmount);
         requireOk(details.fifoAllocation||remaining===L.units(deposit.amount),422,'depositReceiptTotalMismatch');
         const held=await siteBalances(c,cipher,deposit.company_id,deposit.holder_id);
-        const reserved=await reservedDepositReceipts(c,deposit.company_id,deposit.holder_id,deposit.currency,deposit.id);
+        const reserved=await reservedDepositReceipts(c,deposit.company_id,deposit.holder_id,deposit.currency,deposit.effective_on.toISOString().slice(0,10),deposit.id);
         const moved=[];
         for(const entry of allocations){
             if(!remaining)break;
@@ -1519,9 +1532,10 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const available=held.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n);
         requireOk(available-reserved>=L.units(d.amount),409,'insufficientCustody');
         // Pin mixed/site FIFO. Pure legacy FIFO must still yield to later explicit import reservations.
-        const locked=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency);
+        const locked=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn);
         const free=held.map((r:any)=>({...r,amount:L.money(L.units(r.amount)-(locked.get(r.id)||0n))}))
             .filter((r:any)=>L.units(r.amount)>0n);
+        requireOk(free.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n)>=L.units(d.amount),409,'insufficientReceiptCustody');
         const receiptAllocations=await depositReceiptAllocations(c,s,d,receiptIds)??
             (held.some((r:any)=>r.siteId)?selectCash(free,d.amount).map(({receiptId,amount})=>({id:receiptId,amount})):undefined);
         const siteDeposit=!!receiptAllocations?.some(line=>held.some((r:any)=>r.id===line.id&&r.siteId));
@@ -1571,7 +1585,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const moved=exact?.length
             ?await moveAllocatedDeposit(c,s,r,d,exact)
             :await moveAmount(c, s, r.company_id, r.holder_id, r.currency, L.units(d.confirmedAmount), 'deposit:' + r.id, undefined, d.effectiveOn,'cash',
-                await reservedDepositReceipts(c,r.company_id,r.holder_id,r.currency,r.id));
+                await reservedDepositReceipts(c,r.company_id,r.holder_id,r.currency,r.effective_on.toISOString().slice(0,10),r.id));
         // Old pending deposits may not contain a site flag or pinned lines.
         if(r.holder_id===s.user_id||r.created_by===s.user_id){
             const sources=await c.query('select payload_cipher from ab.finance_receipts where company_id=$1 and id=any($2::uuid[])',

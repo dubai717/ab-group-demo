@@ -72,8 +72,9 @@ test('AB-019 work units, scoped cash, delegation, direct deposits and separate v
   assert.equal((await view()).balances[0].amount,'100.000');
   await f.collection('25',{siteId:first.siteId});
   await f.req('POST',transfers,{...hand,siteId:first.siteId},422);
-  const filed=await f.req('POST','/api/ledger/deposits',{...deposit,documentVersionId:proof2,reference:'Receiver cash',amount:'125'});
-  const confirm={confirmedAmount:'125',bankConfirmation:'Bank review',accountAndDateVerified:true,effectiveOn:f.date};
+  await f.req('POST','/api/ledger/deposits',{...deposit,documentVersionId:proof2,reference:'Before receipt of custody',amount:'125'},409);
+  const filed=await f.req('POST','/api/ledger/deposits',{...deposit,effectiveOn:today(),documentVersionId:proof2,reference:'Receiver cash',amount:'125'});
+  const confirm={confirmedAmount:'125',bankConfirmation:'Bank review',accountAndDateVerified:true,effectiveOn:today()};
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm,403);
   await f.login();
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm);

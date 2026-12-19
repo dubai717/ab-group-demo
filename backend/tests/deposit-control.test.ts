@@ -34,6 +34,7 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   const tasks=async()=> (await f.req('GET','/api/my-work?companyId='+co+'&type=deposit_control&bucket=all')).rows;
   await post({documentVersionId:undefined},422);
   await post({bankAccountId:wrong.id},422);
+  await post({effectiveOn:'2025-12-01'},409);
   const a=await post({});
   assert.equal(a.slipStatus,'slipMatched');assert.equal(a.bankVerified,false);
   await post({reference:'REUSE',amount:'1'},409);
