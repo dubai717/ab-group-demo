@@ -206,6 +206,9 @@ test('cash selection remains in custody until the original bank deposit confirms
   const preview=async(body:Record<string,string>)=>f.req('GET','/api/ledger/collections/deposit-preview?'+new URLSearchParams(body));
   const {itemId,...automatic}=input;
   assert.equal((await preview({...automatic,mode:'automatic'})).unallocated,'200.000');
+  await f.req('GET','/api/ledger/collections/deposit-preview?'+new URLSearchParams(input),undefined,409);
+  await f.req('POST','/api/ledger/collections/deposit-pending',{...input,digest:'0'.repeat(64),actualCashReceived:true},409);
+  await f.req('POST','/api/ledger/package/priority',{companyId:f.co1,enabled:false,itemIds:[f.items.loan],revision:1,confirm:true});
   const planned=await preview(input);
   assert.deepEqual(planned.receipts.map((r:any)=>[r.invoiceId,r.amount]),[[bill.id,'200.000']]);
   const saved=await f.req('POST','/api/ledger/collections/deposit-pending',{...input,digest:planned.digest,actualCashReceived:true});

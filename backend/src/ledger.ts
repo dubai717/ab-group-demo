@@ -740,8 +740,15 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.post('/api/ledger/invoices/:id/correct',route(correctInvoice));
     registerFinancialPackage(app,route,cipher,correctInvoice);
     const collection = z.object({siteId:id.optional(), allocations:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100).optional(),targetInvoiceId:id.optional(),companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, currency, receivedOn: day, method: z.enum(['cash', 'cheque', 'transfer']), mode: z.enum(['manual', 'automatic']), amount: positive, items: z.array(z.object({ itemId: id, amount: positive }).strict()).max(100).default([]), overridePriority: z.boolean().default(false), reason: z.string().max(2000).default(''), operationId: opt, cheque: z.object({ number: text, bankAccountId: id, beneficiary: text, issuedOn: day, dueOn: day }).strict().optional() }).strict().refine(exactFinancialParty,'financialPartyRequired');
-    async function collect(c: any, m: any, s: any, d: any, legacyPolicy=false, invoiceRows:any[]=[],deferUntilDeposit=false,groupReceipts=false,verifiedCollectionTask=false) {
+    async function collect(c: any, m: any, s: any, d: any, legacyPolicy=false, invoiceRows:any[]=[],deferUntilDeposit=false,groupReceipts=false,verifiedCollectionTask=false,ranked=false) {
         need(m, 'collect', d.companyId);
+        // Only the server-built allocation plans can attest that priority was applied.
+        let activePriority=null;
+        if(!d.contractingCompanyId){
+            await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
+            if(await financialApproval(c,cipher,m,d.companyId,'priority'))activePriority=await priorityPolicy(c,cipher,d.companyId);
+            requireOk(!activePriority?.enabled||ranked,409,'allocationPolicyReview');
+        }
         const siteSnapshot=d.method==='cash'?(await siteContext(c,cipher,m,s)).forCollection(d.companyId,d.siteId):undefined;
         if(d.method==='cash'&&!deferUntilDeposit)
             requireOk(!await financialApproval(c,cipher,m,d.companyId,'deposit-allocation'),409,'verifiedDepositAllocationRequired');
@@ -755,7 +762,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         let due = (await invoices(c, d)).filter((i: any) => (invoiceRows.length||i.vehicle_id === (d.vehicleId || null))&&
             (i.kind!=='service'||i.dueOn<=today()&&i.dueOn<=d.receivedOn));
         if(invoiceRows.length){requireOk(new Set(invoiceRows.map(a=>a.invoiceId)).size===invoiceRows.length,422,'duplicate');selected=invoiceRows.map(a=>{const b=due.find((i:any)=>i.id===a.invoiceId);requireOk(b&&L.units(a.amount)>0n&&L.units(a.amount)<=L.units(b.outstanding)&&L.units(b.written_off)===0n,409,'allocationChanged');return{itemId:b.item_id,amount:a.amount,invoiceId:b.id,vehicleId:b.vehicle_id};});}
-        const customPolicy=!legacyPolicy&&!d.contractingCompanyId&&!d.vehicleId&&await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId):null;
+        const customPolicy=!legacyPolicy&&!d.vehicleId?activePriority:null;
         if(customPolicy)due=orderDues(due,customPolicy);
         if(!invoiceRows.length&&customPolicy&&!customPolicy.enabled)requireOk(d.mode==='manual'&&(d.allocations?.length||d.targetInvoiceId),422,'explicitAllocationRequired');
         if(d.allocations){requireOk(!legacyPolicy&&!d.contractingCompanyId&&d.mode==='manual'&&await financialApproval(c,cipher,m,d.companyId,'priority'),403,'financialActivationRequired');requireOk(new Set(d.allocations.map((a:any)=>a.invoiceId)).size===d.allocations.length,422,'duplicate');const by:any={};for(const a of d.allocations){const b=due.find((r:any)=>r.id===a.invoiceId);requireOk(b&&!b.contract_id&&L.units(a.amount)<=L.units(b.outstanding),422,'contractScheduleAllocationProtected');by[b.item_id]=(by[b.item_id]||0n)+L.units(a.amount);}selected=Object.entries(by).map(([itemId,amount])=>({itemId,amount:L.money(amount as bigint)}));}
@@ -880,11 +887,13 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(d.receivedOn<=today(),422,'invalidDate');
         const due=(await invoices(c,d)).filter((bill:any)=>bill.dueOn<=d.receivedOn&&
             L.units(bill.outstanding)>0n&&L.units(bill.written_off)===0n&&!bill.contracting_company_id);
+        const priorities=await priorityPolicy(c,cipher,d.companyId);
+        const enabled=priorities?.enabled&&await financialApproval(c,cipher,m,d.companyId,'priority');
+        requireOk(!enabled||d.mode==='automatic',409,'allocationPolicyReview');
         let ranked;
         if(d.mode==='automatic'){
             requireOk(!d.itemId&&!d.invoiceId,422,'invalidSelection');
-            const priorities=await priorityPolicy(c,cipher,d.companyId);
-            requireOk(priorities?.enabled&&await financialApproval(c,cipher,m,d.companyId,'priority'),409,'explicitAllocationRequired');
+            requireOk(enabled,409,'explicitAllocationRequired');
             ranked=orderDues(due.filter((bill:any)=>priorities.itemIds.includes(bill.item_id)),priorities);
         }else{
             requireOk(d.itemId||d.invoiceId,422,'explicitAllocationRequired');
@@ -906,7 +915,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         }
         requireOk(receipts.length<=100,422,'registerTooLarge');
         const plan={receipts,unallocated:L.money(left)};
-        return {...plan,digest:sha(JSON.stringify({request:d,plan}))};
+        return {...plan,digest:sha(JSON.stringify({request:d,plan,revision:priorities?.revision}))};
     }
     app.get('/api/ledger/collections/deposit-preview',route(async(c:any,m:any,_s:any,req:any)=>
         depositAllocationPlan(c,m,depositCollection.parse(req.query))));
@@ -918,9 +927,10 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         need(m,'collect',d.companyId);
         requireOk(await financialApproval(c,cipher,m,d.companyId,'deposit-allocation'),403,'financialActivationRequired');
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':customer-collection:'+d.customerId]);
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
         const plan=await depositAllocationPlan(c,m,d);
         requireOk(plan.digest===digest&&plan.receipts.length>0&&L.units(plan.unallocated)===0n,409,'allocationChanged');
-        return collect(c,m,s,{...d,method:'cash',items:[],reason:'Cash held for verified deposit'},false,plan.receipts,true);
+        return collect(c,m,s,{...d,method:'cash',items:[],reason:'Cash held for verified deposit',mode:'manual'},false,plan.receipts,true,false,false,d.mode==='automatic');
     }));
     async function receiptAttribution(c:any,d:{companyId:string;customerId?:string;currency:string;receivedOn:string}){
         if(!d.customerId||!await collectionAccountsReady(c))return null;
@@ -1148,7 +1158,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const row=due.find((bill:any)=>bill.id===allocation.invoiceId);
             requireOk(row&&(!deferred||row.dueOn<=d.receivedOn)&&!row.contract_id&&L.units(row.written_off)===0n&&L.units(allocation.amount)<=L.units(row.outstanding),409,'allocationChanged');
         }
-        try{return await collect(c,m,s,{...d,mode:'manual',items:[]},false,allocations,deferred,true);}
+        try{return await collect(c,m,s,{...d,mode:'manual',items:[]},false,allocations,deferred,true,false,!!vehicleAmounts);}
         catch(error){
             if(error instanceof ApiError&&error.message==='itemAccountingMappingPending')
                 Object.assign(error,{fieldErrors:{currency:d.currency,itemId:(error as any).itemId||due.find((row:any)=>chosen.has(row.id))?.item_id}});
@@ -2030,6 +2040,8 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await open(c,co,d.receivedOn);
         const deferred=await financialApproval(c,cipher,m,co,'deposit-allocation');
         if(!deferred)await customer(c,m,customerId!,co,vehicleId||undefined);
+        if(await financialApproval(c,cipher,m,co,'priority'))
+            requireOk(!(await priorityPolicy(c,cipher,co))?.enabled,409,'allocationPolicyReview');
         if(!apply)return;
         let result;
         if(deferred){

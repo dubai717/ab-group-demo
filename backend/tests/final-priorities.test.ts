@@ -26,6 +26,11 @@ test('AB-020 per-vehicle manual, extra credit and automatic priority without rew
   await policy(true,[fee,loan],1);
   await post({amount:'10',groups:[group]},409);
   await post({amount:'10',allocations:[{invoiceId:one.id,amount:'10'}]},409);
+  const direct={companyId:co,customerId:f.client,currency:'AED',receivedOn:today(),actualCashReceived:true,invoices:[{invoiceId:one.id,amount:'10'}]};
+  await f.req('POST','/api/ledger/collections/invoices',direct,409);
+  await f.collection('10',{vehicleId:a},409);
+  await f.collection('10',{targetInvoiceId:one.id},409);
+  assert.equal(Number(await paid(one.id)),0);
   const auto={amount:'60',priorityRevision:2,vehicleAmounts:[{vehicleId:a,amount:'60'}]};
   await post({...auto,amount:'61'},422);
   await post({...auto,amount:'151',vehicleAmounts:[{vehicleId:a,amount:'151'}]},409);
