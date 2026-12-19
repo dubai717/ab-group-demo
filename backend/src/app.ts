@@ -439,7 +439,7 @@ export async function build(options: Options) {
     call(async (c, m, s) => {
       const areas = await loadAreas(c);
       const visibleUsers = m.policy.list(s.user_id);
-      const linkedEmployees=(await c.query("select to_regclass('ab.hr_employees') ok")).rows[0].ok?(await c.query('select id,user_id,company_id from ab.hr_employees where user_id is not null')).rows:[];
+      const linkedEmployees=(await c.query("select to_regclass('ab.hr_employees') ok")).rows[0].ok?(await c.query('select id,user_id,company_id,department_id,payload_cipher from ab.hr_employees where user_id is not null')).rows:[];
       const users = [];
       for (const u of visibleUsers) {
         if (!(u.id === s.user_id || m.policy.can(s.user_id, "edit", u))) {
@@ -455,6 +455,11 @@ export async function build(options: Options) {
             Object.assign(u, cipher.open(p.rows[0].private_cipher));
         }
         const staff=linkedEmployees.find((e:any)=>e.user_id===u.id);if(staff&&(m.actor.roleId==='owner'||u.id===s.user_id||hrRight(m,'view',staff.company_id)))u.employeeId=staff.id;
+        // Directory filtering only. Never change the memberships evaluated by policy.
+        if(staff && m.actor.roleId==='owner'){
+          const extra=cipher.open(staff.payload_cipher).additionalDepartmentIds||[];
+          u.staffUnitIds=[...new Set([staff.department_id,...extra].filter(Boolean))];
+        }
         users.push(u);
       }
       const canCompany = m.company.canRead();

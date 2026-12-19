@@ -52,7 +52,7 @@ async function checkDepartmentLinks(c:any,cipher:any,unit:any){
  if(links.employees.length||links.accounts.length||links.tasks.length)
   throw Object.assign(new ApiError(409,'departmentInUse'),{links});
 }
-export async function personnelDepartments(c:any,m:any,raw=false){const own=new Set((await c.query('select department_id from ab.hr_employees where user_id=$1',[m.actor.id])).rows.map((e:any)=>e.department_id));const rows=(await c.query("select d.*,s.value metadata from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null order by d.name")).rows;return rows.filter((d:any)=>m.actor.roleId==='owner'||own.has(d.id)||(d.metadata?.scope==='group'?m.state.companies.some((co:any)=>['view','create','edit'].some(r=>hrRight(m,r,co.id))):['view','create','edit'].some(r=>hrRight(m,r,d.company_id)))).map((d:any)=>({id:d.id,companyId:d.company_id,name:d.name,legacyRelations:government({...d.metadata,name:d.name}),managerId:d.manager_id,...d.metadata,scope:d.metadata?.scope||'company',revision:d.metadata?.revision||1,nameAr:d.metadata?.nameAr||d.name,nameEn:d.metadata?.nameEn||d.name,status:d.metadata?.status||'Active'})).map((d:any)=>raw?d:{...unitDisplay(d),legacyRelations:false});}
+export async function personnelDepartments(c:any,m:any,raw=false){const own=new Set((await c.query('select department_id from ab.hr_employees where user_id=$1',[m.actor.id])).rows.map((e:any)=>e.department_id));const rows=(await c.query("select d.*,s.value metadata from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null and s.value->>'archived' is distinct from 'true' order by d.name")).rows;return rows.filter((d:any)=>m.actor.roleId==='owner'||own.has(d.id)||(d.metadata?.scope==='group'?m.state.companies.some((co:any)=>['view','create','edit'].some(r=>hrRight(m,r,co.id))):['view','create','edit'].some(r=>hrRight(m,r,d.company_id)))).map((d:any)=>({id:d.id,companyId:d.company_id,name:d.name,legacyRelations:government({...d.metadata,name:d.name}),managerId:d.manager_id,...d.metadata,scope:d.metadata?.scope||'company',revision:d.metadata?.revision||1,nameAr:d.metadata?.nameAr||d.name,nameEn:d.metadata?.nameEn||d.name,status:d.metadata?.status||'Active'})).map((d:any)=>raw?d:{...unitDisplay(d),legacyRelations:false});}
 export function registerPersonnelDirectory(app:any,route:any,cipher:any){
  app.get('/api/personnel/departments',route(async(c:any,m:any)=>({rows:await personnelDepartments(c,m),types:await unitTypes(c),canManage:m.actor.roleId==='owner'})));
  app.post('/api/personnel/unify-relations',route(async(c:any,m:any,s:any,req:any)=>{
@@ -67,6 +67,26 @@ export function registerPersonnelDirectory(app:any,route:any,cipher:any){
  app.get('/api/personnel/department-types',route(async(c:any,m:any)=>{requireOk(m.actor.roleId==='owner',403,'ownerOnly');return {rows:await unitTypes(c)};}));
  app.post('/api/personnel/department-types',route(async(c:any,m:any,s:any,req:any)=>{requireOk(m.actor.roleId==='owner',403,'ownerOnly');const d=z.object({code:z.string().trim().regex(/^[A-Z][A-Z0-9_-]{1,15}$/),nameAr:text,nameEn:text}).strict().parse(req.body);requireOk(!government(d),422,"invalidDepartmentType");await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':department-directory']);const rows=await unitTypes(c),norm=(v:string)=>v.normalize('NFKC').toLowerCase().trim();requireOk(!rows.some((r:any)=>r.code===d.code||norm(r.nameAr)===norm(d.nameAr)||norm(r.nameEn)===norm(d.nameEn)),409,'duplicateDepartmentType');await c.query("insert into ab.settings(tenant_id,key,value)values($1,'department-types',$2)on conflict(tenant_id,key)do update set value=excluded.value",[s.tenant_id,JSON.stringify([...rows.slice(departmentTypes.length).filter((t:any)=>!t.builtIn),{...d,status:'Active'}])]);await audit(c,s.tenant_id,s.user_id,'department_type_added','department_type',d.code,['code','nameAr','nameEn']);return {saved:true,code:d.code};}));
  app.post('/api/personnel/departments',route(save));app.post('/api/personnel/departments/:id',route(save));
+ // Logical removal keeps the original row and audit trail. No cascade or reassignment.
+ app.post('/api/personnel/departments/:id/archive',route(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+  const key=id.parse(req.params.id),d=z.object({revision:z.number().int().positive(),confirm:z.literal(true)}).strict().parse(req.body);
+  for(const name of ['personnel-positions','department-directory'])
+   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+name]);
+  const rows=await personnelDepartments(c,m),old=rows.find((r:any)=>r.id===key);
+  requireOk(old?.status==='Inactive'&&old.revision===d.revision,409,'revisionConflict');
+  requireOk(rows.some((r:any)=>r.status==='Active'&&r.nameAr===old.nameAr&&r.nameEn===old.nameEn),409,'duplicateRequired');
+  await checkDepartmentLinks(c,cipher,old);
+  const refs=await c.query(`select 1 from ab.user_departments where department_id=$1
+    union all select 1 from ab.permission_grants where department_id=$1
+    union all select 1 from ab.tasks where source_id=$1
+    union all select 1 from ab.settings where value::text like '%'||$1::uuid::text||'%'`,[key]);
+  requireOk(!refs.rowCount,409,'departmentInUse');
+  await c.query("update ab.settings set value=value||$2::jsonb where key=$1 and tenant_id=$3",
+    ['department-profile:'+key,{archived:true,revision:d.revision+1},s.tenant_id]);
+  await audit(c,s.tenant_id,s.user_id,'department_archived','department',key,['archived']);
+  return {id:key,archived:true};
+ }));
  app.post('/api/personnel/departments/:id/status',route(async(c:any,m:any,s:any,req:any)=>{
   requireOk(m.actor.roleId==='owner',403,'ownerOnly');const key=id.parse(req.params.id),d=z.object({status:z.enum(['Active','Inactive']),revision:z.number().int().positive(),confirm:z.literal(true)}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':department-directory']);const old=(await personnelDepartments(c,m)).find((r:any)=>r.id===key);requireOk(old,404,'notFound');requireOk(old.revision===d.revision,409,'revisionConflict');
