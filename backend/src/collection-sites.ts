@@ -76,7 +76,7 @@ export async function siteContext(c:any,cipher:any,m:any,s:any,includeSetup=fals
   people:m.state.users.filter((u:any)=>u.status==='Active').map((u:any)=>({id:u.id,name:u.nameAr||u.nameEn||u.username,
    companies:m.state.companies.filter((co:any)=>eligible(m,co.id,u.id)).map((co:any)=>co.id)})).filter((u:any)=>u.companies.length)
  }:undefined;
- const forCollection=(co:string,id?:string)=>{
+ const forCollection=(co:string,id?:string):{siteId:string,siteReceiverId:string}|undefined=>{
   const choices=options(co);
   // Preserve legacy routes only for companies never activated at a site.
   requireOk(choices.length||!list.some(a=>a.effectiveOn<=date&&a.companyIds.includes(co)),422,'collectionSiteRequired');
