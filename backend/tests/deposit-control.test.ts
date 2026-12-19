@@ -70,19 +70,24 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   assert.deepEqual(entries.rows,[{company_id:co,net:'0.000',n:'2'}]);
   await f.collection('40');
   const wrongBankAmount=await post({amount:'20',reference:'CASH-DIFF',documentVersionId:(await slip('CASH-DIFF','20')).id});
-  const wrongStatement=await document('Statement for CASH-DIFF');
+  const rollback=await post({amount:'10',reference:'CASH-ROLL',documentVersionId:(await slip('CASH-ROLL','10')).id});
+  const wrongStatement=await document('Statement for CASH-ROLL and CASH-DIFF');
   await f.login(upload.username,upload.password);
   const unbalanced=await f.req('POST',url+'bank-statements',{companyId:co,bankAccountId:bank.id,periodFrom:date,periodTo:date,
-   openingBalance:'0',closingBalance:'19',documentVersionId:wrongStatement.id,csv:'date,amount,reference\n'+date+',19,CASH-DIFF'});
+   openingBalance:'0',closingBalance:'29',documentVersionId:wrongStatement.id,csv:'date,amount,reference\n'+date+',10,CASH-ROLL\n'+date+',19,CASH-DIFF'});
   await f.login(verify.username,verify.password);
   await f.req('POST',url+'bank-statements/'+unbalanced.id+'/approve',{},409);
+  // The first line would settle, but the second differs. Neither may survive the rollback.
+  assert.deepEqual((await f.admin.query('select status,operation_id from ab.finance_deposits where id=$1',[rollback.id])).rows,
+    [{status:'Review',operation_id:null}]);
+  assert.equal((await f.admin.query('select count(*) n from ab.finance_statement_lines where statement_id=$1 and entry_id is not null',[unbalanced.id])).rows[0].n,'0');
   assert.ok((await tasks()).some((r:any)=>r.sourceId===wrongBankAmount.id));
   assert.equal((await book()).finance_deposits.find((r:any)=>r.id===wrongBankAmount.id).bankStatus,'difference');
   await f.login();
-  const mismatch=await post({amount:'20',reference:'CASH-FAIL',documentVersionId:(await slip('CASH-FAIL','19')).id});
+  const mismatch=await post({amount:'10',reference:'CASH-FAIL',documentVersionId:(await slip('CASH-FAIL','9')).id});
   assert.equal(mismatch.slipStatus,'difference');
   assert.ok((await tasks()).some((r:any)=>r.sourceId===mismatch.id));
-  await f.req('POST',url+'deposits/'+mismatch.id+'/confirm',{effectiveOn:date,confirmedAmount:'20',bankConfirmation:'Unverified',accountAndDateVerified:true},422);
+  await f.req('POST',url+'deposits/'+mismatch.id+'/confirm',{effectiveOn:date,confirmedAmount:'10',bankConfirmation:'Unverified',accountAndDateVerified:true},422);
   assert.equal((await book()).depositControl.totals[0].remaining,'40.000');
  }finally{await f.close();}
 });
