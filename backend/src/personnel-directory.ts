@@ -97,6 +97,38 @@ export function registerPersonnelDirectory(app:any,route:any,cipher:any){
   await audit(c,s.tenant_id,s.user_id,'department_status_changed','department',key,['status','no_permissions_changed']);return {id:key,status:d.status,revision,saved:true};
  }));
 
+ // Retain the employee number, references, evidence and immutable history.
+ app.post('/api/personnel/employees/:id/archive',route(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+  const key=id.parse(req.params.id);
+  const d=z.object({revision:z.number().int().positive(),number:z.string().regex(/^\d+$/),
+    reason:z.enum(['duplicate']),confirm:z.literal(true)}).strict().parse(req.body);
+  await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['employee-supervision']);
+  const row=(await c.query('select * from ab.hr_employees where id=$1 for update',[key])).rows[0];
+  requireOk(row&&row.revision===d.revision&&String(row.employee_number)===d.number,409,'revisionConflict');
+  requireOk(!row.user_id&&row.state==='Active',409,'employeeInUse');
+  const staff=(await c.query('select payload_cipher from ab.hr_employees where id<>$1',[key])).rows;
+  requireOk(!staff.some((r:any)=>cipher.open(r.payload_cipher).supervisorEmployeeId===key),409,'employeeInUse');
+  requireOk(!(await c.query("select 1 from ab.settings where value::text like '%'||$1::text||'%'",[key])).rowCount,409,'employeeInUse');
+  // Resolve all FK columns pointing at the employee UUID, including optional modules.
+  const refs=await c.query(`select distinct t.relname,a.attname from pg_constraint k
+    join pg_class t on t.oid=k.conrelid
+    join lateral unnest(k.conkey,k.confkey) as link(src,dst) on true
+    join pg_attribute a on a.attrelid=t.oid and a.attnum=link.src
+    join pg_attribute b on b.attrelid=k.confrelid and b.attnum=link.dst
+    where k.contype='f' and k.confrelid='ab.hr_employees'::regclass
+      and t.relnamespace='ab'::regnamespace and b.attname='id'`);
+  let history=false;
+  for(const {relname,attname} of refs.rows){
+    requireOk(/^[a-z_0-9]+$/.test(relname)&&/^[a-z_0-9]+$/.test(attname),409,'employeeInUse');
+    if(!(await c.query(`select 1 from ab."${relname}" where "${attname}"=$1 limit 1`,[key])).rowCount)continue;
+    if(['hr_audit_events','hr_eos_estimates'].includes(relname))history=true;
+    else throw new ApiError(409,'employeeInUse');
+  }
+  await c.query("update ab.hr_employees set state='Inactive',revision=revision+1 where id=$1",[key]);
+  await auditHR(c,cipher,s,row,'employee_archived',{state:row.state},{state:'Inactive',reason:d.reason,history});
+  return {id:key,state:'Inactive',history};
+ }));
  app.get('/api/personnel/login-directory',route(async(c:any,m:any)=>{requireOk(m.actor.roleId==='owner',403,'ownerOnly');const rows=(await c.query("select * from ab.hr_employees where state not in('Ended','Inactive')order by employee_number")).rows;return{rows:rows.map((r:any)=>{const p=cipher.open(r.payload_cipher),user=m.state.users.find((u:any)=>u.id===r.user_id),company=m.state.companies.find((co:any)=>co.id===r.company_id);return{id:r.id,number:String(r.employee_number),revision:r.revision,companyId:r.company_id,companyName:company?.englishName||'',nameAr:p.nameAr,nameEn:p.nameEn,phone:p.phone||'',email:p.email||'',jobTitle:r.job_title,hiredOn:r.hired_on.toISOString().slice(0,10),userId:r.user_id,username:user?.username||'',userStatus:user?.status||''};}),canCreateIndependent:true};}));
  app.get('/api/personnel/employees/:id/login-options',route(async(c:any,m:any,s:any,req:any)=>{requireOk(m.actor.roleId==='owner',403,'ownerOnly');const e=await employee(c,m,id.parse(req.params.id),'edit'),linked=new Set((await c.query('select user_id from ab.hr_employees where user_id is not null')).rows.map((x:any)=>x.user_id));return {rows:m.state.users.filter((u:any)=>u.status==='Active'&&!['owner','investor'].includes(u.roleId)&&u.companyIds?.includes(e.company_id)&&!linked.has(u.id)).map((u:any)=>({id:u.id,name:u.username+' — '+(u.nameEn||u.fullName||'')}))};}));
  app.post('/api/personnel/employees/:id/login-link',route(async(c:any,m:any,s:any,req:any)=>{requireOk(m.actor.roleId==='owner',403,'ownerOnly');const employeeId=id.parse(req.params.id),d=z.object({userId:id,revision:z.number().int().positive(),confirm:z.literal(true)}).strict().parse(req.body);await c.query('select id from ab.hr_employees where id=$1 for update',[employeeId]);const e=await employee(c,m,employeeId,'edit');requireOk(!e.user_id&&e.revision===d.revision,409,'identityLinkImmutable');const u=m.state.users.find((u:any)=>u.id===d.userId);requireOk(u&&u.status==='Active'&&!['owner','investor'].includes(u.roleId)&&u.companyIds?.includes(e.company_id),422,'invalidUserCompany');requireOk(!(await c.query('select 1 from ab.hr_employees where user_id=$1',[u.id])).rowCount,409,'loginAlreadyLinked');requireOk(!['Ended','Inactive'].includes(e.state),409,'employmentInactive');await assertEmployeeLoginHierarchy(c,cipher,e.id,u.id);await c.query('update ab.hr_employees set user_id=$2,revision=revision+1 where id=$1',[e.id,u.id]);await syncEmployeeIdentity(c,cipher,u.id,cipher.open(e.payload_cipher));await auditHR(c,cipher,s,e,'employee_login_linked',{userId:null},{userId:u.id,permissionsUnchanged:true});return {id:e.id,saved:true,permissionsUnchanged:true};}));
