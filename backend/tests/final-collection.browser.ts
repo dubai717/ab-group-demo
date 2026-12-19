@@ -10,7 +10,7 @@ try{
  const server=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=> 'clean'});
  await server.listen({host:'127.0.0.1',port:3670});
  try{
-  const bank=await f.bank();await f.bill("1000");await f.bill("150",f.items.commission);
+  const bank=await f.bank(),proof=await f.proof();await f.bill("1000");await f.bill("150",f.items.commission);
   const p=await browser.newPage();
   p.setDefaultTimeout(16000);
   p.on("pageerror",e=>console.log("JS",e.message));p.on("response",r=>{if(r.status()>=400)console.log("HTTP",r.url().split("?")[0],r.status());});
@@ -75,7 +75,25 @@ try{
    await tab('vouchers');
    assert.equal(await p.locator('[data-ld=refund]').count(),0);
    assert.equal(await p.locator('.ld-navigation [data-id=work]').count(),0);
-   await f.req('POST','/api/ledger/cheques/'+batch.chequeId+'/resolve',{outcome:'Collected',effectiveOn:today(),reason:'Bank test',bankConfirmation:'Synthetic bank reference'});
+   const submit=async(selector:string,path:string)=>{
+    const done=p.waitForResponse(r=>r.url().endsWith(path)&&r.request().method()==='POST');
+    await p.locator(selector).first().click();
+    const response=await done;
+    assert.equal(response.status(),200,path+' '+(response.status()===200?'':await response.text()));
+    await p.waitForLoadState('networkidle');
+   };
+   const action=async(name:string,fields:Record<string,string>,path:string)=>{
+    await p.locator('[data-ld="'+name+'"]').first().click();
+    const form='[data-ld-form="'+name+'"]';
+    for(const [key,value] of Object.entries(fields)){
+     const field=p.locator(form+' [name="'+key+'"]');
+     if(await field.evaluate(el=>el.tagName==='SELECT'))await field.selectOption(value);
+     else await field.fill(value);
+    }
+    await submit(form+' [type=submit]',path);
+   };
+   await tab('collect');
+   await action('cheque-resolve',{outcome:'Collected',reason:'Bank test',bankConfirmation:'Synthetic bank reference'},'/cheques/'+batch.chequeId+'/resolve');
    await p.reload();await p.locator('.stats-grid').waitFor();await p.locator('[data-page=financialManagement]').evaluate(el=>(el as HTMLElement).click());
    await p.selectOption('#ld-company',f.co1);
    await tab('collect');
@@ -109,6 +127,24 @@ try{
    await p.locator('[data-ld-form=refund] button[type=submit]').click();
    assert.equal((await issued).status(),200);
    await refund.waitFor({state:'detached'});
+   const voucher=await (await issued).json();
+   const root='/vouchers/'+voucher.id+'/';
+   await action('prepare',{bankAccountId:bank.id,chequeNumber:'TEST1850',documentVersionId:proof},root+'prepare');
+   await p.locator('[name=voucherId][value="'+voucher.id+'"]').check();
+   await p.locator('[name=signedEvidence]').check();
+   await submit('[data-ld-form=approval] .primary-btn','/vouchers/approval-preview');
+   await submit('[data-ld=approval-confirm]','/vouchers/approval-confirm');
+   await action('delivery',{reference:'Synthetic acknowledgment'},root+'delivery');
+   await p.locator('[data-ld=settle]').first().waitFor();
+   await p.screenshot({path:'work/delivered-ar.png'});
+   await action('settle',{bankConfirmation:'Synthetic bank clearing'},root+'settle');
+   await p.locator('[data-ld=settle]').waitFor({state:'detached'});
+   const record=(await f.admin.query('select status,amount,operation_id from ab.finance_vouchers where id=$1',[voucher.id])).rows[0];
+   assert.equal(record.status,'Paid');
+   assert.equal(Number(record.amount),1850);
+   assert.ok(record.operation_id);
+   console.log('PASS AB-021 clicks through preparation, preview, approval, delivery and clearing');
+
   }
   console.log('PASS AB-020 + AB-021 en 390 / ar 1366, item, priority, grouped cheque and pending payout');
  }finally{await server.close();}
