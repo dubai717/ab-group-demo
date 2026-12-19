@@ -78,7 +78,7 @@ import {registerVehicles} from './vehicles.js';
 import {registerRequestDrafts} from './request-drafts.js';
 import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
-import {registerFinance,bankNotice} from "./finance.js";
+import {registerFinance,bankNotice,bankForDisplay,financeRight} from "./finance.js";
 import {startReportSchedules} from './report-jobs.js';
 import {internalReviewTick,scheduleOperations} from './communication-operations.js';
 export interface Options {
@@ -250,7 +250,7 @@ export async function build(options: Options) {
           uuid(key);
           // A retry can overlap a still-running customer creation after response loss.
           // Serialize its existing receipt before reading the cache, without changing other domains.
-          if (['POST','PATCH'].includes(req.method) && (req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
+          if (['POST','PATCH'].includes(req.method) && (/^\/api\/(?:finance|ledger|bank-accounts)(?:\/|$)/.test(req.url)||req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
             await c.query('select pg_advisory_xact_lock(hashtext($1))',['customer-save-receipt:'+s.user_id+':'+key]);
           const cached = (
             await c.query(
@@ -439,7 +439,7 @@ export async function build(options: Options) {
     call(async (c, m, s) => {
       const areas = await loadAreas(c);
       const visibleUsers = m.policy.list(s.user_id);
-      const linkedEmployees=(await c.query("select to_regclass('ab.hr_employees') ok")).rows[0].ok?(await c.query('select id,user_id,company_id from ab.hr_employees where user_id is not null')).rows:[];
+      const linkedEmployees=(await c.query("select to_regclass('ab.hr_employees') ok")).rows[0].ok?(await c.query('select id,user_id,company_id,department_id,payload_cipher from ab.hr_employees where user_id is not null')).rows:[];
       const users = [];
       for (const u of visibleUsers) {
         if (!(u.id === s.user_id || m.policy.can(s.user_id, "edit", u))) {
@@ -455,6 +455,11 @@ export async function build(options: Options) {
             Object.assign(u, cipher.open(p.rows[0].private_cipher));
         }
         const staff=linkedEmployees.find((e:any)=>e.user_id===u.id);if(staff&&(m.actor.roleId==='owner'||u.id===s.user_id||hrRight(m,'view',staff.company_id)))u.employeeId=staff.id;
+        // Directory filtering only. Never change the memberships evaluated by policy.
+        if(staff && m.actor.roleId==='owner'){
+          const extra=cipher.open(staff.payload_cipher).additionalDepartmentIds||[];
+          u.staffUnitIds=[...new Set([staff.department_id,...extra].filter(Boolean))];
+        }
         users.push(u);
       }
       const canCompany = m.company.canRead();
@@ -465,6 +470,7 @@ export async function build(options: Options) {
             englishName: co.englishName,
             arabicName: co.arabicName,
             licenseId: co.licenseId,
+            ...(m.bank.can("create",co.id)?{status:co.status}:{}),
           }));
       const ownAudit = (
         await c.query(
@@ -507,12 +513,13 @@ export async function build(options: Options) {
         audit: ownAudit,
         summary: m.policy.summary(),
         bankAccountAudit,
+        sessionExpiresAt:s.expires_at,
         csrfToken: cipher.digest("csrf:" + s.sid),
         users,
         roles: m.state.roles,
         companies,
         departments: m.state.departments,
-        bankAccounts: m.bank.list(),
+        bankAccounts: bankRows.map((b:any)=>bankForDisplay(m,b)),
         bankReference: m.state.bankReference,
         bankAccountPurposes: m.state.bankAccountPurposes,
         areas,
@@ -594,17 +601,21 @@ export async function build(options: Options) {
   );
   const saveBank=async(c:any,m:any,s:any,req:any,bankId?:string)=>{
     const prior=bankId?m.bank.get(bankId):null;
+    if(!financeRight(m,'finance_sensitive',prior?.companyId||req.body?.companyId)){
+      if(prior)requireOk(req.body?.openingBalance===undefined,403,'denied');
+      else requireOk(/^0(?:\.0{1,3})?$/.test(String(req.body?.openingBalance)),403,'denied');
+    }
     const saved=await persistBank(c,m,cipher,s.tenant_id,req.body,bankId);
     const row=(await c.query('select company_id,status,revision from ab.bank_accounts where id=$1',[saved])).rows[0];
     const action=!prior?'created':prior.status!==row.status?(row.status==='Closed'?'closed':'status'):'updated';
     if(!prior||prior.revision!==row.revision)await bankNotice(c,m,s,saved,row.company_id,action,row.revision,prior,cipher.open((await c.query('select payload_cipher from ab.bank_accounts where id=$1',[saved])).rows[0].payload_cipher),cipher);
-    return {id:saved};
+    return {id:saved,canRead:m.bank.can('view',row.company_id)};
   };
   app.post('/api/bank-accounts',call((c,m,s,req)=>saveBank(c,m,s,req)));
   app.patch('/api/bank-accounts/:id',call((c,m,s,req)=>saveBank(c,m,s,req,uuid(req.params.id))));
   app.get(
     "/api/bank-accounts/:id",
-    call(async (c, m, s, req) => m.bank.get(uuid(req.params.id))),
+    call(async (c, m, s, req) => bankForDisplay(m,m.bank.get(uuid(req.params.id)))),
   );
   app.post(
     "/api/references/:kind",
@@ -1370,10 +1381,6 @@ export async function build(options: Options) {
       "data/uae-areas.js",
       "assets/Untitled.png",
       "assets/logo.svg",
-      "assets/employee-guides/customers-ar.pdf",
-      "assets/employee-guides/customers-en.pdf",
-      "assets/employee-guides/vehicles-ar.pdf",
-      "assets/employee-guides/vehicles-en.pdf",
       "assets/libphonenumber-max.js",
     ];
     const send = async (file: string, reply: any) => {

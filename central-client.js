@@ -29,6 +29,29 @@
           "'": "&#39;",
         })[c],
     );
+  let warningTimer, expiryTimer;
+  function watchSession(expiresAt){
+    clearTimeout(warningTimer);
+    clearTimeout(expiryTimer);
+    document.getElementById('session-warning')?.remove();
+    const remaining=Date.parse(expiresAt)-Date.now();
+    if(!Number.isFinite(remaining)||remaining<=0)return;
+    const actor=C.actor;
+    warningTimer=setTimeout(()=>{
+      if(!actor||C.actor!==actor)return;
+      const note=document.createElement('aside');
+      note.id='session-warning';
+      note.setAttribute('role','alert');
+      note.className='content-panel';
+      note.style.cssText='position:fixed;inset:auto 1rem 1rem;z-index:10000';
+      note.textContent=text('ستنتهي الجلسة خلال دقيقتين أو أقل. احفظ عملك الآن.','Session expires in two minutes or less. Save your work now.');
+      (document.querySelector('dialog[open]:last-of-type')||document.body).append(note);
+    },Math.max(0,remaining-120000));
+    expiryTimer=setTimeout(()=>{
+      document.getElementById('session-warning')?.remove();
+      if(actor&&C.actor===actor)void api('bootstrap').catch(()=>{});
+    },remaining+500);
+  }
   async function api(path, method = "GET", body, key, options = {}) {
     if((C.viewAs||C.previewUncertain)&&!["GET","HEAD"].includes(method)&&!["view-as/start","view-as/stop","logout","central-reports/preview","central-reports/export","personnel/export","communication-templates/preview","communications/from-template/preview"].includes(path.split("?")[0]))throw Error("viewAsReadOnly");
     const controller=options.timeoutMs?new AbortController():null, timeout=controller?setTimeout(()=>controller.abort(),options.timeoutMs):null;
@@ -82,10 +105,41 @@
           "Your session could not be verified. Reload and sign in if needed. Check your last action before retrying."
         )}</p><button class="primary-btn">${text("إعادة التحميل","Reload")}</button>`;
         dialog.querySelector("button").onclick = () => location.reload();
+        if(!C.viewAs&&actorAtRequest.username){
+          dialog.querySelector('p').textContent=text(
+            'تعذّر التحقق من الجلسة. أدخل كلمة مرور حسابك لاستكمال العمل. إعادة التحميل تفقد المدخلات غير المحفوظة.',
+            'Session verification failed. Enter your password to resume. Reloading discards unsaved input.');
+          const form=document.createElement('form');
+          form.innerHTML=`<label>${escape(actorAtRequest.username)} <input class="input" type="password" required maxlength="128" autocomplete="current-password" aria-label="${text('كلمة المرور','Password')}"></label>
+            <button type="submit" class="primary-btn">${text('استكمال العمل','Resume work')}</button><p role="alert"></p>`;
+          form.onsubmit=async event=>{
+            event.preventDefault();
+            const input=form.querySelector('input'),button=form.querySelector('button');
+            if(button.disabled)return;
+            button.disabled=true;
+            try{
+              await api('login','POST',{username:actorAtRequest.username,password:input.value});
+              const fresh=await api('bootstrap');
+              if(C.actor!==actorAtRequest||fresh.actor.id!==actorAtRequest.id||fresh.viewAs||
+                JSON.stringify(fresh.actor)!==JSON.stringify(actorAtRequest)||JSON.stringify(fresh.grants)!==JSON.stringify(C.grants)){
+                location.reload();return;
+              }
+              C.csrf=fresh.csrfToken;
+              watchSession(fresh.sessionExpiresAt);
+              dialog.close();dialog.remove();
+              show(text('تم تسجيل الدخول. تحقق من آخر عملية قبل إعادة الحفظ. لم تُعَد أي عملية تلقائياً.',
+                'Signed in. Check the last operation before saving again. Nothing was retried automatically.'));
+            }catch{
+              form.querySelector('[role=alert]').textContent=text('تعذر تسجيل الدخول. تحقق من كلمة المرور والاتصال.','Sign-in failed. Check your password and connection.');
+            }finally{input.value='';button.disabled=false;}
+          };
+          dialog.append(form);
+        }
         dialog.oncancel = event => event.preventDefault();
         document.body.append(dialog);
         dialog.showModal();
       }
+      if(d.error==='providerUnavailable'&&actorAtRequest)show(text('تعذّر الاتصال بخدمة تسجيل الدخول. تحقق من آخر عملية قبل إعادة المحاولة.','Sign-in service unavailable. Check your last operation before retrying.'));
       throw Object.assign(Error(d.error || "unavailable"),{links:d.links,fields:d.fieldErrors,existingInvestorId:d.existingInvestorId,missingAccounts:d.missingAccounts,companyId:d.companyId,reference:d.reference,status:r.status});
     }
     const result=await r.json();
@@ -107,6 +161,7 @@
     C.viewAs=b.viewAs||null;C.previewUncertain=false;
     C.resetTestDatabaseAvailable=b.resetTestDatabaseAvailable===true;
     C.csrf = b.csrfToken;
+    watchSession(b.sessionExpiresAt);
     C.areas = b.areas;
     C.grants = b.grants;
     C.audit = b.audit;
@@ -471,6 +526,7 @@
       const data = values(form),
         old = form.dataset.savedId || form.dataset.bankId || null,
         row = app.state.bankAccounts.find((b) => b.id === old) || (old ? await api("bank-accounts/"+old) : null);
+      if(row&&row.openingBalance===undefined)delete data.openingBalance;
       if (row) data.revision = form.dataset.bankRevision ? Number(form.dataset.bankRevision) : row.revision;
       data.licenseId =
         row && row.companyId === data.companyId
@@ -486,6 +542,13 @@
       // Preserve the committed identity before readback: a failed refresh must never create a duplicate.
       form.dataset.savedId = result.id;
       form.dataset.bankRevision = String(data.revision===undefined?1:data.revision+1);
+      if(!old&&result.canRead===false){
+        activeBank=null;
+        BankAccounts.centralSelect(null);
+        render();
+        show(text('تم إنشاء الحساب. صلاحيتك لا تشمل عرضه.','Account created. Your permissions exclude viewing it.'));
+        return;
+      }
       const persisted = await api("bank-accounts/" + result.id);
       if (persisted.id !== result.id) throw Error("verificationUnavailable");
       await load(false);

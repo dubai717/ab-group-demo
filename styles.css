@@ -1726,3 +1726,19 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .wa-type.head {position:sticky;top:0;background:var(--panel-alt);color:var(--primary);font-weight:700;z-index:1}
 .wa-operations [role=status] {color:var(--primary);font-weight:600}
 @container (max-width:760px){.wa-columns{grid-template-columns:minmax(0,1fr)}.wa-type{padding:7px;grid-template-columns:minmax(0,1fr) repeat(2,22%);font-size:.84rem}.wa-columns>div{padding:12px}.wa-sub button{padding:6px;font-size:.84rem}.wa-operations .wa-pair{grid-template-columns:minmax(0,1fr)}}
+
+/* Keep the guide controls within reach on short screens. */
+#current-guide[open] {
+  inline-size: min(36rem, 92vw);
+  max-block-size: 92dvh;
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  padding: 1rem;
+}
+#current-guide h2 { margin: 0; font-size: 1.15rem; }
+#current-guide ol { margin: 0; overflow: auto; padding-inline-start: 1.65rem; }
+#current-guide li { line-height: 1.6; margin-block: .5rem; }
+#current-guide li button { display: inline-flex; align-items: center; gap: .5rem; margin-block: .25rem; }
+#current-guide li svg { width: 36px; height: 26px; }
+#current-guide > button { align-self: end; }
