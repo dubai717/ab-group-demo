@@ -30,6 +30,8 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
    await p.evaluate(()=>WorkspaceUI.revealEditor('#hr-form'));
    await p.waitForFunction(()=>document.activeElement?.id==='hr-form'&&document.activeElement.getBoundingClientRect().top<350);
   }
+  let guideWrites=0;
+  p.on('request',r=>{if(r.method()==='POST')guideWrites++;});
   for(const locale of ['ar','en']){
    await p.evaluate(lang=>setLocale(lang),locale);
    await p.click('[data-current-guide]');
@@ -40,6 +42,18 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
    assert.ok(await help.locator('svg').count()>0);
    await help.screenshot({path:"work/guide-10-"+locale+".png"});
    await help.locator('li button').first().click();
+   await help.waitFor({state:'detached'});
+   assert.ok(await p.evaluate(()=>document.activeElement.getAnimations().length>0));
+   assert.equal(guideWrites,0);
+   await p.route('**/api/bootstrap',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),grants:[{action:'changed'}]}});
+   },{times:1});
+   await p.click('[data-current-guide]');
+   await help.waitFor();
+   assert.match(await help.innerText(),locale==='ar'?/تغيرت الصلاحيات/:/Access changed/);
+   assert.equal(await help.locator('li button').count(),0);
+   await p.keyboard.press('Escape');
    await help.waitFor({state:'detached'});
   }
   const name=p.locator('#hr-form [name=nameEn]');

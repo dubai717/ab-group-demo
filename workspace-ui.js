@@ -308,7 +308,10 @@ const EmployeeGuide = (() => {
   ['[data-hr=new-task]','اختر مهمة جديدة، وحدد المسؤول والموعد ثم راجع المهمة.','Choose New task, set the assignee and deadline, then review the task.'],
   ['[type=search]','اكتب جزءاً من الاسم أو الرقم في البحث، وامسح البحث للعودة إلى السجل.','Search by part of a name or number. Clear the search to return to the register.'],
   ['[data-ld-form=invoice] [type=submit]','راجع العميل والمبلغ وتاريخ الاستحقاق قبل إصدار الفاتورة.','Verify customer, amount and due date before issuing the invoice.'],
-  ['[data-ld-form=collect] [type=submit]','طابق الفواتير والمبلغ وطريقة الدفع قبل تسجيل القبض.','Match invoices, amount and payment method before recording collection.'],
+  ['[data-cr=pay],[data-cr-payment] [type=submit]','طابق الفواتير والمبلغ وطريقة الدفع قبل تسجيل القبض.','Match invoices, amount and payment method before recording collection.'],
+  ['[data-ld=refund]','راجع سند القبض ورصيد العميل المتاح قبل إعداد سند الصرف.','Check the receipt and available customer balance before preparing a payout.'],
+  ['[data-ld=delivery]','سجل مرجع استلام العميل للشيك بعد التسليم.','Record the customer acknowledgment after delivering the cheque.'],
+  ['#fp-priority [data-fp=down]','راجع ترتيب البنود قبل حفظ أولويات التوزيع.','Review item order before saving allocation priorities.'],
   ['[data-ld-form=deposit] [type=submit]','طابق سندات القبض مع مرجع الإيداع والمبلغ.','Match the receipts to the deposit reference and amount.'],
   ['[data-ld-form=handover] [type=submit]','راجع المستلم والسندات قبل تسليم العهدة.','Check the recipient and receipts before handing over custody.'],
   ['#hr-form [type=submit],#cu-editor [type=submit],#ve-edit [type=submit],#cd-profile-form [type=submit]','أكمل الحقول المطلوبة ثم احفظ مرة واحدة وانتظر النتيجة.','Complete required fields, save once and wait for confirmation.']
