@@ -1,6 +1,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const f=require('../../work/personnel-directory-browser-fixture.json');
+assert.equal(f.origin,"http://127.0.0.1:3610");
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
  try{
@@ -13,6 +14,7 @@ const f=require('../../work/personnel-directory-browser-fixture.json');
   await p.fill('#password',f.password);
   await p.click('#login-form [type=submit]');
   await p.waitForSelector('.stats-grid');
+  assert.ok(await p.evaluate(async()=>Date.parse((await ABCentral.api("bootstrap")).sessionExpiresAt)>Date.now()));
   const staff=await p.evaluate(async companyId=>{
    const api=ABCentral.api;
    const rows=(await api('personnel/departments')).rows;
@@ -22,6 +24,7 @@ const f=require('../../work/personnel-directory-browser-fixture.json');
   await p.click('[data-page=personnel]');
   await p.locator('[data-hr=open][data-id="'+staff.id+'"]').locator('xpath=ancestor::tr[1]').click();
   await p.click('[data-hr=edit]');
+  await p.waitForFunction(()=>document.activeElement?.id==="hr-form"&&document.activeElement.getBoundingClientRect().top<350);
   for(const width of [1366,768,390]){
    await p.setViewportSize({width,height:850});
    await p.evaluate(()=>WorkspaceUI.revealEditor('#hr-form'));
@@ -35,6 +38,7 @@ const f=require('../../work/personnel-directory-browser-fixture.json');
    assert.match(await help.innerText(),locale==='ar'?/الحقول المطلوبة/:/required fields/);
    assert.doesNotMatch(await help.innerText(),/IBAN|الآيبان|Synthetic QA/);
    assert.ok(await help.locator('svg').count()>0);
+   await help.screenshot({path:"work/guide-10-"+locale+".png"});
    await help.locator('li button').first().click();
    await help.waitFor({state:'detached'});
   }

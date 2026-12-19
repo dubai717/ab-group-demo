@@ -333,6 +333,9 @@ const EmployeeGuide = (() => {
     demo.type='button';
     demo.className='ghost-btn';
     demo.innerHTML='<svg aria-hidden="true" width="54" height="38" viewBox="0 0 54 38"><rect x="2" y="2" width="49" height="32" rx="4" fill="none" stroke="currentColor"/><path d="M3 10H50M8 16H21M8 22H17" stroke="currentColor"/><rect x="26" y="14" width="20" height="11" rx="2" fill="#087566"/><path d="M33 18L36 33L39 28L45 28Z" fill="white" stroke="#163047"/></svg>';
+    const icon=demo.querySelector('svg');
+    if(target.type==='search')icon.innerHTML='<circle cx="21" cy="15" r="12" stroke="currentColor" fill="none" stroke-width="3"/><path d="M30 24L42 35" stroke="currentColor" stroke-width="4"/>';
+    if(target.type==='submit')icon.innerHTML='<rect x="4" y="4" width="46" height="30" rx="6" fill="#087566"/><path d="M16 19L24 26L38 12" fill="none" stroke="white" stroke-width="3"/>';
     demo.append(t('أرني مكان الأداة','Show on page'));
     demo.onclick=()=>{
      modal.close();
@@ -352,6 +355,13 @@ const EmployeeGuide = (() => {
     add(t('تغيرت الصلاحيات. راجع مدخلاتك ثم حدّث الصفحة.','Access changed. Check your input, then refresh the page.'));
    }else{
     modal.querySelector('h2').textContent=button.textContent+' · '+document.querySelector('.page-heading h1').textContent;
+    const modules=document.createElement('details');
+    const heading=document.createElement('summary');
+    heading.textContent=t('الأقسام المتاحة في القائمة','Available sidebar sections');
+    modules.append(heading);
+    const moduleNames=[...document.querySelectorAll('.nav-item[data-page]:enabled > span')].map(el=>el.firstChild?.textContent.trim()).filter(Boolean);
+    modules.append(document.createTextNode([...new Set(moduleNames)].join(' · ')));
+    list.before(modules);
     add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
     for(const [selector,arabic,english] of steps){
      const target=[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible');
