@@ -259,6 +259,7 @@ for(const option of f.elements.managerEmployeeId.options){const emp=people.rows.
         }
         if(a==='department-types'){people.types=(await api('department-types')).rows;section='department-types';selected=null;dialog=null;redraw();return;}if(a==='position-add'){await positionEditor();return;}if(a==='position-new'){await positionEditor('',true);return;}if(a==='positions'){section='positions';selected=null;dialog=null;redraw();return;}if(a==='position-edit'){await positionEditor(key);return;}if (a === 'new' || a === 'edit') {
             employeeForm(a === 'edit');
+            WorkspaceUI.revealEditor('#hr-form');
             return;
         }
         const reason = () => field('reason', 'السبب / المرجع', 'Reason / reference'), date = (name, ar, en, value = now()) => field(name, ar, en, 'date', value,null,value!==''), amount = (name, ar, en, value = '0') => field(name, ar, en, 'text', value);
@@ -433,10 +434,12 @@ for(const option of f.elements.managerEmployeeId.options){const emp=people.rows.
                 showResult(r.preview);
             }
             else {
+                const savedEdit=dialog?.name==='edit';
                 dialog?.stopQueuePreview?.();dialog = null;
                 draft = {};
                 success = t('تم حفظ البيانات في قاعدة البيانات المركزية.', 'Saved to the central database.');
                 await load();
+                if(savedEdit&&!dialog)WorkspaceUI.revealEditor('#personnel-workspace');
             }
         }
         catch (err) {

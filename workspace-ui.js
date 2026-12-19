@@ -180,7 +180,17 @@
   const body=rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td data-label="'+esc(labels[i])+'"><div>'+cell+'</div></td>').join('')+'</tr>').join('');
   return '<div class="responsive-records '+esc(className)+'"><table data-no-row-open><thead><tr>'+headings+'</tr></thead><tbody>'+body+'</tbody></table></div>';
  }
- root.WorkspaceUI={responsiveTable,formatCount,formatNumber,displayMeasure,displayControl,eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
+ function revealEditor(selector){
+  requestAnimationFrame(()=>{
+   const target=document.querySelector(selector);
+   if(!target||!target.getClientRects().length)return;
+   target.tabIndex=-1;
+   target.focus({preventScroll:true});
+   target.style.scrollMarginBlockStart='6rem';
+   target.scrollIntoView({block:'start',behavior:'instant'});
+  });
+ }
+ root.WorkspaceUI={revealEditor,responsiveTable,formatCount,formatNumber,displayMeasure,displayControl,eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
 })(globalThis);
 /* Delayed, non-blocking network feedback. Existing server guards and readback stay authoritative. */
 (function(root){'use strict';let pending=0,node=null,showTimer=null,lastControl=null,lastAt=0,message='',idleTimer=null;const leases=new Map(),t=(a,b)=>getLocale()==='ar'?a:b;

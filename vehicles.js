@@ -423,7 +423,7 @@ function bind(){
  else if(err.message!=='registrationIncomplete'||FormValidation.validate(frm))alert.scrollIntoView({block:'center'});
 }if(err.message==='fundingDataIncomplete'){alert.textContent+=' '+(request?.review?.missing||[]).map(l).join('، ');alert.scrollIntoView({block:'center'});}}}finally{frm._saving=false;activeWrites=Math.max(0,activeWrites-1);if(submit.isConnected)submit.disabled=false;}});});
  document.querySelectorAll('[data-ve-column]').forEach(n=>n.onchange=async()=>{const key=n.dataset.veColumn;prefs.columns=n.checked?[...prefs.columns,key]:prefs.columns.filter(k=>k!==key);if(!prefs.columns.length)prefs.columns=['fileNumber'];await savePrefs();draw();});
- document.querySelectorAll('[data-ve]').forEach(b=>b.onclick=async event=>{if(b.tagName==='A')event.preventDefault();b.disabled=true;try{const action=b.dataset.ve,key=b.dataset.id;if(action==='edit-record'){vehicleEditing=true;draw();return;}if(action==='cancel-record-edit'){if(!leave())return;vehicleEditing=false;drafts={};draw();return;}
+ document.querySelectorAll('[data-ve]').forEach(b=>b.onclick=async event=>{if(b.tagName==='A')event.preventDefault();b.disabled=true;try{const action=b.dataset.ve,key=b.dataset.id;if(action==='edit-record'){vehicleEditing=true;draw();WorkspaceUI.revealEditor('#ve-edit');return;}if(action==='cancel-record-edit'){if(!leave())return;vehicleEditing=false;drafts={};draw();return;}
  if(action==='owner-billing'){await ownerBilling(b);return;}
  if(action==='bank-contract'){await bankContractView();return;}
  if(action==='activate-registration'){await api('vehicles/'+profile.id+'/activate-registration','POST',{revision:profile.revision,confirm:true});await refresh();return;}
