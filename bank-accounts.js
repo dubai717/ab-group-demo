@@ -89,6 +89,13 @@ function bind(){const record=document.getElementById('bank-record-window');if(re
  const accountForm=document.getElementById('bk-account-form');
  accountForm?.addEventListener('input',()=>{notice='';document.getElementById('bk-notice').textContent='';document.getElementById('bk-editor-message').textContent='';});
  function closureControls(){if(!accountForm)return;const row=selected?s.get(selected):null,companyId=accountForm.elements.companyId.value,edit=selected?bankEditing&&s.can('edit',row.companyId):s.can('create',companyId),close=(!selected||bankEditing)&&s.can('close',companyId)&&(!row||s.can('close',row.companyId)),status=accountForm.elements.status,current=status.value;
+ if(globalThis.ABCentral?.enabled){
+  const amount=accountForm.elements.openingBalance;
+  const allowed=row?row.openingBalance!==undefined:ABCentral.actor?.roleId==='owner'||ABCentral.grants.some(g=>g.userId===ABCentral.actor.id&&g.action==='finance_sensitive'&&(g.scope.type==='group'||g.scope.type==='company'&&g.scope.id===companyId));
+  amount.closest('div').hidden=!allowed;
+  amount.disabled=!allowed||!edit;
+  if(!allowed&&!row)amount.value='0';
+ }
  const choices=row?.status==='Closed'?['Closed']:edit?(close?['Active','Inactive','Closed']:['Active','Inactive']):[...new Set([row?.status||'Active',...(close?['Closed']:[])])];status.innerHTML=choices.map(value=>`<option value="${value}">${t(value)}</option>`).join('');status.value=choices.includes(current)?current:choices[0];status.disabled=choices.length===1;const date=accountForm.elements.closedAt;date.disabled=status.value!=='Closed'||!close;date.required=status.value==='Closed';if(status.value!=='Closed')date.value='';}
  accountForm?.elements.status.addEventListener('change',closureControls);accountForm?.elements.companyId.addEventListener('change',closureControls);closureControls();
  document.getElementById('bk-account-form')?.addEventListener('submit',event=>{event.preventDefault();notice='';document.getElementById('bk-notice').textContent='';run(()=>{const data=Object.fromEntries([...event.target.elements].filter(e=>e.name).map(e=>[e.name,e.value]));const row=s.save(selected||null,data);notice=selected?'saved':'created';selected=row.id;draftFiles=[];renderApp();});});

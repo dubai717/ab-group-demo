@@ -97,5 +97,7 @@ test('registers, immutable encrypted audit, scoped notifications, retention and 
  const events=(await f.request('GET','/api/finance/events?companyId='+f.co1)).json();const update=events.find((e:any)=>e.entity_id===f.b1&&e.action==='updated');assert.equal(update.payload.before.relationshipManagerName,'');assert.equal(update.payload.after.relationshipManagerName,'Fictional updated manager');assert(!('payload_cipher' in update));
  const raw=(await f.admin.query('select payload_cipher from ab.finance_events where id=$1',[update.id])).rows[0].payload_cipher;assert(!JSON.stringify(raw).includes('Fictional updated manager'));
  const w=await f.work();assert.equal(w.configuration.find((v:any)=>v.key==='finance:'+f.co1).value.autoDelete,false);
- await f.login(recipient.username,recipient.password);assert.equal((await f.work()).notifications.length,1);await f.request('GET','/api/finance/events?companyId='+f.co1,undefined,403);const limited=(await f.request('GET','/api/finance/group-report')).json();assert.equal(limited.rows.length,2);assert.equal(limited.totals.AED,'2025.375');
+ await f.login(recipient.username,recipient.password);assert.equal((await f.work()).notifications.length,1);await f.request('GET','/api/finance/events?companyId='+f.co1,undefined,403);const limited=(await f.request('GET','/api/finance/group-report')).json();assert.deepEqual(limited.rows,[]);assert.deepEqual(limited.totals,{});
+ await f.login();await f.grant(recipient.user,'finance_sensitive');await f.login(recipient.username,recipient.password);
+ const authorized=(await f.request('GET','/api/finance/group-report')).json();assert.equal(authorized.rows.length,2);assert.equal(authorized.totals.AED,'2025.375');
  }finally{await f.close();}});

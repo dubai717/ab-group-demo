@@ -1,3 +1,4 @@
+import {bankForDisplay} from './finance.js';
 import {reportDate} from './display-values.js';
 import {customerRegisterFacts,customerBucket,customerSummaryCompanies,customerSummaryLinks,summaryVehicles,vehicleBucket} from './customer-workspace.js';
 import {securityRoleCompany} from './security-role-access.js';
@@ -22,7 +23,7 @@ export function registerRegisters(app:any,call:any,cipher:any){app.get('/api/reg
  }
  if(filters.summaryCompany)requireOk(customerSummaryCompanies(m).some((co:any)=>co.id===filters.summaryCompany),403,'denied');
  if(q.format!=='json')requireOk(allowed.length>0,403,'denied');
- if(kind==='companies')rows=m.state.companies.filter((x:any)=>allowed.includes(x.id));else if(kind==='banks')rows=m.bank.list().filter((r:any)=>allowed.includes(r.companyId)).map((r:any)=>({...r,bankName:bankNames[r.bankId]||'',purposeName:purposes[r.purposeId]||''}));else{const table=kind==='customers'?'customers':'vehicles';requireOk((await c.query('select to_regclass($1)ok',['ab.'+table])).rows[0].ok,503,'schemaPending');let source=(await c.query('select * from ab.'+table+' where company_id=any($1::uuid[])',[allowed])).rows;requireOk(source.length<=20000,422,'registerTooLarge');
+ if(kind==='companies')rows=m.state.companies.filter((x:any)=>allowed.includes(x.id));else if(kind==='banks')rows=m.bank.list().filter((r:any)=>allowed.includes(r.companyId)).map((r:any)=>({...bankForDisplay(m,r),bankName:bankNames[r.bankId]||'',purposeName:purposes[r.purposeId]||''}));else{const table=kind==='customers'?'customers':'vehicles';requireOk((await c.query('select to_regclass($1)ok',['ab.'+table])).rows[0].ok,503,'schemaPending');let source=(await c.query('select * from ab.'+table+' where company_id=any($1::uuid[])',[allowed])).rows;requireOk(source.length<=20000,422,'registerTooLarge');
  if(fromSummary&&q.all!=='true'){
   if(kind==='customers'){
    if(filters.summaryStatus)source=source.filter((row:any)=>customerBucket(row.status)===filters.summaryStatus);

@@ -25,7 +25,7 @@ import { customerSpreadsheet } from './customer-spreadsheet.js';
 const Csv = createRequire(import.meta.url)('../../customer-policy.js');
 const normalize = (x: string) => x.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 import { ApiError, requireOk, sha } from './core.js';
-import { financeRight } from './finance.js';
+import { financeRight, bankForDisplay, independentReview } from './finance.js';
 import {canReadLedgerDeposit} from './ledger-deposit-access.js';
 import { customerCan } from './customers.js';
 import { number, today, vehicleData, vehicleRight } from './vehicle-domain.js';
@@ -175,7 +175,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 ...(has('custody_view')?await custodyRegister(c,m,s,co):{})};
         }
         const tables = ['finance_accounts', 'finance_items', 'finance_chart', 'finance_funds', 'finance_vouchers', 'finance_deposits', 'finance_custody_transfers', 'finance_journals', 'finance_periods', 'finance_cards', 'finance_card_charges', 'finance_statements', 'finance_intercompany', 'finance_kpi_facts'];
-        const out: any = { companyId: co, rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
+        const out: any = { companyId: co, rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co).map((b:any)=>bankForDisplay(m,b)), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
         if(financeRight(m,'ledger_configure',co))
             out.collectionSettings=await collectionSettingsReview(c,cipher,co,m.actor.roleId==='owner'?m.state.companies:[]);
         const itemCharts=await itemAccountCharts(c,co),accountDefinitions=await itemAccountDefinitions(c);
@@ -1400,7 +1400,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(rows.length === unique.length, 422, 'invalidReference');
         const totals: any = {};
         for (const r of rows) {
-            need(m, 'voucher_approve', r.company_id);
+            need(m, 'voucher_approve', r.company_id);independentReview(m,s,r);
             if (rows.length > 1)
                 need(m, 'voucher_batch', r.company_id);
             requireOk(r.status === 'Pending' && r.cheque_id, 409, 'voucherNotReady');
@@ -1419,7 +1419,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const snapshot = cipher.open(b.payload_cipher);
         for (const expected of snapshot) {
             const r = (await c.query('select * from ab.finance_vouchers where id=$1 for update', [expected.id])).rows[0];
-            need(m, 'voucher_approve', r.company_id);
+            need(m, 'voucher_approve', r.company_id);independentReview(m,s,r);
             if (snapshot.length > 1)
                 need(m, 'voucher_batch', r.company_id);
             requireOk(r.status === 'Pending' && r.revision === expected.revision, 409, 'revisionConflict');
@@ -1566,7 +1566,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     app.post('/api/ledger/funds/:id/refill', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ sourceFundId: id, amount: positive, effectiveOn: day, reason: text }).strict().parse(req.body), f = (await c.query('select * from ab.finance_funds where id=$1', [id.parse(req.params.id)])).rows[0], source = (await c.query('select * from ab.finance_funds where id=$1', [d.sourceFundId])).rows[0]; requireOk(f && source && source.id !== f.id && source.company_id === f.company_id && source.currency === f.currency, 422, 'invalidReference'); need(m, 'fund_manage', f.company_id); await c.query('select id from ab.finance_funds where id=any($1::uuid[]) order by id for update',[[f.id,source.id]]); const remaining = await balance(c, f.chart_id), available = await balance(c, source.chart_id); requireOk(L.units(d.amount) === L.units(f.ceiling) - remaining && available >= L.units(d.amount), 422, 'amountMismatch'); return { id: await journal(c, cipher, s, f.company_id, d.effectiveOn, f.currency, 'refill:' + req.headers['idempotency-key'], [line(await chart(c, f.company_id, f.currency, f.chart_id), L.units(d.amount)), line(await chart(c, f.company_id, f.currency, source.chart_id), -L.units(d.amount))], { ...d, fundId: f.id, expense: false }) }; }));
     app.post('/api/ledger/journals', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, currency, effectiveOn: day, reason: text, costCentreId: id.optional(), lines: z.array(z.object({ chartId: id, debit: money, credit: money }).strict()).min(2).max(100) }).strict().parse(req.body); need(m, 'journal_create', d.companyId); return { id: await journal(c, cipher, s, d.companyId, d.effectiveOn, d.currency, 'manual:' + req.headers['idempotency-key'], d.lines.map(l => ({ ...l, companyId: d.companyId, currency: d.currency })), { reason: d.reason, manual: true, ...(d.costCentreId ? {costCentre:await costCentreSnapshot(c,cipher,d.companyId,d.costCentreId)} : {}) }, false) }; }));
-    app.post('/api/ledger/journals/:id/post', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id); 
+    app.post('/api/ledger/journals/:id/post', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id);independentReview(m,s,r);
         if(r.source_key?.startsWith('central-cash-deposit:')){
             const deposit=cipher.open(r.payload_cipher).centralCashDeposit;
             requireOk(deposit&&r.status==='Draft',409,'invalidTransition');

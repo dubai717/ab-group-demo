@@ -78,7 +78,7 @@ import {registerVehicles} from './vehicles.js';
 import {registerRequestDrafts} from './request-drafts.js';
 import {registerCustomers} from './customers.js';
 import {L,ledgerRights} from './ledger-domain.js';
-import {registerFinance,bankNotice} from "./finance.js";
+import {registerFinance,bankNotice,bankForDisplay,financeRight} from "./finance.js";
 import {startReportSchedules} from './report-jobs.js';
 import {internalReviewTick,scheduleOperations} from './communication-operations.js';
 export interface Options {
@@ -517,7 +517,7 @@ export async function build(options: Options) {
         roles: m.state.roles,
         companies,
         departments: m.state.departments,
-        bankAccounts: m.bank.list(),
+        bankAccounts: bankRows.map((b:any)=>bankForDisplay(m,b)),
         bankReference: m.state.bankReference,
         bankAccountPurposes: m.state.bankAccountPurposes,
         areas,
@@ -599,17 +599,21 @@ export async function build(options: Options) {
   );
   const saveBank=async(c:any,m:any,s:any,req:any,bankId?:string)=>{
     const prior=bankId?m.bank.get(bankId):null;
+    if(!financeRight(m,'finance_sensitive',prior?.companyId||req.body?.companyId)){
+      if(prior)requireOk(req.body?.openingBalance===undefined,403,'denied');
+      else requireOk(/^0(?:\.0{1,3})?$/.test(String(req.body?.openingBalance)),403,'denied');
+    }
     const saved=await persistBank(c,m,cipher,s.tenant_id,req.body,bankId);
     const row=(await c.query('select company_id,status,revision from ab.bank_accounts where id=$1',[saved])).rows[0];
     const action=!prior?'created':prior.status!==row.status?(row.status==='Closed'?'closed':'status'):'updated';
     if(!prior||prior.revision!==row.revision)await bankNotice(c,m,s,saved,row.company_id,action,row.revision,prior,cipher.open((await c.query('select payload_cipher from ab.bank_accounts where id=$1',[saved])).rows[0].payload_cipher),cipher);
-    return {id:saved};
+    return {id:saved,canRead:m.bank.can('view',row.company_id)};
   };
   app.post('/api/bank-accounts',call((c,m,s,req)=>saveBank(c,m,s,req)));
   app.patch('/api/bank-accounts/:id',call((c,m,s,req)=>saveBank(c,m,s,req,uuid(req.params.id))));
   app.get(
     "/api/bank-accounts/:id",
-    call(async (c, m, s, req) => m.bank.get(uuid(req.params.id))),
+    call(async (c, m, s, req) => bankForDisplay(m,m.bank.get(uuid(req.params.id)))),
   );
   app.post(
     "/api/references/:kind",

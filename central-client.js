@@ -471,6 +471,7 @@
       const data = values(form),
         old = form.dataset.savedId || form.dataset.bankId || null,
         row = app.state.bankAccounts.find((b) => b.id === old) || (old ? await api("bank-accounts/"+old) : null);
+      if(row&&row.openingBalance===undefined)delete data.openingBalance;
       if (row) data.revision = form.dataset.bankRevision ? Number(form.dataset.bankRevision) : row.revision;
       data.licenseId =
         row && row.companyId === data.companyId
@@ -486,6 +487,13 @@
       // Preserve the committed identity before readback: a failed refresh must never create a duplicate.
       form.dataset.savedId = result.id;
       form.dataset.bankRevision = String(data.revision===undefined?1:data.revision+1);
+      if(!old&&result.canRead===false){
+        activeBank=null;
+        BankAccounts.centralSelect(null);
+        render();
+        show(text('تم إنشاء الحساب. صلاحيتك لا تشمل عرضه.','Account created. Your permissions exclude viewing it.'));
+        return;
+      }
       const persisted = await api("bank-accounts/" + result.id);
       if (persisted.id !== result.id) throw Error("verificationUnavailable");
       await load(false);
