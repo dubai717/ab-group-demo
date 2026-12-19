@@ -652,13 +652,27 @@
     const added=request.actions.filter(action=>!original.includes(action));
     const removed=original.filter(action=>!request.actions.includes(action));
     const permissionList=actions=>actions.length?`<ul>${actions.map(action=>`<li>${e(label(action))}</li>`).join('')}</ul>`:'<p>—</p>';
+    const employeeImpact=user=>{
+     const groups=new Map(),companies=new Set();
+     for(const [sign,changes] of [['+',user.add],['−',user.revoke]]){
+      for(const {action,companyId} of changes){
+       const key=sign+action;
+       if(!groups.has(key))groups.set(key,{sign,action,ids:new Set()});
+       groups.get(key).ids.add(companyId);
+       companies.add(companyId);
+      }
+     }
+     const names=ids=>[...ids].map(id=>e(collectorCompanyName(id))).join(' · ');
+     const changes=[...groups.values()].map(g=>`<li><bdi>${g.sign}</bdi> ${e(label(g.action))} — ${names(g.ids)}</li>`).join('');
+     return `<li><details><summary>${e(user.name)} — ${names(companies)} <bdi>+${user.add.length} / −${user.revoke.length}</bdi></summary><ul>${changes}</ul></details></li>`;
+    };
     form.hidden=true;review.hidden=false;
     review.innerHTML=`<div class="job-template-impact" tabindex="0"><h3 tabindex="-1">${t('أثر التعديل قبل الحفظ','Impact before saving')}</h3>
      <p>${t('الوظيفة','Job title')} · ${e(request.jobTitle)}</p>
      <h4>${t('الصلاحيات المضافة','Added permissions')}</h4>${permissionList(added)}
      <h4>${t('الصلاحيات المحذوفة','Removed permissions')}</h4>${permissionList(removed)}
      <h4>${t('الموظفون المتأثرون','Affected employees')}</h4>
-     ${result.employees.length?`<ul data-job-template-affected>${result.employees.map(user=>`<li>${e(user.name)}<ul>${[...user.add.map(g=>({...g,sign:'+'})),...user.revoke.map(g=>({...g,sign:'−'}))].map(g=>`<li>${g.sign} ${e(label(g.action))} · ${e(collectorCompanyName(g.companyId))}</li>`).join('')}</ul></li>`).join('')}</ul>`:
+     ${result.employees.length?`<ul data-job-template-affected>${result.employees.map(employeeImpact).join('')}</ul>`:
       `<p data-job-template-only>${t('يحدّث الحفظ القالب فقط. تبقى صلاحيات الموظفين الحاليين كما هي.','Saving updates only the template. Current employee permissions stay the same.')}</p>`}
      </div><div class="job-template-footer">
       <button type="button" class="secondary-btn" data-job-template-cancel>${t('رجوع للتعديل','Back to editing')}</button>
