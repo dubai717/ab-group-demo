@@ -325,9 +325,24 @@ const EmployeeGuide = (() => {
   modal.querySelector('button').onclick=()=>modal.close();
   modal.onclose=()=>modal.remove();
   const list=modal.querySelector('ol');
-  function add(text){
+  function add(text,target){
    const item=document.createElement('li');
    item.textContent=text;
+   if(target){
+    const demo=document.createElement('button');
+    demo.type='button';
+    demo.className='ghost-btn';
+    demo.innerHTML='<svg aria-hidden="true" width="54" height="38" viewBox="0 0 54 38"><rect x="2" y="2" width="49" height="32" rx="4" fill="none" stroke="currentColor"/><path d="M3 10H50M8 16H21M8 22H17" stroke="currentColor"/><rect x="26" y="14" width="20" height="11" rx="2" fill="#087566"/><path d="M33 18L36 33L39 28L45 28Z" fill="white" stroke="#163047"/></svg>';
+    demo.append(t('أرني مكان الأداة','Show on page'));
+    demo.onclick=()=>{
+     modal.close();
+     if(!target.isConnected||target.matches(':disabled'))return;
+     target.scrollIntoView({block:'center'});
+     target.focus({preventScroll:true});
+     target.animate([{outline:'4px solid #0b8774'},{outline:'4px solid #0b8774'},{outline:'0 solid transparent'}],2400);
+    };
+    item.append(document.createElement('br'),demo);
+   }
    list.append(item);
   }
   try{
@@ -340,7 +355,7 @@ const EmployeeGuide = (() => {
     add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
     for(const [selector,arabic,english] of steps){
      const target=[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible');
-     if(target)add(t(arabic,english));
+     if(target)add(t(arabic,english),target);
     }
    }
   }catch(err){

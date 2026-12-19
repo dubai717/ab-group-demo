@@ -34,7 +34,9 @@ const f=require('../../work/personnel-directory-browser-fixture.json');
    await help.waitFor();
    assert.match(await help.innerText(),locale==='ar'?/الحقول المطلوبة/:/required fields/);
    assert.doesNotMatch(await help.innerText(),/IBAN|الآيبان|Synthetic QA/);
-   await help.locator('button').click();
+   assert.ok(await help.locator('svg').count()>0);
+   await help.locator('li button').first().click();
+   await help.waitFor({state:'detached'});
   }
   const name=p.locator('#hr-form [name=nameEn]');
   await name.fill('Unsaved sample');
