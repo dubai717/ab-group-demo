@@ -1,0 +1,44 @@
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const f=require('../../work/personnel-directory-browser-fixture.json');
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
+ try{
+  const p=await browser.newPage();
+  p.setDefaultTimeout(6000);
+  const errors=[];
+  p.on('pageerror',e=>errors.push(e.message));
+  await p.goto(f.origin);
+  await p.fill('#username',f.username);
+  await p.fill('#password',f.password);
+  await p.click('#login-form [type=submit]');
+  await p.waitForSelector('.stats-grid');
+  const staff=await p.evaluate(async companyId=>{
+   const api=ABCentral.api;
+   const rows=(await api('personnel/departments')).rows;
+   const unit=rows.find(d=>d.typeCode==='PR'&&d.scope==='group')||await api('personnel/departments','POST',{companyId,scope:'group',typeCode:'PR'},crypto.randomUUID());
+   return api('personnel/employees','POST',{companyId,departmentId:unit.id,nameAr:'موظف اصطناعي',nameEn:'Synthetic QA',jobTitle:'QA',hiredOn:'2025-01-01'},crypto.randomUUID());
+  },f.companyId);
+  await p.click('[data-page=personnel]');
+  await p.locator('[data-hr=open][data-id="'+staff.id+'"]').locator('xpath=ancestor::tr[1]').click();
+  await p.click('[data-hr=edit]');
+  for(const width of [1366,768,390]){
+   await p.setViewportSize({width,height:850});
+   await p.evaluate(()=>WorkspaceUI.revealEditor('#hr-form'));
+   await p.waitForFunction(()=>document.activeElement?.id==='hr-form'&&document.activeElement.getBoundingClientRect().top<350);
+  }
+  const name=p.locator('#hr-form [name=nameEn]');
+  await name.fill('Unsaved sample');
+  await p.context().clearCookies();
+  let writes=0;
+  p.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/api/personnel/employees/'))writes++;});
+  assert.equal(await p.evaluate(id=>ABCentral.api('personnel/employees/'+id,'POST',{},crypto.randomUUID()).catch(e=>e.status),staff.id),401);
+  await p.fill('#central-session-ended input',f.password);
+  await p.click('#central-session-ended [type=submit]');
+  await p.waitForSelector('#central-session-ended',{state:'detached'});
+  assert.equal(await name.inputValue(),'Unsaved sample');
+  assert.equal(writes,1);
+  assert.deepEqual(errors,[]);
+  console.log('PASS AB-013/015 focus, responsive widths, reauthentication, retained input, no replay');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

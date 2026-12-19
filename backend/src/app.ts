@@ -250,7 +250,7 @@ export async function build(options: Options) {
           uuid(key);
           // A retry can overlap a still-running customer creation after response loss.
           // Serialize its existing receipt before reading the cache, without changing other domains.
-          if (['POST','PATCH'].includes(req.method) && (req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
+          if (['POST','PATCH'].includes(req.method) && (/^\/api\/(?:finance|ledger|bank-accounts)(?:\/|$)/.test(req.url)||req.url.startsWith('/api/communication/')||/^\/api\/ledger\/(?:collections|custody|deposits)(?:\/|\?|$)/i.test(req.url)||/^\/api\/customers(?:\/[0-9a-f-]+)?(?:\?|$)/i.test(req.url)||/^\/api\/customers\/[0-9a-f-]+\/request-drafts(?:\/[0-9a-f-]+\/submit)?(?:\?|$)/i.test(req.url)))
             await c.query('select pg_advisory_xact_lock(hashtext($1))',['customer-save-receipt:'+s.user_id+':'+key]);
           const cached = (
             await c.query(
@@ -512,6 +512,7 @@ export async function build(options: Options) {
         audit: ownAudit,
         summary: m.policy.summary(),
         bankAccountAudit,
+        sessionExpiresAt:s.expires_at,
         csrfToken: cipher.digest("csrf:" + s.sid),
         users,
         roles: m.state.roles,
