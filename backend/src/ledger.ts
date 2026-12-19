@@ -1,5 +1,5 @@
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
-import {assignSite,siteContext,collectionSite,siteBalances,selectCash} from './collection-sites.js';
+import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
 import {ledgerForm,renderLedgerPdf} from "./ledger-pdf.js";
 import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
@@ -715,7 +715,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     const collection = z.object({siteId:id.optional(), allocations:z.array(z.object({invoiceId:id,amount:positive}).strict()).min(1).max(100).optional(),targetInvoiceId:id.optional(),companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: opt, currency, receivedOn: day, method: z.enum(['cash', 'cheque', 'transfer']), mode: z.enum(['manual', 'automatic']), amount: positive, items: z.array(z.object({ itemId: id, amount: positive }).strict()).max(100).default([]), overridePriority: z.boolean().default(false), reason: z.string().max(2000).default(''), operationId: opt, cheque: z.object({ number: text, bankAccountId: id, beneficiary: text, issuedOn: day, dueOn: day }).strict().optional() }).strict().refine(exactFinancialParty,'financialPartyRequired');
     async function collect(c: any, m: any, s: any, d: any, legacyPolicy=false, invoiceRows:any[]=[],deferUntilDeposit=false,groupReceipts=false,verifiedCollectionTask=false) {
         need(m, 'collect', d.companyId);
-        const siteSnapshot=d.method==='cash'?collectionSite((await siteContext(c,cipher,m,s)).options(d.companyId),d.siteId):undefined;
+        const siteSnapshot=d.method==='cash'?(await siteContext(c,cipher,m,s)).forCollection(d.companyId,d.siteId):undefined;
         if(d.method==='cash'&&!deferUntilDeposit)
             requireOk(!await financialApproval(c,cipher,m,d.companyId,'deposit-allocation'),409,'verifiedDepositAllocationRequired');
         company(m,d.companyId);
@@ -1331,7 +1331,9 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(h.receiver_id === s.user_id, 403, 'receiverOnly');
         requireOk(h.status === 'Pending' && L.units(d.actual) <= L.units(h.amount), 409, 'invalidTransition');
         requireOk(h.kind !== 'cheque' || L.units(d.actual) === L.units(h.amount), 422, 'wholeChequeCustodyRequired');
-        const selection=cipher.open(h.payload_cipher).receipts;
+        const frozen=cipher.open(h.payload_cipher);
+        if(frozen.siteId&&L.units(d.actual))requireOk(siteEligible(m,h.company_id,h.receiver_id),403,'siteReceiverDenied');
+        const selection=frozen.receipts;
         if (L.units(d.actual)&&selection){let remaining=L.units(d.actual);const held=await custody(c,h.company_id,h.sender_id,h.currency,undefined,h.kind);for(const a of selection){if(!remaining)break;const take=L.units(a.amount)<remaining?L.units(a.amount):remaining;requireOk(held.some((r:any)=>r.id===a.receiptId&&L.units(r.amount)>=take),409,'insufficientCustody');await move(c,s,h.company_id,a.receiptId,h.sender_id,h.currency,-take,'handover:'+h.id+':out:'+a.receiptId);await move(c,s,h.company_id,a.receiptId,s.user_id,h.currency,take,'handover:'+h.id+':in:'+a.receiptId);remaining-=take;}requireOk(remaining===0n,409,'insufficientCustody');}
         else if(L.units(d.actual))await moveAmount(c, s, h.company_id, h.sender_id, h.currency, L.units(d.actual), 'handover:' + h.id, s.user_id, today(), h.kind);
         await c.query("update ab.finance_custody_transfers set status='Accepted',actual=$2,received_at=now()where id=$1", [h.id, d.actual]);
@@ -1431,29 +1433,43 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(remaining===0n,409,'insufficientReceiptCustody');
         return allocations;
     }
-    async function moveImportedDeposit(c:any,s:any,deposit:any,d:any,allocations:{id:string;amount:string}[]){
-        requireOk(L.units(d.confirmedAmount)===L.units(deposit.amount),422,'depositReceiptTotalMismatch');
-        const available=await custody(c,deposit.company_id,deposit.holder_id,deposit.currency);
+    async function moveAllocatedDeposit(c:any,s:any,deposit:any,d:any,allocations:{id:string;amount:string}[]){
+        const details=cipher.open(deposit.payload_cipher);
+        let remaining=L.units(d.confirmedAmount);
+        requireOk(details.fifoAllocation||remaining===L.units(deposit.amount),422,'depositReceiptTotalMismatch');
+        const held=await siteBalances(c,cipher,deposit.company_id,deposit.holder_id);
+        const reserved=await reservedDepositReceipts(c,deposit.company_id,deposit.holder_id,deposit.currency,deposit.id);
         const moved=[];
         for(const entry of allocations){
-            const amount=L.units(entry.amount), balance=available.find((r:any)=>r.id===entry.id);
-            requireOk(balance&&L.units(balance.amount)>=amount,409,'insufficientReceiptCustody');
+            if(!remaining)break;
+            const amount=L.units(entry.amount)<remaining?L.units(entry.amount):remaining;
+            const balance=held.find((r:any)=>r.id===entry.id&&r.currency===deposit.currency&&r.depositable);
+            requireOk(balance&&L.units(balance.amount)-(reserved.get(entry.id)||0n)>=amount,409,'insufficientReceiptCustody');
+            remaining-=amount;
             await move(c,s,deposit.company_id,entry.id,deposit.holder_id,deposit.currency,-amount,'deposit:'+deposit.id+':out:'+entry.id,d.effectiveOn);
             moved.push({id:entry.id,amount});
         }
+        requireOk(!remaining,409,'insufficientReceiptCustody');
         return moved;
     }
     const depositSchema=z.object({companyId:id,bankAccountId:id,currency,amount:positive,effectiveOn:day,documentVersionId:id,reference:text}).strict();
     async function createDeposit(c:any,m:any,s:any,d:z.infer<typeof depositSchema>,receiptIds:string[]=[]){
         need(m,'deposit',d.companyId);
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[d.companyId+':deposit:'+s.user_id+':'+d.currency]);
         const scoped=await narrowDepositAccess(c,m,d.companyId,d.currency,d.bankAccountId,d.documentVersionId,s.user_id);
         m=scoped||m;
         requireOk(d.effectiveOn<=today(),422,'invalidDate');const prior=(await c.query("select payload_cipher from ab.finance_deposits where company_id=$1 and status<>'Rejected'",[d.companyId])).rows;const ref=d.reference.normalize('NFKC').trim().toLowerCase();requireOk(!prior.some((x:any)=>cipher.open(x.payload_cipher).reference?.normalize('NFKC').trim().toLowerCase()===ref),409,'duplicate');requireOk(!(await c.query("select 1 from ab.finance_custody_transfers where company_id=$1 and sender_id=$2 and currency=$3 and status='Pending'",[d.companyId,s.user_id,d.currency])).rowCount,409,'handoverPending');const reserved=L.units((await c.query("select coalesce(sum(amount),0)::text amount from ab.finance_deposits where company_id=$1 and holder_id=$2 and currency=$3 and status='Review'",[d.companyId,s.user_id,d.currency])).rows[0].amount); const b = m.bank.list().find((b: any) => b.id === d.bankAccountId && b.companyId === d.companyId && b.status === 'Active' && b.currency === d.currency); requireOk(b, 422, 'inactiveBank'); await evidence(c, m, d.companyId, d.documentVersionId, false); const repeatedImage=(await c.query("select 1 from ab.finance_deposits p join ab.document_versions old on old.id=p.document_version_id join ab.document_versions incoming on incoming.id=$3 where p.company_id=$1 and p.bank_account_id=$2 and p.status<>'Rejected' and incoming.mime in('image/png','image/jpeg') and old.sha256=incoming.sha256 limit 1",[d.companyId,d.bankAccountId,d.documentVersionId])).rowCount;requireOk(!repeatedImage,409,'duplicateDepositEvidence');
         const held=(await siteBalances(c,cipher,d.companyId,s.user_id)).filter((r:any)=>r.currency===d.currency&&r.depositable);
         const available=held.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n);
         requireOk(available-reserved>=L.units(d.amount),409,'insufficientCustody');
-        const siteDeposit=held.some((r:any)=>r.siteId);
-        const receiptAllocations=await depositReceiptAllocations(c,s,d,receiptIds); const key = randomUUID(); await c.query('insert into ab.finance_deposits(id,tenant_id,company_id,holder_id,bank_account_id,currency,amount,effective_on,document_version_id,payload_cipher,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [key, s.tenant_id, d.companyId, s.user_id, d.bankAccountId, d.currency, d.amount, d.effectiveOn, d.documentVersionId, cipher.seal({...d,siteDeposit,receiptReviewPolicy:1,receiptAllocations}), s.user_id]); await event(c, cipher, s, d.companyId, key, 'deposit_review_requested', null, d);await recordFinancialDocument(c,cipher,s,d.companyId,key,'Deposit'); return { id: key, status: 'Review', ocr: false, custodyClosed: '0.000' };
+        // Pin mixed/site FIFO. Pure legacy FIFO must still yield to later explicit import reservations.
+        const locked=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency);
+        const free=held.map((r:any)=>({...r,amount:L.money(L.units(r.amount)-(locked.get(r.id)||0n))}))
+            .filter((r:any)=>L.units(r.amount)>0n);
+        const receiptAllocations=await depositReceiptAllocations(c,s,d,receiptIds)??
+            (held.some((r:any)=>r.siteId)?selectCash(free,d.amount).map(({receiptId,amount})=>({id:receiptId,amount})):undefined);
+        const siteDeposit=!!receiptAllocations?.some(line=>held.some((r:any)=>r.id===line.id&&r.siteId));
+        const key = randomUUID(); await c.query('insert into ab.finance_deposits(id,tenant_id,company_id,holder_id,bank_account_id,currency,amount,effective_on,document_version_id,payload_cipher,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [key, s.tenant_id, d.companyId, s.user_id, d.bankAccountId, d.currency, d.amount, d.effectiveOn, d.documentVersionId, cipher.seal({...d,siteDeposit,fifoAllocation:!receiptIds.length,receiptReviewPolicy:1,receiptAllocations}), s.user_id]); await event(c, cipher, s, d.companyId, key, 'deposit_review_requested', null, d);await recordFinancialDocument(c,cipher,s,d.companyId,key,'Deposit'); return { id: key, status: 'Review', ocr: false, custodyClosed: '0.000' };
     }
     app.post('/api/ledger/deposits',route((c:any,m:any,s:any,req:any)=>createDeposit(c,m,s,depositSchema.parse(req.body))));
     app.get('/api/ledger/deposits/:id', route(async(c:any,m:any,_s:any,req:any)=>{
@@ -1481,9 +1497,15 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(!pending, 409, 'handoverPending');
         const exact=details.receiptAllocations as {id:string;amount:string}[]|undefined;
         const moved=exact?.length
-            ?await moveImportedDeposit(c,s,r,d,exact)
+            ?await moveAllocatedDeposit(c,s,r,d,exact)
             :await moveAmount(c, s, r.company_id, r.holder_id, r.currency, L.units(d.confirmedAmount), 'deposit:' + r.id, undefined, d.effectiveOn,'cash',
                 await reservedDepositReceipts(c,r.company_id,r.holder_id,r.currency,r.id));
+        // Old pending deposits may not contain a site flag or pinned lines.
+        if(r.holder_id===s.user_id||r.created_by===s.user_id){
+            const sources=await c.query('select payload_cipher from ab.finance_receipts where company_id=$1 and id=any($2::uuid[])',
+                [r.company_id,moved.map(entry=>entry.id)]);
+            requireOk(!sources.rows.some((row:any)=>row.payload_cipher&&cipher.open(row.payload_cipher).siteId),403,'independentVerifierRequired');
+        }
         const deferred=(await c.query(`select * from ab.finance_receipts
             where company_id=$1 and id=any($2::uuid[]) and kind='cash' and payment_state='Pending' order by id for update`,
             [r.company_id,moved.map(entry=>entry.id)])).rows;

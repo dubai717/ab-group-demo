@@ -81,3 +81,70 @@ test('AB-019 work units, scoped cash, delegation, direct deposits and separate v
   assert.equal((await f.admin.query('select count(*) from ab.finance_custody_moves where company_id=$1',[f.co2])).rows[0].count,'0');
  }finally{await f.close();}
 });
+
+test('AB-019 mixed FIFO freezes eligible lines only, retired company and expired substitute preserve pending handover',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  const {security}=await import('../src/core.js'),cipher=security(f.secret.key);
+  const co=f.co1,sites='/api/ledger/custody/sites',deposits='/api/ledger/deposits',handovers='/api/ledger/custody/handovers';
+  const primary=await f.employee(),sub=await f.employee();
+  for(const user of [primary,sub])for(const action of ['ledger_receive','ledger_deposit','ledger_deposit_verify','ledger_view','bank_view','bank_view_documents'])
+   await f.req('POST','/api/users/'+user.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  await f.bill('500');
+  const legacy=await f.collection('10');
+  const direct=await f.req('POST',sites,{name:'Direct',companyIds:[co,f.co2],unitIds:[],effectiveOn:today(),receiverId:f.org.user});
+  const delegated=await f.req('POST',sites,{name:'Delegated',companyIds:[co],unitIds:[],effectiveOn:today(),receiverId:primary.id,substituteId:sub.id,substituteUntil:today()});
+  const other=await f.collection('30',{siteId:delegated.siteId});
+  const own=await f.collection('40',{siteId:direct.siteId});
+  const bank=await f.bank(),proof=(await f.req('POST','/api/documents',{bankAccountId:bank.id,category:'other',
+   title:'Bank proof',description:'Synthetic',date:f.date,name:'test.pdf',mime:'application/pdf',
+   base64:Buffer.from('%PDF-1.4 Synthetic fixture').toString('base64')})).versionId;
+  const deposit=async(amount:string,reference:string)=>f.req('POST',deposits,{companyId:co,bankAccountId:bank.id,currency:'AED',amount,effectiveOn:f.date,documentVersionId:proof,reference});
+  const confirm=(id:string,confirmedAmount:string,status=200)=>f.req('POST',deposits+'/'+id+'/confirm',{confirmedAmount,bankConfirmation:'bank review',accountAndDateVerified:true,effectiveOn:f.date},status);
+  const old=await deposit('10','legacy');
+  const current=await deposit('35','new cash');
+  const lines=async(id:string)=>cipher.open((await f.admin.query('select payload_cipher from ab.finance_deposits where id=$1',[id])).rows[0].payload_cipher);
+  assert.equal((await lines(old.id)).siteDeposit,false);
+  assert.deepEqual((await lines(old.id)).receiptAllocations,[{id:legacy.receipts[0].id,amount:'10.000'}]);
+  assert.deepEqual((await lines(current.id)).receiptAllocations,[{id:own.receipts[0].id,amount:'35.000'}]);
+  // Simulate two UAE day boundaries only inside this disposable test database.
+  const setHistory=async(list:any[])=>f.admin.query("update ab.settings set value=$1 where tenant_id=$2 and key='ledger:collection-sites'",[{cipher:cipher.seal(list)},f.org.tenant]);
+  const removed={...direct,id:crypto.randomUUID(),companyIds:[f.co2]};
+  const past={...direct,effectiveOn:'2020-01-01'};
+  await setHistory([past,delegated,removed]);
+  await f.collection('1',{siteId:direct.siteId},422);
+  const view=async()=>(await f.req('GET','/api/ledger/workbench?companyId='+co)).custodyRouting;
+  assert.deepEqual((await view()).sites.map((x:any)=>x.id),[delegated.siteId]);
+  assert.ok((await view()).handoverSites.some((x:any)=>x.id===direct.siteId));
+  await confirm(old.id,'10');
+  await confirm(current.id,'35',403);
+  await f.login(primary.username,primary.password);
+  await confirm(current.id,'25');
+  await f.login();
+  const held=(await view()).balances;
+  assert.equal(held.find((r:any)=>r.id===other.receipts[0].id).amount,'30.000');
+  assert.equal(held.find((r:any)=>r.id===own.receipts[0].id).amount,'15.000');
+  const request={companyId:co,siteId:delegated.siteId,currency:'AED',amount:'30'};
+  const pending=await f.req('POST',handovers,request);
+  assert.equal(pending.receiverId,sub.id);
+  await setHistory([past,{...delegated,effectiveOn:'2020-01-01',substituteUntil:'2020-01-02'},removed]);
+  assert.equal((await view()).sites[0].receiverId,primary.id);
+  await f.login(primary.username,primary.password);
+  await f.req('POST',handovers+'/'+pending.id+'/receive',{actual:'30',reason:'wrong receiver'},403);
+  await f.login(sub.username,sub.password);
+  await f.req('POST',handovers+'/'+pending.id+'/receive',{actual:'30',reason:'frozen receiver'});
+  await f.login();
+  await f.collection('30',{siteId:delegated.siteId});
+  const next=await f.req('POST',handovers,request);
+  assert.equal(next.receiverId,primary.id);
+  await f.login(primary.username,primary.password);
+  await f.req('POST',handovers+'/'+next.id+'/receive',{actual:'0',reason:'No cash delivered'});
+  await f.login();
+  assert.equal((await view()).balances.find((x:any)=>x.siteId===delegated.siteId).amount,'30.000');
+  await f.admin.query("update ab.permission_grants set revoked_at=now() where user_id=$1 and permission_id='ledger_deposit'",[primary.id]);
+  await f.collection('1',{siteId:delegated.siteId},403);
+  await setHistory([past,removed]);
+  await f.collection('1',{},422);
+  assert.equal((await f.admin.query('select count(*) from ab.finance_custody_moves where company_id=$1',[f.co2])).rows[0].count,'0');
+ }finally{await f.close();}
+});
