@@ -41,7 +41,12 @@
         loginRequired:['انتهت الجلسة. سجّل الدخول للمتابعة.','Your session ended. Sign in to continue.'],
         idempotencyConflict:['سبق استخدام مرجع هذه المحاولة لبيانات مختلفة. افتح سجل الفواتير للتحقق.','This attempt reference already belongs to different data. Check the invoice register.']
     });
-    Object.assign(errors,{custodyRouteRequired:['لا يوجد مسار تسليم سارٍ لهذا المسلّم في الشركة المختارة.','No active handover route for this sender in the selected company.'],
+    Object.assign(errors,{
+        siteConflict:['راجع تعارض وحدة العمل أو تاريخ التكليف. لتعديل موقع اختره وحدد تاريخاً بعد آخر تكليف.','Check the work unit and dates. Select the existing site and use a later date.'],
+        siteReceiverDenied:['يلزم مستلم مخوّل بالاستلام والإيداع لكل شركة محددة.','The receiver must be allowed to receive and deposit for all selected companies.'],
+        collectionSiteRequired:['اختر موقع القبض الفعلي المخوّل بخدمة الشركة.','Select a collection site serving the company.'],
+        independentVerifierRequired:['يجب أن يؤكد الإيداع مراجع آخر.','Another reviewer must confirm the deposit.'],
+        custodyRouteRequired:['لا يوجد مسار تسليم سارٍ لهذا المسلّم في الشركة المختارة.','No active handover route for this sender in the selected company.'],
         custodyReceiverIneligible:['المستلم غير نشط أو لا يملك صلاحية الاستلام لهذه الشركة.','The receiver is inactive or lacks receipt permission for this company.'],
         invalidAmount:['أدخل مبلغاً أكبر من صفر، بثلاث منازل عشرية على الأكثر.','Enter an amount greater than zero with up to three decimal places.'],
         insufficientCustody:['مبلغ التسليم يتجاوز العهدة المتاحة.','The handover amount exceeds available custody.'],
@@ -166,11 +171,11 @@
                 grouped.get(k).amount += L.units(bill.outstanding);
             }
             const rows = [...grouped.values()];
-            return btn('collection-work',t('متابعات التحصيل','Collection follow-ups'))+collectionRegister('collect')+(allowed('collect')?btn('credit-apply', t('تطبيق رصيد دائن سابق', 'Apply existing credit')):'') + form('collection-filter', t('عرض المستحقات', 'Load dues'), [...refFields(), f('currency', 'العملة', 'Currency', 'text', context?.currency||'AED')], t('عرض', 'Show')) + form('collect', t('تحديد البنود وطريقة واحدة للعملية', 'Select items and one payment method'), [...refFields(), f('currency', 'العملة', 'Currency', 'text', context?.currency||'AED'), f('receivedOn', 'تاريخ القبض', 'Receipt date', 'date', now()), f('method', 'وسيلة الدفع', 'Payment method', 'select', 'cash', choice(['cash', 'cheque', 'transfer'])), f('mode', 'التوزيع', 'Allocation', 'select', 'manual', choice(context?.targetInvoiceId?['manual']:['manual', 'automatic'])), f('amount', 'إجمالي العملية', 'Batch total'), f('operationId', 'التحويل المصرفي المعتمد (للتحويل فقط)', 'Approved bank receipt (transfer only)', 'text', '', null, false), f('overridePriority', 'تجاوز الأولوية بتفويض', 'Delegated priority override', 'checkbox', false), f('reason', 'سبب التجاوز', 'Override reason', 'text', '', null, false), f('chequeNumber', 'رقم الشيك (للشيك فقط)', 'Cheque number (cheque only)', 'text', '', null, false), f('bankAccountId', 'حساب إيداع الشيك', 'Cheque deposit account', 'select', '', book.banks, false), f('beneficiary', 'اسم مقدم الشيك', 'Cheque payer', 'text', '', null, false), ...dateFields()], t('حفظ سند القبض', 'Save receipt'), 'collect', `<div class="full">${rows.map(r => `<label class="ld-item"><input type="checkbox" name="selectedItem" value="${e(r.id)}"/>${e(r.name)} — ${WorkspaceUI.formatNumber(L.money(r.amount))}<input class="input" name="take-${e(r.id)}" value="${L.money(r.amount)}" aria-label="${t('المبلغ المطلوب', 'Requested amount')}" /></label>`).join('') || '<p>' + t('لا توجد فواتير مصنفة. صنّف فواتير المركبة أولاً؛ لا تُنشأ مستحقات افتراضية.', 'No classified invoices. Classify vehicle invoices first; no fabricated dues.') + '</p>'}${book.package?.approved.priority?`<fieldset><legend>${t('تخصيص صريح لكل فاتورة','Explicit invoice allocation')}</legend><label><input type="checkbox" name="useInvoiceAllocations">${t('استخدام مبالغ الفواتير المحددة أدناه','Use selected invoice amounts below')}</label>${bills.filter(r=>L.units(r.outstanding)>0n).map(r=>`<label><input type="checkbox" name="selectedInvoice" value="${e(r.id)}">#${e(r.invoiceNumber)} — ${e(r.name_en)}<input class="input" name="invoice-take-${e(r.id)}" value="${e(r.outstanding)}" aria-label="${t('مبلغ الفاتورة','Invoice amount')}"></label>`).join('')}</fieldset>`:''}</div>`) + table(book.receipts, ['receipt_number', 'kind', 'amount', 'currency', 'payment_state'], r => r.payment_state === 'Pending' && r.kind==='cheque' ? btn('cheque-resolve', t('تأكيد التحصيل / الارتجاع', 'Confirm clearing / return'), r.id) : '');
+            return btn('collection-work',t('متابعات التحصيل','Collection follow-ups'))+collectionRegister('collect')+(allowed('collect')?btn('credit-apply', t('تطبيق رصيد دائن سابق', 'Apply existing credit')):'') + form('collection-filter', t('عرض المستحقات', 'Load dues'), [...refFields(), f('currency', 'العملة', 'Currency', 'text', context?.currency||'AED')], t('عرض', 'Show')) + form('collect', t('تحديد البنود وطريقة واحدة للعملية', 'Select items and one payment method'), [...refFields(), ...siteField(book.custodyRouting?.sites), f('currency', 'العملة', 'Currency', 'text', context?.currency||'AED'), f('receivedOn', 'تاريخ القبض', 'Receipt date', 'date', now()), f('method', 'وسيلة الدفع', 'Payment method', 'select', 'cash', choice(['cash', 'cheque', 'transfer'])), f('mode', 'التوزيع', 'Allocation', 'select', 'manual', choice(context?.targetInvoiceId?['manual']:['manual', 'automatic'])), f('amount', 'إجمالي العملية', 'Batch total'), f('operationId', 'التحويل المصرفي المعتمد (للتحويل فقط)', 'Approved bank receipt (transfer only)', 'text', '', null, false), f('overridePriority', 'تجاوز الأولوية بتفويض', 'Delegated priority override', 'checkbox', false), f('reason', 'سبب التجاوز', 'Override reason', 'text', '', null, false), f('chequeNumber', 'رقم الشيك (للشيك فقط)', 'Cheque number (cheque only)', 'text', '', null, false), f('bankAccountId', 'حساب إيداع الشيك', 'Cheque deposit account', 'select', '', book.banks, false), f('beneficiary', 'اسم مقدم الشيك', 'Cheque payer', 'text', '', null, false), ...dateFields()], t('حفظ سند القبض', 'Save receipt'), 'collect', `<div class="full">${rows.map(r => `<label class="ld-item"><input type="checkbox" name="selectedItem" value="${e(r.id)}"/>${e(r.name)} — ${WorkspaceUI.formatNumber(L.money(r.amount))}<input class="input" name="take-${e(r.id)}" value="${L.money(r.amount)}" aria-label="${t('المبلغ المطلوب', 'Requested amount')}" /></label>`).join('') || '<p>' + t('لا توجد فواتير مصنفة. صنّف فواتير المركبة أولاً؛ لا تُنشأ مستحقات افتراضية.', 'No classified invoices. Classify vehicle invoices first; no fabricated dues.') + '</p>'}${book.package?.approved.priority?`<fieldset><legend>${t('تخصيص صريح لكل فاتورة','Explicit invoice allocation')}</legend><label><input type="checkbox" name="useInvoiceAllocations">${t('استخدام مبالغ الفواتير المحددة أدناه','Use selected invoice amounts below')}</label>${bills.filter(r=>L.units(r.outstanding)>0n).map(r=>`<label><input type="checkbox" name="selectedInvoice" value="${e(r.id)}">#${e(r.invoiceNumber)} — ${e(r.name_en)}<input class="input" name="invoice-take-${e(r.id)}" value="${e(r.outstanding)}" aria-label="${t('مبلغ الفاتورة','Invoice amount')}"></label>`).join('')}</fieldset>`:''}</div>`) + table(book.receipts, ['receipt_number', 'kind', 'amount', 'currency', 'payment_state'], r => r.payment_state === 'Pending' && r.kind==='cheque' ? btn('cheque-resolve', t('تأكيد التحصيل / الارتجاع', 'Confirm clearing / return'), r.id) : '');
         }
         if(tab==='custody')return custodyPanel();
         if (tab === 'deposits')
-            return collectionRegister('deposits')+form('deposit', t('إيداع جزئي أو كامل — لا يغلق العهدة قبل التأكيد', 'Partial/full deposit — custody stays open until confirmed'), [f('bankAccountId', 'الحساب النشط', 'Active account', 'select', '', book.banks.filter(b => b.status === 'Active')), ...amounts(), proofField(), f('reference', 'مرجع الإيداع', 'Deposit reference')], undefined, 'deposit',`<div class="full">${btn('deposit-review',t('قراءة بيانات الإيصال ومراجعتها','Read and review receipt data'))}<p data-deposit-review role="status"></p><small>${t('الصورة أو قراءة PDF ليست إثبات وصول للبنك؛ يلزم التحقق المالي المعتمد.','Image/PDF extraction does not prove bank receipt; authorized financial verification is required.')}</small></div>`) + form('document', t('رفع مستند مالي إلى الأرشيف الخاص', 'Upload financial evidence to private archive'), [f('title', 'عنوان المستند', 'Document title'), f('date', 'تاريخ المستند', 'Document date', 'date', now()), f('file', 'PDF أو صورة', 'PDF or image', 'file')]) + table(registerState('deposits').companyIds?.length&&!registerState('deposits').companyIds.includes(co)?[]:book.finance_deposits, ['id', 'amount', 'confirmed', 'currency', 'status'], r => r.status === 'Review' && allowed('deposit_verify') ? btn('deposit-confirm', t('مراجعة يدوية وتأكيد مبلغ', 'Manual review / confirm amount'), r.id) : '');
+            return collectionRegister('deposits')+form('deposit', t('إيداع جزئي أو كامل — لا يغلق العهدة قبل التأكيد', 'Partial/full deposit — custody stays open until confirmed'), [f('bankAccountId', 'الحساب النشط', 'Active account', 'select', '', book.banks.filter(b => b.status === 'Active')), ...amounts(), proofField(), f('reference', 'مرجع الإيداع', 'Deposit reference')], undefined, 'deposit',`<div class="full">${btn('deposit-review',t('قراءة بيانات الإيصال ومراجعتها','Read and review receipt data'))}<p data-deposit-review role="status"></p><small>${t('الصورة أو قراءة PDF ليست إثبات وصول للبنك؛ يلزم التحقق المالي المعتمد.','Image/PDF extraction does not prove bank receipt; authorized financial verification is required.')}</small></div>`) + form('document', t('رفع مستند مالي إلى الأرشيف الخاص', 'Upload financial evidence to private archive'), [f('title', 'عنوان المستند', 'Document title'), f('date', 'تاريخ المستند', 'Document date', 'date', now()), f('file', 'PDF أو صورة', 'PDF or image', 'file')]) + table(registerState('deposits').companyIds?.length&&!registerState('deposits').companyIds.includes(co)?[]:book.finance_deposits, ['id', 'amount', 'confirmed', 'currency', 'status'], r => r.status === 'Review' && (r.holder_id!==ABCentral.actor.id||(ABCentral.actor.roleId==='owner'&&!r.details?.siteDeposit)) && allowed('deposit_verify') ? btn('deposit-confirm', t('مراجعة يدوية وتأكيد مبلغ', 'Manual review / confirm amount'), r.id) : '');
         if (tab === 'vouchers')
             return form('voucher', t('سند صرف — يبقى معلقاً حتى الاعتماد', 'Payment voucher — pending approval'), [...itemFields(), f('customerId', 'العميل إن انطبق', 'Customer if applicable', 'select', '', customers, false), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('issuedOn', 'تاريخ السند', 'Voucher date', 'date', now()), f('beneficiary', 'المستفيد', 'Beneficiary'), f('reason', 'السبب', 'Reason')], undefined, 'voucher_create') + `<form data-ld-form="approval">${FinancialTables.table(registerScope(),['✓',label('number'),label('amount'),label('status'),t('الإجراء','Action')],book.finance_vouchers.map(r=>[allowed('voucher_approve')?`<input type="checkbox" name="voucherId" value="${e(r.id)}" ${r.status!=='Pending'||!r.cheque_id?'disabled':''}/>`:'',`<span data-ld-voucher-number>${e(r.number)}</span>${r.details.beneficiary?' — '+e(r.details.beneficiary):''}`,`${e(WorkspaceUI.formatNumber(r.amount))} ${e(r.currency)}`,label(r.status),(r.status==='Pending'&&!r.cheque_id&&allowed('voucher_create')&&allowed('cheques')?btn('prepare',t('تجهيز الشيك','Prepare cheque'),r.id):r.status==='Approved'&&allowed('settle')?btn('settle',t('تأكيد صرف البنك','Confirm bank clearing'),r.id):'')]),{key:'vouchers',columns:[null,'number','amount','status',null],rawRows:book.finance_vouchers,source:'finance_vouchers',endpoint:'ledger/register-view',companyId:co,canExport:allowed('report')&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='status'?label(v):v})}${allowed('voucher_approve')?`<label><input type="checkbox" name="signedEvidence" required/>${t('تحققت من التوقيع والمستند', 'I verified signature/evidence')}</label><button class="primary-btn">${t('اعتماد المحدد — معاينة', 'Approve selected — preview')}</button>`:''}</form>${preview && allowed('voucher_approve') ? `<section class="ld-confirm"><h3>${t('تأكيد الاعتماد النهائي', 'Final approval confirmation')}</h3><p>${preview.count} — ${Object.entries(preview.totals).map(([k, v]) => e(k) + ': ' + e(v)).join(' | ')}</p>${table(preview.vouchers, ['number', 'beneficiary', 'amount', 'currency'])}${btn('approval-confirm', t('تأكيد الاعتماد النهائي', 'Confirm final approval'))}</section>` : ''}`;
         if (tab === 'funds')
@@ -506,6 +511,7 @@
                 throw Error('loadDuesForSelectedCustomer');
             endpoint = 'collections';
             payload = { companyId: co, customerId: d.customerId, vehicleId: d.vehicleId || null, currency: d.currency, receivedOn: d.receivedOn, method: d.method, mode: d.mode, amount: d.amount, items: fd.getAll('selectedItem').map(id => ({ itemId: id, amount: fd.get('take-' + id) })), overridePriority: d.overridePriority, reason: d.reason || '' };
+            if(d.method==='cash'&&d.siteId)payload.siteId=d.siteId;
             if(context.targetInvoiceId)payload.targetInvoiceId=context.targetInvoiceId;
             if(d.useInvoiceAllocations){payload.allocations=fd.getAll('selectedInvoice').map(id=>({invoiceId:id,amount:fd.get('invoice-take-'+id)}));payload.mode='manual';delete payload.targetInvoiceId;}
             if(book.package?.approved['deposit-allocation']&&d.method==='cash'){
@@ -515,7 +521,7 @@
                 const itemId=!invoiceId&&directItems.length===1?directItems[0]:null;
                 const mode=invoiceId?'manual':d.mode;
                 if(mode==='manual'&&!invoiceId&&!itemId)throw Error('explicitAllocationRequired');
-                const requestData={companyId:co,customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,amount:d.amount,mode,
+                const requestData={companyId:co,...(d.siteId?{siteId:d.siteId}:{}),customerId:d.customerId,currency:d.currency,receivedOn:d.receivedOn,amount:d.amount,mode,
                     ...(mode==='manual'&&invoiceId?{invoiceId}:mode==='manual'?{itemId}:{})};
                 const plan=await api('collections/deposit-preview?'+new URLSearchParams(requestData));
                 if(L.units(plan.unallocated)>0n)throw Error(t('جزء من المبلغ لا يطابق المستحقات المختارة','Some cash does not match the selected dues')+' '+plan.unallocated);
@@ -527,6 +533,11 @@
                 payload.operationId = d.operationId;
             if (d.method === 'cheque')
                 payload.cheque = { bankAccountId: d.bankAccountId, number: d.chequeNumber, beneficiary: d.beneficiary, issuedOn: d.issuedOn, dueOn: d.dueOn };
+        }
+        if(key==='site'){
+            endpoint='custody/sites';
+            payload={...d,companyIds:fd.getAll('companyIds'),unitIds:fd.getAll('unitIds')};
+            if(!payload.substituteUntil)delete payload.substituteUntil;
         }
         if (key === 'route') {
             endpoint = 'custody/routes';
@@ -727,6 +738,79 @@
         if (refreshAfter)
             await refresh();
     }
+    function siteField(sites=[]){
+        return sites.length?[f('siteId','موقع القبض الفعلي للنقد','Actual cash collection site','select',
+            sites.find(x=>x.home)?.id||'',sites,false)]:[];
+    }
+    function bindCashSite(dialog,fixedCompanyId){
+        const company=dialog.querySelector('[name=companyId]');
+        const anchor=(company||dialog.querySelector('[name=receivedOn]')).closest('label');
+        const form=anchor.closest('form');
+        let version=0;
+        const loadSites=async()=>{
+            const id=fixedCompanyId||company.value,token=++version;
+            form.querySelector('[name=siteId]')?.closest('label')?.remove();
+            if(!id)return;
+            const actor=ABCentral.actor.id;
+            try{
+                const sites=await ABCentral.api('ledger/custody/sites?companyId='+encodeURIComponent(id));
+                if(token===version&&dialog.isConnected&&actor===ABCentral.actor?.id)
+                    anchor.insertAdjacentHTML('afterend',siteField(sites).map(x=>field(x,'pending')).join(''));
+            }catch(err){
+                const error=form.querySelector('[role=alert],[data-result]');
+                if(error&&token===version)error.textContent=message(err.message);
+            }
+        };
+        if(company)company.addEventListener('change',loadSites);
+        if(fixedCompanyId||company?.value)void loadSites();
+    }
+    function siteSetup(setup){
+        if(!setup)return '';
+        const latest=[...new Map(setup.assignments.map(a=>[a.siteId,a])).values()];
+        const boxes=(key,title,rows)=>'<fieldset class="full"><legend>'+title+'</legend>'+rows.map(r=>
+            '<label><input type="checkbox" name="'+key+'" value="'+e(r.id)+'"> '+e(r.name)+'</label>').join('')+'</fieldset>';
+        const person=id=>setup.people.find(x=>x.id===id)?.name||id;
+        const names=a=>a.companyIds.map(id=>setup.companies.find(x=>x.id===id)?.name||id).join(' · ');
+        return form('site',t('مواقع التحصيل ومسؤولو الإيداع','Collection sites and deposit officers'),[
+            ...(latest.length?[f('previousId','تحديث موقع قائم أو اتركه فارغاً لموقع جديد','Existing site or blank for new site','select','',latest,false)]:[]),
+            f('name','اسم موقع التحصيل','Collection site name'),
+            f('effectiveOn','سريان التكليف','Effective date','date',setup.date),
+            f('receiverId','مسؤول الاستلام والإيداع','Receiver and depositor','select','',setup.people),
+            f('substituteId','البديل المؤقت','Temporary substitute','select','',setup.people,false),
+            f('substituteUntil','آخر يوم للإنابة','Last day of substitution','date','',null,false)
+        ],t('حفظ التكليف','Save assignment'),null,
+            boxes('companyIds',t('الشركات المخدومة','Companies served'),setup.companies)+
+            boxes('unitIds',t('وحدات العمل التي تستخدم الموقع افتراضياً','Work units defaulting to this site'),setup.units)+
+            '<p class="full">'+t('اختر الشركات لتصفية المسؤولين حسب صلاحيات الاستلام والإيداع. يبدأ البديل يوم السريان. يحل التكليف الجديد محل السابق من تاريخه.','Choose companies to filter eligible receivers. Substitution starts on the effective date. A new assignment replaces the prior one from that date.')+'</p>'+
+            '<p class="full" role="alert" data-custody-form-error></p>')+
+            (latest.length?WorkspaceUI.responsiveTable([t('الموقع','Site'),t('الشركات','Companies'),t('السريان','Effective'),t('المسؤول','Receiver'),t('البديل حتى','Substitute until')],
+                setup.assignments.map(a=>[e(a.name),e(names(a)),e(a.effectiveOn),e(person(a.receiverId)),a.substituteId?e(person(a.substituteId)+' · '+a.substituteUntil):'—'])):'');
+    }
+    function bindSite(form){
+        const setup=book.custodyRouting.setup,controls=form.elements;
+        const filter=()=>{
+            const companies=new FormData(form).getAll('companyIds');
+            const people=setup.people.filter(x=>companies.every(id=>x.companies.includes(id)));
+            controls.receiverId.innerHTML=opts(people,controls.receiverId.value);
+            controls.substituteId.innerHTML=opts(people.filter(x=>x.id!==controls.receiverId.value),controls.substituteId.value);
+            controls.substituteUntil.required=!!controls.substituteId.value;
+        };
+        form.onchange=ev=>{
+            if(ev.target.name==='previousId'){
+                const a=setup.assignments.find(x=>x.id===ev.target.value);
+                controls.namedItem('name').readOnly=!!a;
+                controls.namedItem('name').value=a?.name||'';
+                for(const box of form.querySelectorAll('[type=checkbox]'))box.checked=!!a?.[box.name].includes(box.value);
+                controls.effectiveOn.value=setup.date;
+                controls.substituteUntil.value='';
+                filter();
+                controls.receiverId.value=a?.receiverId||'';
+                controls.substituteId.value='';
+            }
+            filter();
+        };
+        filter();
+    }
     function custodyPanel(){
         const routing=book.custodyRouting;
         const person=id=>book.users.find(user=>user.id===id)?.name||id;
@@ -745,7 +829,10 @@
         const receiver=recipients.find(row=>row.id===routing.receiverId);
         const identity='<p>'+e(t('المسلّم','Sender')+': '+person(routing.senderId))+'</p><p role="status">'+
             e(receiver?t('المستلم','Receiver')+': '+receiver.name:message(routing.reason))+'</p>';
-        const request=receiver?form('handover',t('طلب تسليم من عهدتي','Request handover from my custody'),[
+        const sites=routing.handoverSites||[];
+        const request=receiver||sites.length?form('handover',t('طلب تسليم من عهدتي','Request handover from my custody'),[
+            ...(sites.length?[f('siteId','موقع القبض أو اتركه فارغاً للعهدة القديمة','Cash site or blank for legacy custody','select',
+                sites.find(x=>routing.balances.some(r=>r.siteId===x.id&&!r.depositable)&&x.receiverId!==routing.senderId)?.id||sites.find(x=>x.home)?.id||sites[0].id,sites,false)]:[]),
             f('kind','وسيلة التسليم','Handover method','select','cash',choice(['cash','cheque'])),
             f('amount','مبلغ التسليم','Handover amount'), f('currency','العملة','Currency','text','AED')
         ],t('إرسال طلب التسليم','Send handover request'),'hand_over',
@@ -756,9 +843,9 @@
             '<p>'+t('تُسوّى من ملف المركبة. لا تدخل ضمن مبالغ تحصيل العملاء.','Settle from the vehicle record. These balances are separate from customer collections.')+'</p>'+
             WorkspaceUI.responsiveTable(headers,held.map(x=>[e(t(x.receiverAr,x.receiverEn)||'—'),e(t(company?.arabicName,company?.englishName)||companyName),e(x.requestNumber),
               '<bdi>'+e(x.reference)+'</bdi>','<bdi>'+e(WorkspaceUI.formatNumber(x.amount)+' '+x.currency)+'</bdi>']))+'</section>':'';
-        return financing+table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
+        return financing+siteSetup(routing.setup)+table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
             (allowed('configure')?table(routeRows,['company','sender','receiver','effective_on','until_on','status']):'')+
-            (allowed('hand_over')?identity+request:'')+
+            (allowed('hand_over')?(sites.length?'':identity)+request:'')+
             (allowed('deposit')?btn('tab',t('انتقل إلى الإيداعات','Go to deposits'),'deposits'):'')+
             table(book.finance_custody_transfers,['requestNumber','requestCreatedTime','receiptConfirmedTime','receiver','amount','actual','currency','status'],
                 row=>btn('handover-details',t('عرض الطلب','View request'),row.id)+
@@ -770,7 +857,7 @@
         const companyId=co,sender=book.custodyRouting.senderId,key=actor+':'+co;
         const button=form.querySelector('[type=submit]'),status=form.querySelector('[data-custody-form-error]');
         const blocker=form.querySelector('[data-handover-blocker]');
-        const controls=[form.elements.amount,form.elements.currency,form.elements.kind];
+        const controls=[form.elements.amount,form.elements.currency,form.elements.kind,form.elements.siteId].filter(Boolean);
         let operation=handoverAttempts.get(key),saving=false;
         const showBlocker=id=>{
             blocker.replaceChildren();
@@ -783,15 +870,26 @@
         };
         const update=()=>{
             const currency=form.elements.currency.value.trim().toUpperCase(),kind=form.elements.kind.value;
-            const total=book.custody.filter(r=>r.holder_id===sender&&r.currency===currency&&r.kind===kind).reduce((sum,r)=>sum+L.units(r.amount),0n);
+            const site=kind==='cash'&&book.custodyRouting.handoverSites?.find(x=>x.id===form.elements.siteId?.value);
+            const receiver=site?site.receiverId:book.custodyRouting.receiverId;
+            const labelNode=form.elements.siteId?.closest('label');
+            if(labelNode)labelNode.hidden=kind!=='cash';
+            const own=receiver===sender;
+
+            const total=kind==='cash'&&book.custodyRouting.handoverSites?.length?
+                book.custodyRouting.balances.filter(r=>r.currency===currency&&r.siteId===(site?.id||null)).reduce((n,r)=>n+L.units(r.amount),0n):
+                book.custody.filter(r=>r.holder_id===sender&&r.currency===currency&&r.kind===kind).reduce((sum,r)=>sum+L.units(r.amount),0n);
+            const noLegacyCash=kind==='cash'&&book.custodyRouting.handoverSites?.length&&!site&&!total;
+            button.disabled=!operation&&(!receiver||own||!!noLegacyCash);
             const open=book.finance_custody_transfers.filter(r=>r.sender_id===sender&&r.currency===currency&&r.status==='Pending');
-            const pending=open.filter(r=>r.kind===kind).reduce((sum,r)=>sum+L.units(r.amount),0n);
-            form.querySelector('[data-handover-balance]').textContent=[
+            const pending=open.filter(r=>r.kind===kind&&(!book.custodyRouting.handoverSites?.length||(r.details?.siteId||null)===(site?.id||null))).reduce((sum,r)=>sum+L.units(r.amount),0n);
+            form.querySelector('[data-handover-balance]').textContent=(own?t('أودع تحصيلاتك مباشرة من الإيداعات','Deposit your own collections directly'):
+                receiver?t('المستلم','Receiver')+' '+(book.users.find(u=>u.id===receiver)?.name||receiver):message(site?'siteReceiverDenied':'custodyRouteRequired'))+' · '+[
                 [t('إجمالي العهدة','Total custody'),total],[t('قيد التسليم','Pending handover'),pending],
                 [t('المتاح','Available'),total>pending?total-pending:0n]
             ].map(([label,amount])=>label+' '+WorkspaceUI.formatNumber(L.money(amount))+' '+currency).join(' · ');
             showBlocker(operation?null:open[0]?.id);
-            return open[0];
+            return open[0]||own||!receiver||noLegacyCash;
         };
         const uncertain=()=>{status.textContent=t('لم يتأكد إرسال الطلب. أعد المحاولة للتحقق من الطلب نفسه.','Request unconfirmed. Retry to verify the same request.');};
         if(operation){
@@ -800,6 +898,7 @@
         }
         update();
         form.oninput=()=>{status.textContent='';update();};
+        form.onchange=update;
         form.onsubmit=async event=>{
             event.preventDefault();
             if(saving)return;
@@ -807,7 +906,8 @@
             if(!operation){
                 const {amount,currency,kind}=serialize(form);
                 if(!/^\d{1,15}(\.\d{1,3})?$/.test(amount)||L.units(amount)<=0n){status.textContent=message('invalidAmount');return;}
-                operation={companyId,currency:currency.trim().toUpperCase(),kind,amount:L.money(L.units(amount)),requestId:crypto.randomUUID()};
+                const siteId=kind==='cash'&&form.elements.siteId?.value;
+                operation={companyId,...(siteId?{siteId,receiverId:book.custodyRouting.handoverSites.find(x=>x.id===siteId).receiverId}:{}),currency:currency.trim().toUpperCase(),kind,amount:L.money(L.units(amount)),requestId:crypto.randomUUID()};
             }
             const attempt=operation,wasUncertain=handoverAttempts.has(key);
             handoverAttempts.set(key,attempt);
@@ -1060,6 +1160,7 @@
         const dialog=collectionDialog(paymentTitle()+' · '+first.customerName+' · '+nameOf(state,first.companyId)+' · '+first.currency,
             `<form class="form-grid ld-form" data-cr-payment>
              <label>${t('المبلغ المقبوض','Amount received')}<input class="input" name="amount" inputmode="decimal" required></label>
+             ${siteField(state.data.collectionSites?.[first.companyId]).map(x=>field(x,'cr')).join('')}
              ${field(f('receivedOn','تاريخ القبض','Receipt date','date',now()),'cr')}
              ${field(f('method','وسيلة الدفع','Payment method','select','cash',choice(['cash','cheque','transfer'])),'cr')}
              ${state.data.deferredCompanies?.includes(first.companyId)?'<p class="full">'+t('النقد يُسجّل في العهدة ويُخصم من الفاتورة بعد تأكيد الإيداع.','Cash is held in custody and applied only after deposit confirmation.')+'</p>':''}
@@ -1124,7 +1225,7 @@
                 !confirm(t('هل استلمت المبلغ النقدي فعليًا؟','Did you actually receive the cash?')))return;
             const vehicle=rows.every(row=>row.vehicleId===first.vehicleId)?first.vehicleId:null;
             const payload=pending?.payload||{companyId:first.companyId,customerId:first.customerId,vehicleId:vehicle,currency:first.currency,
-                amount:d.amount,receivedOn:d.receivedOn,method:d.method,
+                amount:d.amount,receivedOn:d.receivedOn,method:d.method,...(d.method==='cash'&&d.siteId?{siteId:d.siteId}:{}),
                 overridePriority:d.overridePriority,reason:d.reason||'',
                 ...(invoiceId?{allocations:[{invoiceId,amount:L.money(units(d.amount))}]}:{
                     groups:grouped.flatMap(({row},i)=>units(inputs[i].value)>0n?
@@ -1339,6 +1440,7 @@
         document.querySelectorAll('[data-ld-form]').forEach(form => {
             if(form.dataset.ldForm==='handover'){bindHandover(form);return;}
             if(form.dataset.ldForm==='invoice'){bindManualInvoice(form);return;}
+            if(form.dataset.ldForm==='site')bindSite(form);
             if(form.dataset.ldForm==='route'){
                 const filter=()=>{
                     const sender=form.elements.senderId.value,receiver=form.elements.receiverId,substitute=form.elements.substituteId;
@@ -1660,13 +1762,14 @@
         ],async(d,key)=>{
             if(actor!==ABCentral.actor?.id)throw Error('staleSession');
             const input={...d,currency:'AED',receivedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())};
-            for(const k of ['invoiceId','itemId'])if(!input[k])delete input[k];
+            for(const k of ['invoiceId','itemId','siteId'])if(!input[k])delete input[k];
             const plan=await ABCentral.api('ledger/collections/deposit-preview?'+new URLSearchParams(input));
             if(L.units(plan.unallocated)>0n)throw Error(t('لم يمكن تخصيص كامل المبلغ','The full amount could not be allocated'));
             if(!confirm(t('هل استلمت النقد؟ راجع اختيارك قبل تسجيله في العهدة.','Did you receive the cash? Review the allocation before recording custody.')+
                 '\n'+plan.receipts.map(row=>'#'+row.invoiceNumber+' · '+WorkspaceUI.formatNumber(row.amount)+' AED').join('\n')))throw Error(t('لم يُسجل القبض','Cash was not recorded'));
             await ABCentral.api('ledger/collections/deposit-pending','POST',{...input,digest:plan.digest,actualCashReceived:true},key);
         });
+        bindCashSite(editor);
         const more=document.createElement('button');
         more.className='secondary-btn';more.type='button';
         more.textContent=t('تسليم أو استلام العهدة','Hand over or receive custody');
@@ -1692,7 +1795,7 @@
               ${row.accounts.length?`<button class="secondary-btn" data-hold="${index}">${t('إيداع','Enter deposit')}</button>`:''}</section>`).join('')}
             ${data.pending.map((row,index)=>`<p>${e(names.get(row.company_id)||row.company_id)} · ${e(WorkspaceUI.formatNumber(row.amount))} ${e(row.currency)}
                 <button class="secondary-btn" data-pending-hold="${index}">${t('تحقق وأغلق الإيداع','Verify and close deposit')}</button></p>`).join('')}
-            ${handovers.outgoing.map((row,index)=>`<p>${e(names.get(row.company_id)||row.company_id)} · ${e(WorkspaceUI.formatNumber(row.amount))} AED
+            ${handovers.outgoing.map((row,index)=>`<p>${e(row.siteName||'')} ${e(names.get(row.company_id)||row.company_id)} · ${e(WorkspaceUI.formatNumber(row.amount))} AED
                 <button class="secondary-btn" data-handover="${index}">${t('طلب تسليم العهدة','Request handover')}</button></p>`).join('')}
             ${handovers.incoming.map((row,index)=>`<p>${e(names.get(row.company_id)||row.company_id)} · ${e(WorkspaceUI.formatNumber(row.amount))} ${e(row.currency)}
                 <button class="secondary-btn" data-receive-hold="${index}">${t('تأكيد الاستلام','Confirm receipt')}</button></p>`).join('')}
@@ -1702,7 +1805,7 @@
             const row=handovers.outgoing[Number(control.dataset.handover)];
             CenterForms.form(t('تسليم العهدة','Hand over custody'),[{name:'amount',ar:'المبلغ',en:'Amount',value:row.amount}],
                 async(d,key)=>{guard();await ABCentral.api('ledger/custody/handovers','POST',{
-                    companyId:row.company_id,receiverId:row.receiver_id,currency:'AED',amount:d.amount,
+                    companyId:row.company_id,siteId:row.siteId,receiverId:row.receiver_id,currency:'AED',amount:d.amount,
                 },key);guard();dialog.remove();await openHeldDeposits();});
         };
         for(const control of dialog.querySelectorAll('[data-receive-hold]'))control.onclick=()=>{
@@ -1766,7 +1869,7 @@
         if(receiverId)setup.elements.holderId.value=receiverId;
         setup.elements.namedItem('name').focus();
     }
-    root.LedgerUI = {openCashFund,openAgentInvoice:async(context)=>{
+    root.LedgerUI = {bindCashSite,openCashFund,openAgentInvoice:async(context)=>{
         let row;
         try{row=await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id}));}
         catch(error){if(error.message!=='notFound'||!context.invoice)throw error;row=context.invoice;}
