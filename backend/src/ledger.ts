@@ -3,7 +3,7 @@ import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
 import {centralCashDeposit,centralCashFund,designateCentralCashFund,postCentralCashDeposit} from './central-cash-fund.js';
-import {applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
+import {checkFundLimits,fundLimits,applyGroupCashFunds,groupCashFundView,lockCashFunds,retryTrackedCompanyCashFund} from './group-cash-funds.js';
 import {collectionTaskGrant} from './collector-access.js';
 import {canTrackCollections,collectionAccountsReady,closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
@@ -33,7 +33,8 @@ import {createFinancialVoucher} from './ledger-domain.js';
 import { L, P, ledgerRights, need, ready, company, open, event, notify, fact, config, chart, resolve, item, line, journal, post, reverse, evidence, balance, invoices, customer, invoice, linkInvoice, custody, move, moveAmount, bankPosting, allocateReceipt, postReceipt } from './ledger-domain.js';
 const accountNature = z.enum(['asset', 'liability', 'equity', 'income', 'expense']);
 // A capital receipt can take cash above the internal target. No refill is due then.
-function refillDue(ceiling:string,posted:bigint){
+function refillDue(ceiling:string|null,posted:bigint){
+    if(ceiling==null)return null;
     const gap=L.units(ceiling)-posted;
     return L.money(gap>0n?gap:0n);
 }
@@ -240,7 +241,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         for (const f of out.finance_funds) {
             f.balance = L.money(await balance(c, f.chart_id));
             f.refill = refillDue(f.ceiling,L.units(f.balance));
-            f.needsRefill = L.units(f.balance) < L.units(f.threshold);
+            f.needsRefill = f.threshold!=null && L.units(f.balance) < L.units(f.threshold);
         }
         requireOk(out.receipts.length<=20000,422,'registerTooLarge');out.complete=true;return out;
 }
@@ -1534,12 +1535,13 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {id:await centralCashDeposit(c,cipher,m,s,d)};
     }));
     app.post('/api/ledger/funds', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ companyId: id, name: text, kind: z.enum(['cash', 'petty']), holderId: id, chartId: id, currency, ceiling: positive.default('1000'), threshold: money.default('200'), openingBalance: money.default('0'), openingEquityId: opt, effectiveOn: day }).strict().parse(req.body);
+        const d = z.object({ companyId: id, name: text, kind: z.enum(['cash', 'petty']), holderId: id, chartId: id, currency, ...fundLimits, openingBalance: money.default('0'), openingEquityId: opt, effectiveOn: day }).strict().parse(req.body);
         need(m, 'fund_manage', d.companyId);
         if(d.kind==='cash')await lockCashFunds(c,d.companyId,d.currency);
         requireOk(m.state.users.some((u: any) => u.id === d.holderId && u.status === 'Active'), 422, 'invalidReference');
         const account = await chart(c, d.companyId, d.currency, d.chartId, 'asset');
-        requireOk(L.units(d.threshold) <= L.units(d.ceiling) && L.units(d.openingBalance) <= L.units(d.ceiling), 422, 'amountMismatch');
+        await checkFundLimits(c,d);
+        requireOk(d.ceiling===null || L.units(d.openingBalance) <= L.units(d.ceiling), 422, 'amountMismatch');
         const key = randomUUID();
         await c.query('insert into ab.finance_funds(id,tenant_id,company_id,name,kind,holder_id,chart_id,currency,ceiling,threshold,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [key, s.tenant_id, d.companyId, d.name, d.kind, d.holderId, d.chartId, d.currency, d.ceiling, d.threshold, s.user_id]);
         if (L.units(d.openingBalance)) {
@@ -1561,11 +1563,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const key = await journal(c, cipher, s, f.company_id, d.effectiveOn, f.currency, 'petty:' + req.headers['idempotency-key'], [line(expense, L.units(d.amount)), line(cash, -L.units(d.amount))], { fundId: f.id, ...d });
         await recordFinancialDocument(c,cipher,s,f.company_id,key,'PV',{sourceKind:'cash_journal',fundId:f.id});
         const remaining = await balance(c, f.chart_id);
-        if (remaining < L.units(f.threshold))
+        if (f.threshold!=null && remaining < L.units(f.threshold))
             await notify(c, s, f.company_id, f.id, 'ledger:refill', 'refill:' + key);
         return { id: key, balance: L.money(remaining), refill: refillDue(f.ceiling,remaining) };
     }));
-    app.post('/api/ledger/funds/:id/refill', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ sourceFundId: id, amount: positive, effectiveOn: day, reason: text }).strict().parse(req.body), f = (await c.query('select * from ab.finance_funds where id=$1', [id.parse(req.params.id)])).rows[0], source = (await c.query('select * from ab.finance_funds where id=$1', [d.sourceFundId])).rows[0]; requireOk(f && source && source.id !== f.id && source.company_id === f.company_id && source.currency === f.currency, 422, 'invalidReference'); need(m, 'fund_manage', f.company_id); await c.query('select id from ab.finance_funds where id=any($1::uuid[]) order by id for update',[[f.id,source.id]]); const remaining = await balance(c, f.chart_id), available = await balance(c, source.chart_id); requireOk(L.units(d.amount) === L.units(f.ceiling) - remaining && available >= L.units(d.amount), 422, 'amountMismatch'); return { id: await journal(c, cipher, s, f.company_id, d.effectiveOn, f.currency, 'refill:' + req.headers['idempotency-key'], [line(await chart(c, f.company_id, f.currency, f.chart_id), L.units(d.amount)), line(await chart(c, f.company_id, f.currency, source.chart_id), -L.units(d.amount))], { ...d, fundId: f.id, expense: false }) }; }));
+    app.post('/api/ledger/funds/:id/refill', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ sourceFundId: id, amount: positive, effectiveOn: day, reason: text }).strict().parse(req.body), f = (await c.query('select * from ab.finance_funds where id=$1', [id.parse(req.params.id)])).rows[0], source = (await c.query('select * from ab.finance_funds where id=$1', [d.sourceFundId])).rows[0]; requireOk(f && source && source.id !== f.id && source.company_id === f.company_id && source.currency === f.currency, 422, 'invalidReference'); need(m, 'fund_manage', f.company_id); await c.query('select id from ab.finance_funds where id=any($1::uuid[]) order by id for update',[[f.id,source.id]]); const remaining = await balance(c, f.chart_id), available = await balance(c, source.chart_id); requireOk(f.ceiling!=null,422,'fundTargetRequired'); requireOk(L.units(d.amount) === L.units(f.ceiling) - remaining && available >= L.units(d.amount), 422, 'amountMismatch'); return { id: await journal(c, cipher, s, f.company_id, d.effectiveOn, f.currency, 'refill:' + req.headers['idempotency-key'], [line(await chart(c, f.company_id, f.currency, f.chart_id), L.units(d.amount)), line(await chart(c, f.company_id, f.currency, source.chart_id), -L.units(d.amount))], { ...d, fundId: f.id, expense: false }) }; }));
     app.post('/api/ledger/journals', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, currency, effectiveOn: day, reason: text, costCentreId: id.optional(), lines: z.array(z.object({ chartId: id, debit: money, credit: money }).strict()).min(2).max(100) }).strict().parse(req.body); need(m, 'journal_create', d.companyId); return { id: await journal(c, cipher, s, d.companyId, d.effectiveOn, d.currency, 'manual:' + req.headers['idempotency-key'], d.lines.map(l => ({ ...l, companyId: d.companyId, currency: d.currency })), { reason: d.reason, manual: true, ...(d.costCentreId ? {costCentre:await costCentreSnapshot(c,cipher,d.companyId,d.costCentreId)} : {}) }, false) }; }));
     app.post('/api/ledger/journals/:id/post', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_journals where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'journal_approve', r.company_id);independentReview(m,s,r);
         if(r.source_key?.startsWith('central-cash-deposit:')){

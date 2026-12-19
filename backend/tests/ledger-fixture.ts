@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { vehicleFixture } from './vehicle-fixture.js';
-export async function ledgerFixture(communicationSandbox = false) {
+export async function ledgerFixture(communicationSandbox = false, {optionalFundLimits=true}={}) {
     const f = await vehicleFixture(true, communicationSandbox);
     await f.admin.query(await readFile('supabase/proposed/012_financial_management.sql', 'utf8'));
+    if(optionalFundLimits) await f.admin.query(await readFile('backend/review/optional-fund-limits.sql','utf8'));
     const date = '2026-01-05', accounts: any = {};
     for (const [code, kind] of [['ar', 'asset'], ['income', 'income'], ['expense', 'expense'], ['payable', 'liability'], ['custody', 'asset'], ['cheques', 'asset'], ['credit', 'liability'], ['equity', 'equity'], ['cash', 'asset'], ['petty', 'asset'], ['work', 'liability'], ['duefrom', 'asset'], ['dueto', 'liability']]) {
         const a = await f.req('POST', '/api/ledger/accounts', { code, nameAr: 'حساب اختبار ' + code, nameEn: 'Synthetic ' + code, kind, companyIds: [f.co1, f.co2], currency: 'AED', eliminate: code.startsWith('due') });

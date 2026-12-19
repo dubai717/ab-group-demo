@@ -70,7 +70,7 @@ export async function postCentralCashDeposit(c:any,m:any,j:any,data:any){
  requireOk(fund?.id===data.fundId&&fund.company_id===j.company_id,409,'fundScopeDenied');
  await evidence(c,m,j.company_id,data.documentVersionId);
  const amount=L.units(data.amount);
- requireOk(await balance(c,fund.chart_id)+amount<=L.units(fund.ceiling),422,'amountMismatch');
+ if(fund.ceiling!=null)requireOk(await balance(c,fund.chart_id)+amount<=L.units(fund.ceiling),422,'amountMismatch');
  const source=await chart(c,j.company_id,j.currency,data.sourceId);
  if(source.kind==='asset')requireOk(await balance(c,source.id)>=amount,422,'insufficientFund');
 }
