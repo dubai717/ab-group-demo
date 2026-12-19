@@ -29,6 +29,21 @@ assert.equal(f.origin,'http://127.0.0.1:3631');
   await p.selectOption('#permission-context',f.unitId);
   assert.equal(await p.locator('#permission-user option[value="'+f.user.id+'"]').count(),1);
   console.log('PASS AB-011 primary and additional HR unit filters');
+  // Synthetic preview only. No template apply request.
+  await p.route('**/api/job-permission-templates/plan',route=>route.fulfill({json:{
+   planHash:'0'.repeat(64),employees:[{name:'Synthetic preview',userId:f.user.id,
+    add:[f.companyId,f.otherCompany].map(companyId=>({companyId,action:'bank_create'})),
+    revoke:[{companyId:f.otherCompany,action:'bank_edit'}]}]
+  }}));
+  await p.click('[data-job-templates]');
+  await p.click('[data-job-template-form] [type=submit]');
+  const impact=p.locator('[data-job-template-affected] details');
+  await impact.locator('summary').click();
+  assert.equal(await impact.locator('li').count(),2);
+  assert.match(await impact.innerText(),/\+2 \/ −1/);
+  await p.click('[data-job-template-cancel]');
+  await p.click('[data-job-close]');
+  console.log('PASS AB-014 grouped two-company preview');
   await p.click('[data-page=personnel]');
   await p.click('[data-hr=departments]');
   await p.locator('[data-hr=department-open][data-id="'+f.groupId+'"]').evaluate(el=>el.click());
