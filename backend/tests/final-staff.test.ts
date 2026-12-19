@@ -15,8 +15,13 @@ test('AB-003: confirmed archive is owner only, preserves history and blocks link
   assert.equal((await archive(free)).state,'Inactive');
   await archive(free,409);
   const sample=await create();
+  await f.login(user.username,user.password);
+  await f.req('POST',base+'/'+sample.id+'/archive',{number:sample.number,revision:1,confirm:true,reason:'test'},403);
+  await f.login();
   await f.req("POST",base+"/"+sample.id+"/archive",{number:sample.number,revision:1,confirm:true,reason:"test"});
-  assert.equal((await f.admin.query("select * from ab.hr_terminations where employee_id=$1",[sample.id])).rowCount,0);
+  assert.equal((await f.admin.query("select * from ab.hr_terminations where employee_id in ($1,$2)",[sample.id,free.id])).rowCount,0);
+  assert.equal((await f.req('GET',base+'/'+sample.id)).state,'Inactive');
+  assert.equal((await f.admin.query("select * from ab.hr_audit_events where employee_id=$1 and kind='employee_archived'",[sample.id])).rowCount,1);
   assert.equal((await f.req('GET',base+'/'+free.id)).state,'Inactive');
   assert.equal((await f.admin.query("select * from ab.hr_audit_events where employee_id=$1 and kind='employee_archived'",[free.id])).rowCount,1);
  }finally{await f.close();}
