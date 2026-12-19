@@ -102,7 +102,7 @@ export function registerPersonnelDirectory(app:any,route:any,cipher:any){
   requireOk(m.actor.roleId==='owner',403,'ownerOnly');
   const key=id.parse(req.params.id);
   const d=z.object({revision:z.number().int().positive(),number:z.string().regex(/^\d+$/),
-    reason:z.enum(['duplicate']),confirm:z.literal(true)}).strict().parse(req.body);
+    reason:z.enum(['duplicate','test']),confirm:z.literal(true)}).strict().parse(req.body);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['employee-supervision']);
   const row=(await c.query('select * from ab.hr_employees where id=$1 for update',[key])).rows[0];
   requireOk(row&&row.revision===d.revision&&String(row.employee_number)===d.number,409,'revisionConflict');
