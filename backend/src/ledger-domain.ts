@@ -20,6 +20,7 @@ export const L: {
     canReport: (kind:string,has:(right:string)=>boolean)=>boolean;
     balanced: (v: any) => boolean;
     distribute: (v: any, i: any) => any;
+    sensitiveReports: string[];
     nextWorkingDay: (...v: any[]) => string;
     cardPhase: (...v: any[]) => string;
     taxPortion: (g: bigint, t: bigint, cg: bigint, ct: bigint, a: bigint) => bigint;
