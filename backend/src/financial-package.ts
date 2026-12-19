@@ -2,7 +2,7 @@ import {latestClosedDubaiMonth,planMonthlyFollowup} from './monthly-followup.js'
 import {registerCostCentres,costCentres} from './cost-centres.js';
 import {registerCompanyTaxPreparation,companyTaxDraft} from './company-tax-preparation.js';
 import {vehicleFollowupPlan} from './vehicle-followup-policy.js';
-import {financeRight} from './finance.js';
+import {financeRight,operationalRefsSql} from './finance.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { requireOk, sha } from './core.js';
@@ -272,7 +272,7 @@ async function discountPage(c: any, companyId: string, page: number) {
 }
 
 async function paymentPage(c:any,m:any,co:string,page:number){
- const includeBank=financeRight(m,'finance_view',co)&&m.bank.can('view',co),sources="with sources as(select to_jsonb(v)||jsonb_build_object('source_kind','voucher','number',v.number::text,'amount',v.amount::text) document from ab.finance_vouchers v where v.company_id=$1 and to_jsonb(v)->>'contracting_company_id' is null union all select to_jsonb(j)||jsonb_build_object('source_kind','cash_journal','number',null,'journal_number',j.number::text,'issued_on',j.effective_on,'amount',(select sum(e.debit)::text from ab.finance_entries e where e.journal_id=j.id)) document from ab.finance_journals j where j.company_id=$1 and j.status='Posted' and j.source_key like 'petty:%' union all select to_jsonb(o)||jsonb_build_object('source_kind','bank_operation','number',o.reference,'issued_on',o.effective_on,'amount',o.amount::text) document from ab.finance_operations o where o.company_id=$1 and $2::boolean and o.kind='payment' and not exists(select 1 from ab.finance_vouchers v where v.company_id=o.company_id and (v.operation_id=o.id or v.cheque_id=o.cheque_id))) ";
+ const includeBank=financeRight(m,'finance_view',co)&&m.bank.can('view',co),sources="with sources as(select to_jsonb(v)||jsonb_build_object('source_kind','voucher','number',v.number::text,'amount',v.amount::text) document from ab.finance_vouchers v where v.company_id=$1 and to_jsonb(v)->>'contracting_company_id' is null union all select to_jsonb(j)||jsonb_build_object('source_kind','cash_journal','number',null,'journal_number',j.number::text,'issued_on',j.effective_on,'amount',(select sum(e.debit)::text from ab.finance_entries e where e.journal_id=j.id)) document from ab.finance_journals j where j.company_id=$1 and j.status='Posted' and j.source_key like 'petty:%' union all select to_jsonb(o)||jsonb_build_object('source_kind','bank_operation','number',o.reference,'issued_on',o.effective_on,'amount',o.amount::text) document from ab.finance_operations o where o.company_id=$1 and $2::boolean and o.kind='payment' "+(financeRight(m,'finance_sensitive',co)?'':' and '+operationalRefsSql)+" and not exists(select 1 from ab.finance_vouchers v where v.company_id=o.company_id and (v.operation_id=o.id or v.cheque_id=o.cheque_id))) ";
  const args=[co,includeBank],count=Number((await c.query(sources+'select count(*) n from sources',args)).rows[0].n),rows=(await c.query(sources+"select document from sources order by (document->>'created_at')::timestamptz desc,document->>'id' limit 100 offset $3",[...args,page*100])).rows.map((r:any)=>r.document);return{count,rows};
 }
 

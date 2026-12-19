@@ -76,7 +76,13 @@ test('manual statement review blocks unexplained differences, deduplicates uploa
  }finally{await f.close();}});
 test('new rights are opt-in, company scoped, separate from approval and do not expose personal profiles; RLS denies unscoped reads',async()=>{const f=await setup();try{
  const user=await f.employee('limited');await f.grant(user.user,'bank_view');await f.grant(user.user,'finance_view');await f.grant(user.user,'finance_create');const op=await f.operation();
+ const confidential=await f.operation({integrationRefs:{investorAgreementId:randomUUID()}});
+ assert.ok((await f.work()).operations.some((r:any)=>r.id===confidential.id));
  await f.login(user.username,user.password);const work=await f.work();assert.deepEqual(work.companies.map((c:any)=>c.id),[f.co1]);await f.approve(op.id,{revision:1},403);
+ assert.ok(work.operations.some((r:any)=>r.id===op.id));
+ assert.ok(!work.operations.some((r:any)=>r.id===confidential.id));
+ const register=(await f.request('GET','/api/finance/register?kind=operations&companyId='+f.co1)).json();
+ assert.ok(!JSON.stringify(register).includes(confidential.id));
  await f.request('POST','/api/finance/chart',{companyId:f.co1,code:'DENY',nameAr:'x',nameEn:'x',kind:'asset',currency:'AED'},403);
  await f.request('GET','/api/finance/report?companyId='+f.co1+'&format=excel',undefined,403);
  const bootstrap=(await f.request('GET','/api/bootstrap')).json();assert(!bootstrap.users.some((u:any)=>u.id===f.org.user));
