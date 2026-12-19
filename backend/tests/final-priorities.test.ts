@@ -37,7 +37,32 @@ test('AB-020 per-vehicle manual, extra credit and automatic priority without rew
   assert.equal(Number(await paid(one.id)),10);
   assert.equal(Number(await paid(three.id)),60);
   assert.equal(Number(await paid(two.id)),0);
-  await policy(true,[loan],2);
+  // Hold a concurrent policy transaction while a real receipt waits for its revision.
+  const key='financial-package-v1:priority:'+co+':current';
+  const cipher=security(f.secret.key);
+  const gate=await f.admin.connect();
+  let stale;
+  try{
+   await gate.query('begin');
+   await gate.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[f.org.tenant+':priority:'+co]);
+   async function queued(n:number){
+    for(let i=0;i<100;i++){
+     const q=await gate.query(`select count(*) from pg_locks w join pg_locks h using(locktype,database,classid,objid,objsubid)
+      where h.pid=pg_backend_pid() and h.locktype='advisory' and h.granted and not w.granted`);
+     if(Number(q.rows[0].count)===n)return;
+     await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    assert.fail('expected '+n+' priority lock waiters');
+   }
+   const old=cipher.open((await gate.query('select value from ab.settings where key=$1',[key])).rows[0].value.cipher);
+   assert.equal(old.revision,2);
+   await gate.query('update ab.settings set value=$1 where key=$2',[{cipher:cipher.seal({...old,revision:3,itemIds:[loan]})},key]);
+   stale=post({amount:'20',priorityRevision:2,vehicleAmounts:[{vehicleId:b,amount:'20'}]},409);
+   await queued(1);
+   await gate.query('commit');
+  }finally{await gate.query('rollback');gate.release();}
+  await stale;
+  assert.equal(Number(await paid(two.id)),0);
   await post({amount:'20',priorityRevision:2,vehicleAmounts:[{vehicleId:b,amount:'20'}]},409);
   await post({amount:'20',priorityRevision:3,vehicleAmounts:[{vehicleId:b,amount:'20'}]});
   assert.equal(Number(await paid(two.id)),20);
