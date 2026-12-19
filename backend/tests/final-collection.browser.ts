@@ -1,0 +1,93 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {businessCentersFixture} from './business-centers-fixture.js';
+import {today} from '../src/vehicle-domain.js';
+import {build} from '../src/app.js';
+const f=await businessCentersFixture();
+const origin='http://127.0.0.1:3670';
+const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
+try{
+ const server=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=> 'clean'});
+ await server.listen({host:'127.0.0.1',port:3670});
+ try{
+  const bank=await f.bank();await f.bill("1000");await f.bill("150",f.items.commission);
+  const p=await browser.newPage();
+  p.setDefaultTimeout(16000);
+  p.on("pageerror",e=>console.log("JS",e.message));p.on("response",r=>{if(r.status()>=400)console.log("HTTP",r.url().split("?")[0],r.status());});
+  await p.goto(origin);
+  await p.fill('#username',f.username);
+  await p.fill('#password',f.password);
+  await p.click('#login-form [type=submit]');
+  await p.locator('.stats-grid').waitFor();
+  await p.locator('[data-page=financialManagement]').evaluate(el=>(el as HTMLElement).click());
+  await p.selectOption('#ld-company',f.co1);
+  const tab=async(id:string)=>{const el=p.locator('.ld-navigation [data-ld=tab][data-id="'+id+'"]');await el.click();await p.locator('.ld-navigation [aria-current=true][data-id="'+id+'"]').waitFor();};
+  const checked=async(selector:string)=>{const el=p.locator(selector);await el.waitFor();console.log(selector,await el.evaluate(x=>[x.scrollWidth,x.clientWidth]));assert.ok(await el.evaluate(x=>x.scrollWidth<=x.clientWidth+2),selector+' overflow');return el;};
+  for(const [lang,width] of [['en',390],['ar',1366]] as const){
+   await p.setViewportSize({width,height:960});
+   await p.evaluate(lang=>(window as any).setLocale(lang),lang);
+   await tab('priorities');
+   const priority=await checked('#fp-priority');
+   const first=priority.locator('tbody tr').first();
+   const before=await first.getAttribute('data-item');
+   await first.locator('[data-fp=down]').click();
+   assert.notEqual(await first.getAttribute('data-item'),before);
+   await priority.screenshot({path:'work/priority-'+lang+'.png'});
+   await tab('setup');
+   await p.click('[data-fp=new-item]');
+   const box=p.locator('dialog[open] [name=refundable]');
+   const original=await p.locator("dialog[open] input[type=checkbox]:checked").evaluateAll(els=>els.map((x:any)=>x.name));
+   await box.check();
+   assert.ok(await p.locator('dialog[open] [name=payment]').isChecked());
+   await box.uncheck();for(const name of ["invoice","receipt","payment"])await p.locator("dialog[open] [name="+name+"]").setChecked(original.includes(name));
+   await p.locator('dialog[open] [data-cancel]').click();
+   await tab('collect');
+   await p.locator('[data-cr=pay]').first().click();
+   const pay=await checked('[data-cr-payment]');
+   assert.equal(await pay.locator('[name=mode],[name=overridePriority]').count(),0);
+   await pay.locator('[name=amount]').fill('3000');
+   const groups=pay.locator('[name^="allocation-"]');
+   assert.equal(await groups.count(),2);
+   for(const input of await groups.all()){
+    assert.equal(await input.inputValue(),'');
+    const text=await input.locator('..').innerText();
+    await input.fill(text.includes('150')?'150':'1000');
+   }
+   await pay.locator('[data-refund-fields] summary').click();
+   await pay.locator('[name=refundItemId]').selectOption(f.items.work_amount);
+   await pay.locator('[name=refundAmount]').fill('1850');
+   await pay.locator('[name=method]').selectOption('cheque');
+   await pay.locator('[name=bankAccountId]').selectOption(bank.id);
+   await pay.locator('[name=chequeNumber]').fill('TEST3000');
+   await pay.locator('[name=beneficiary]').fill('Synthetic customer');
+   assert.ok(await pay.evaluate((el:any)=>el.checkValidity()));
+   await pay.locator('[type=submit]').scrollIntoViewIfNeeded();
+   await p.locator('.ld-collection-dialog[open]').last().screenshot({path:'work/collection-'+lang+'.png'});
+   if(lang==='en'){await p.keyboard.press('Escape');continue;}
+   const response=p.waitForResponse(r=>r.url().endsWith('/collections/register')&&r.request().method()==='POST');
+   await pay.locator('[type=submit]').click();
+   const saved=await response;
+   assert.equal(saved.status(),200);
+   const batch=await saved.json();assert.equal(batch.receipts.length,3);
+   await p.locator('dialog[open] [data-cr=line]').first().waitFor();
+   await p.locator('.ld-collection-dialog[open]').screenshot({path:'work/batch-ar.png'});
+   await p.keyboard.press('Escape');
+   await tab('vouchers');
+   assert.equal(await p.locator('[data-ld=refund]').count(),0);
+   assert.equal(await p.locator('.ld-navigation [data-id=work]').count(),0);
+   await f.req('POST','/api/ledger/cheques/'+batch.chequeId+'/resolve',{outcome:'Collected',effectiveOn:today(),reason:'Bank test',bankConfirmation:'Synthetic bank reference'});
+   await p.reload();await p.locator('.stats-grid').waitFor();await p.locator('[data-page=financialManagement]').evaluate(el=>(el as HTMLElement).click());
+   await p.selectOption('#ld-company',f.co1);
+   await tab('vouchers');
+   const refund=p.locator('[data-ld=refund]');
+   await refund.waitFor();await p.waitForLoadState('networkidle');
+   await refund.scrollIntoViewIfNeeded();await p.screenshot({path:'work/refund-ar.png'});
+   await refund.click();
+   const issued=p.waitForResponse(r=>r.url().endsWith('/vouchers/refund'));
+   await p.locator('[data-ld-form=refund] button[type=submit]').click();
+   assert.equal((await issued).status(),200);
+   await refund.waitFor({state:'detached'});
+  }
+  console.log('PASS AB-020 + AB-021 en 390 / ar 1366, item, priority, grouped cheque and pending payout');
+ }finally{await server.close();}
+}finally{await browser.close();await f.close();}

@@ -81,7 +81,7 @@
         fields.push(f('recurring','دوري','Recurring','checkbox',!!d.recurrence&&d.recurrence!=='none'),
             f('dueDateBasis','أساس تاريخ الاستحقاق','Due date basis','text',d.dueDateBasis||'relationship_start',dueBasisOptions()));
         if(canSetFee)fields.push(
-            f('feeConfigured','تُفرض عليه رسوم إدارية لعدم الالتزام','Charge administrative noncompliance fees','checkbox',rule?.configured??!!rule),
+            f('feeConfigured','تفرض عليه رسوم إدارية للمتابعة','Administrative Follow-up Fees Apply','checkbox',rule?.configured??!!rule),
             f('feeCondition','شرط الرسوم','Fee condition','text',rule?.condition||'double_monthly_due',choices({
                 double_monthly_due:['عند بلوغ ضعف المستحق الشهري','At twice the monthly due'],
                 above_limit:['عند تجاوز مبلغ محدد','Above a specified amount'],
@@ -93,11 +93,15 @@
                 .filter(a=>a.active&&a.kind==='income'&&(!rule||a.id===rule.incomeAccountId)).map(a=>({id:a.id,name:itemName(a)})),false),
             f('feeEffective','تاريخ سريان التعديل','Change effective date','date',date(),null,false),
             f('feeEnabled','تفعيل الإصدار بعد الاعتماد المالي','Enable issuance after financial approval','checkbox',!!rule?.enabled));
+        fields.push(f('refundable','مبالغ يتم إرجاعها للعميل','Refundable to Customer','checkbox',d.refundable??existing?.category==='work_amount'));
         const names=['nameAr','nameEn','invoice','receipt','payment','recurring','recurrence','recurringAmount','dueDateBasis','recurrenceStart','annualMonth',
-            'feeConfigured','feeCondition','feeThreshold','feeAmount','feeIncome','feeEffective','feeEnabled'];
+            'feeConfigured','refundable','feeCondition','feeThreshold','feeAmount','feeIncome','feeEffective','feeEnabled'];
         const position=field=>names.includes(field.name)?names.indexOf(field.name):names.length;
         fields.sort((a,b)=>position(a)-position(b));
         const dialog = scopedForm(t(existing ? 'تعديل البند — الرمز ثابت' : 'تعريف بند مالي — الرمز يولد تلقائياً', existing ? 'Edit item — fixed internal code' : 'Define financial item — code generated automatically'), fields, async (values, key) => safely(async () => { const {recurring,feeConfigured,feeCondition,feeThreshold,feeAmount,feeIncome,feeEffective,feeEnabled,...itemValues}=values;
+            if(itemValues.refundable){
+                itemValues.invoice=true;itemValues.receipt=true;itemValues.payment=true;
+            }
             itemValues.recurrence=recurring?(itemValues.recurrence==='none'?'monthly':itemValues.recurrence):'none';
             const payload = { ...d, ...itemValues, annualMonth: Number(values.annualMonth), priority: existing?.priority ?? 100, companyIds: d.companyIds || [ctx.co], active: existing?.active ?? true, methods: d.methods || ['manual', 'automatic', 'bulk'] }; if (canSetFee&&(feeConfigured||rule)){
                 const enabled=!!(feeConfigured&&feeEnabled);
@@ -116,6 +120,14 @@
             for (const k of Object.keys(payload))
             if (k.endsWith('Id') && !payload[k])
                 delete payload[k]; await ctx.api(existing ? 'items/' + existing.id : 'items', existing ? 'PATCH' : 'POST', payload, key); await ctx.refresh(); }));
+        const refund=dialog.querySelector('[name=refundable]');
+        if(refund){
+            const note=document.createElement('small');
+            note.textContent=t('يتطلب حساب أمانات واحداً للإيراد والمصروف والدائنين. تُفعّل الفاتورة والقبض والصرف لهذا البند.','Use the same liability for income, expense and payable. Invoice, receipt and payment will be enabled.');
+            refund.closest('label').after(note);
+            const sync=()=>{note.hidden=!refund.checked;if(refund.checked)for(const key of ['invoice','receipt','payment'])dialog.querySelector('[name='+key+']').checked=true;};
+            refund.onchange=sync;sync();
+        }
         const group = dialog.querySelector('.record-field-group');
         if (group) {
             const details = document.createElement('details');

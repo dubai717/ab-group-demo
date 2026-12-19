@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {ledgerFixture} from './ledger-fixture.js';
+
+test('AB-021 one cheque batch, customer liability, signed cheque, delivery and bank settlement',async()=>{
+ const f=await ledgerFixture();
+ try{
+  const co=f.co1,bank=await f.bank(),proof=await f.proof(),day=f.date,api='/api/ledger/',pv=api+'vouchers/';
+  const loan=await f.bill('1000');
+  // A separately authorised synthetic document, not a VAT rate or an automatic deduction.
+  const charge=await f.bill('150',f.items.commission);
+  const group=(itemId:string,amount:string)=>({itemId,amount,vehicleId:null});
+  const request={companyId:co,customerId:f.client,currency:'AED',method:'cheque',receivedOn:day,amount:'3000',
+   cheque:{number:'IN-3000',bankAccountId:bank.id,issuedOn:day,dueOn:day,beneficiary:'Synthetic payer'},
+   groups:[group(f.items.loan,'1000'),group(f.items.commission,'150')],refundInvoice:group(f.items.work_amount,'1850')};
+  const key=randomUUID();
+  const batch=await f.req('POST',api+'collections/register',request,200,key);
+  assert.equal((await f.req('POST',api+'collections/register',request,200,key)).id,batch.id);
+  assert.equal(batch.receipts.length,3);
+  const rv=batch.receipts.find((r:any)=>r.itemId===f.items.work_amount);
+  const balance=async(chart:string)=>Number((await f.admin.query('select coalesce(sum(credit-debit),0) n from ab.finance_entries where chart_id=$1',[chart])).rows[0].n);
+  const work=f.accounts.work.charts[co];
+  assert.equal(await balance(work),1850);
+  const rows=async()=>(await f.req('GET',api+'workbench?companyId='+co)).refunds;
+  const issue={companyId:co,receiptId:rv.id,amount:'1850',issuedOn:day};
+  await f.req('POST',pv+'refund',issue,409);
+  assert.equal((await rows())[0].available,false);
+  const resolve=(id:string,outcome:string,status=200)=>f.req('POST',api+'cheques/'+id+'/resolve',{outcome,effectiveOn:day,reason:'Bank test',bankConfirmation:'Synthetic reference'},status);
+  await resolve(batch.chequeId,'Collected');
+  assert.equal((await rows())[0].available,true);
+  const bills=(await f.req('GET',api+'invoices?companyId='+co)).rows;
+  assert.equal(bills.length,3);
+  assert.ok([loan.id,charge.id].every(id=>bills.some((r:any)=>r.id===id&&Number(r.outstanding)===0)));
+  await f.req('POST',pv+'refund',{...issue,amount:'1851'},409);
+  await f.req('POST',pv+'refund',{...issue,companyId:f.co2},404);
+  const draft=await f.req('POST',pv+'refund',issue);
+  await f.req('POST',pv+'refund',issue,409);
+  await f.req('POST',pv+draft.id+'/cancel',{effectiveOn:day,reason:'Replace draft'});
+  const voucher=await f.req('POST',pv+'refund',issue);
+  const {chequeId}=await f.req('POST',pv+voucher.id+'/prepare',{bankAccountId:bank.id,chequeNumber:'OUT-1850',issuedOn:day,dueOn:day,documentVersionId:proof});
+  const outgoing=(await f.admin.query('select amount,beneficiary from ab.finance_cheques where id=$1',[chequeId])).rows[0];
+  assert.equal(Number(outgoing.amount),1850);
+  assert.equal(outgoing.beneficiary,(await rows())[0].customer);
+  const preview={ids:[voucher.id],signedEvidence:true};
+  const staff=await f.employee();
+  await f.req('POST','/api/users/'+staff.id+'/grants',{action:'ledger_voucher_approve',scope:{type:'company',id:co},delegable:false});
+  await f.login(staff.username,staff.password);
+  await f.req('POST',pv+'approval-preview',preview,403);
+  await f.login();
+  const approved=await f.req('POST',pv+'approval-preview',preview);
+  await f.req('POST',pv+'approval-confirm',{batchId:approved.id,digest:approved.digest,confirm:true});
+  const settle={effectiveOn:day,bankConfirmation:'Bank paid'};
+  await f.req('POST',pv+voucher.id+'/settle',settle,409);
+  await f.req('POST',pv+voucher.id+'/delivery',{reference:'Customer acknowledgment 1'});
+  await f.req('POST',pv+voucher.id+'/settle',settle);
+  await f.req('POST',pv+voucher.id+'/settle',settle,409);
+  await f.req('POST',pv+'refund',issue,409);
+  await resolve(batch.chequeId,'Returned',409);
+  assert.equal(await balance(work),0);
+  assert.equal(await balance(f.accounts.expense.charts[co]),0);
+  assert.equal(await balance(f.accounts.income.charts[co]),1150);
+  assert.equal(await balance(f.accounts.work.charts[f.co2]),0);
+  assert.equal((await rows())[0].status,'Paid');
+  const history=(await f.req('GET','/api/customers/'+f.client+'/overview')).refunds;
+  assert.equal(history.length,1);
+  assert.equal(history[0].outgoing,'OUT-1850');
+  assert.equal(history[0].incoming,request.cheque.number);
+  assert.equal(history[0].invoices.length,1);
+  assert.equal(history[0].voucherId,voucher.id);
+  const generic={nameAr:'أمانة اختبار',nameEn:'Synthetic deposit',category:'general',invoice:true,receipt:true,payment:true,
+   refundable:true,companyIds:[co],methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.work.id,expenseId:f.accounts.work.id,payableId:f.accounts.work.id};
+  await f.req('POST',api+'items',{...generic,revenueId:f.accounts.income.id},422);
+  const other=await f.req('POST',api+'items',generic);
+  await f.bill('50',other.id);
+  const returned=await f.req('POST',api+'collections/register',{...request,refundInvoice:undefined,amount:'50',groups:[group(other.id,'50')],cheque:{...request.cheque,number:'RETURN'}});
+  await resolve(returned.chequeId,'Collected');
+  await resolve(returned.chequeId,'Returned');
+  await f.req('POST',pv+'refund',{...issue,receiptId:returned.receipts[0].id,amount:'50'},409);
+  assert.equal((await rows()).find((x:any)=>x.id===returned.receipts[0].id).state,'Returned');
+ }finally{await f.close();}
+});

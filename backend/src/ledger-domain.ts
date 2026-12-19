@@ -250,6 +250,9 @@ export async function createFinancialVoucher(c: any, cipher:any, m: any, s: any,
         company(m, d.companyId);
         const it = await item(c, cipher, m, d.itemId, d.companyId);
         requireOk(it.data.payment, 403, 'denied');
+        if(it.data.refundable??it.category==='work_amount')
+            requireOk(details.alreadyAccrued&&details.receiptBatchId&&(details.refundReceiptId||details.workInvoiceId),409,'refundUnavailable');
+        requireOk(!d.sourceKey?.startsWith('refund:')||details.refundReceiptId,422,'invalidReference');
         await checkItemAccounts(c,it.data,d.companyId,d.currency);
         if (d.customerId)
             await customer(c, m, d.customerId, d.companyId);

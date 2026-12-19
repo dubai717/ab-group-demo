@@ -53,16 +53,15 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         });
         await invoiceRow.getByRole('cell', { name: '1,000.00', exact: true }).first().waitFor();
         await p.locator('.ld-navigation [data-ld="tab"][data-id="collect"]').click();
-        const filter = p.locator('[data-ld-form="collection-filter"]');
-        await filter.locator('[name="customerId"]').selectOption(f.customerId);
-        await filter.locator('[type="submit"]').click();await p.locator('#ld-notice').filter({hasText:/تم تحميل المستحقات|Dues loaded/}).waitFor();
-        const collect = p.locator('[data-ld-form="collect"]');
-        await collect.locator('[name="customerId"]').selectOption(f.customerId);
-        await collect.locator('[name="amount"]').fill('600');
-        await collect.locator('[name="selectedItem"]').check();
-        await collect.locator('[name="take-' + f.itemId + '"]').fill('600');
-        assert(await collect.evaluate(form=>form.checkValidity()),'Collection form must be valid after dues load');const saved=p.waitForResponse(r=>r.url().endsWith('/api/ledger/collections')&&r.request().method()==='POST');await collect.locator('[type="submit"]').click();const savedResponse=await saved;assert.equal(savedResponse.status(),200,(await savedResponse.json()).error||'Collection must commit successfully');
-        await p.getByRole('cell', { name: '600', exact: false }).first().waitFor();
+        await p.locator('[data-cr=pay][data-id="'+[f.customerId,f.companyId,'AED'].join(':')+'"]').click();
+        const collect=p.locator('[data-cr-payment]');
+        await collect.locator('[name=amount]').fill('600');
+        assert.equal(await collect.locator('[name=mode]').count(),0);
+        assert(await collect.evaluate(form=>form.checkValidity()));
+        const saved=p.waitForResponse(r=>r.url().endsWith('/api/ledger/collections/register')&&r.request().method()==='POST');
+        await collect.locator('[type=submit]').click();
+        assert.equal((await saved).status(),200);
+        await p.getByRole('cell',{name:'600',exact:false}).first().waitFor();
         // Keep the first collection read in flight while the company changes.
         const preferencesUrl = '**/api/ledger/collection-register/preferences?screen=collect';
         let releasePreferences, preferencesStarted;
@@ -110,8 +109,9 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         });
         await customerRow.getByRole('cell', { name: '400.00', exact: true }).waitFor();
         await totalRow.getByRole('cell', { name: '400.00', exact: true }).waitFor();
+        assert.equal(await p.locator('.ld-navigation [data-id=work]').count(),0);
         await require('./receivables.browser.cjs').exercise(p,f);
-        for (const tab of ['custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'setup', 'reports', 'closing', 'reconciliation', 'work', 'intercompany']) {
+        for (const tab of ['custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'setup', 'reports', 'closing', 'reconciliation', 'intercompany']) {
             await p.locator('.ld-navigation [data-ld="tab"][data-id="' + tab + '"]').click();
             await p.locator('.ld-section').waitFor();
         }

@@ -1769,3 +1769,16 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 #fp-priority button[data-fp] {margin:.12rem;padding:.38rem .55rem}
 #fp-priority input[type=checkbox] {width:1.15rem;height:1.15rem;vertical-align:middle}
 @media(max-width:600px){#fp-priority :is(td,th){font-size:.8rem;padding:.35rem .15rem}#fp-priority button[data-fp]{font-size:.78rem;min-width:4rem}}
+#fp-priority {min-width:0;max-width:100%}
+#fp-priority table {table-layout:fixed}
+#fp-priority :is(td,th) {white-space:normal;overflow-wrap:anywhere}
+#fp-priority :is(td,th):nth-child(1) {width:14%}
+#fp-priority :is(td,th):nth-child(3) {width:18%}
+#fp-priority :is(td,th):last-child {width:28%}
+#fp-priority button[data-fp]{min-width:0;max-width:96%;white-space:normal}
+.ld-collection-dialog [data-cr-payment] :is(label,fieldset,details,select,input) {min-width:0;max-width:100%}
+.ld-collection-dialog [data-cr-payment] fieldset {grid-column:1 / -1}
+[data-refund-fields] {padding:.8rem;border:1px solid var(--line);border-radius:8px}
+[data-refund-fields] summary {cursor:pointer;font-weight:700}
+[data-refund-fields] label {display:grid;gap:.25rem;margin-block:.65rem}
+[data-cr-amounts] {font-weight:700;line-height:1.8}
