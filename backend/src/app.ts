@@ -470,6 +470,7 @@ export async function build(options: Options) {
             englishName: co.englishName,
             arabicName: co.arabicName,
             licenseId: co.licenseId,
+            ...(m.bank.can("create",co.id)?{status:co.status}:{}),
           }));
       const ownAudit = (
         await c.query(
