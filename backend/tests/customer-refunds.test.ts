@@ -65,12 +65,16 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   const preview={ids:[voucher.id],signedEvidence:true};
   const staff=await f.employee();
   await f.req('POST','/api/users/'+staff.id+'/grants',{action:'ledger_voucher_approve',scope:{type:'company',id:co},delegable:false});
-  for(const action of ['ledger_view','ledger_export'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  for(const action of ['ledger_view','ledger_export','ledger_report'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
   await f.login(staff.username,staff.password);
   const limited=await f.req('GET',api+'workbench?companyId='+co);
   assert.deepEqual(limited.refunds,[]);
   assert.deepEqual(limited.finance_vouchers,[]);
   assert.deepEqual(limited.receipts,[]);
+  assert.deepEqual((await f.req('GET',api+'invoices?companyId='+co)).rows,[]);
+  await f.req('GET',api+'invoices/'+loan.id+'/details?companyId='+co,undefined,404);
+  for(const kind of ['vouchers','receivables'])for(const format of ['json','print','csv'])
+   await f.req('GET',api+'reports?companies='+co+'&from=2020-01-01&to=2099-01-01&kind='+kind+'&format='+format,undefined,403);
   for(const type of ['PV','RV','Invoice'])assert.equal((await f.req('GET',api+'package/documents?companyId='+co+'&type='+type)).rows.length,0);
   await f.req('GET',pdf+'export',undefined,403);
   await f.req('GET',statement,undefined,404);

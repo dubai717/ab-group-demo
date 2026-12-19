@@ -106,6 +106,14 @@ async function definitionReview(c:any,cipher:any,m:any,items:any[],definitions:M
             differences:fields.filter(key=>new Set(matches.map(row=>JSON.stringify(value(row,key)))).size>1)};
     });
 }
+async function visibleCustomerRows(c:any,m:any,rows:any[]){
+    const ids=[...new Set(rows.map(r=>r.customer_id).filter(Boolean))];
+    if(!ids.length)return rows;
+    const companies=m.state.companies.filter((x:any)=>customerCan(m,'view',x.id)).map((x:any)=>x.id);
+    const clients=new Set((await c.query('select id from ab.customers where id=any($1::uuid[]) and company_id=any($2::uuid[])',
+        [ids,companies])).rows.map((r:any)=>r.id));
+    return rows.filter(r=>!r.customer_id||clients.has(r.customer_id));
+}
 async function invoiceRegister(c:any,m:any,cipher:any,q:any){
     const rows=(await invoices(c,q)).filter((row:any)=>!row.contracting_company_id||contractingRight(m,'view',q.companyId));
     const clients=new Map((await c.query('select id,company_id,file_number,payload_cipher from ab.customers where id=any($1::uuid[])',
@@ -114,7 +122,7 @@ async function invoiceRegister(c:any,m:any,cipher:any,q:any){
     const vehicles=new Map((await c.query('select id,company_id,file_number,payload_cipher from ab.vehicles where id=any($1::uuid[])',
         [[...new Set(rows.map((row:any)=>row.vehicle_id).filter(Boolean))]])).rows
         .filter((row:any)=>vehicleRight(m,'view',row.company_id)).map((row:any)=>[row.id,[row.file_number,cipher.open(row.payload_cipher).plate].filter(Boolean).join(' / ')]));
-    return rows.map((row:any)=>{
+    return rows.filter((row:any)=>!row.customer_id||clients.has(row.customer_id)).map((row:any)=>{
         const client=clients.get(row.customer_id) as {number:string;name:string}|undefined;
         return {...row,customerNumber:client?.number||'',customerName:client?.name||'',vehicleLabel:vehicles.get(row.vehicle_id)||''};
     });
@@ -196,11 +204,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 :tab==='finance_items'?'':' where company_id=$1';
             let rows = (await c.query('select * from ab.' + tab + filter + ' order by created_at desc limit 20001', filter ? [co] : [])).rows;
             requireOk(rows.length<=20000,422,'registerTooLarge');
-            if(tab==='finance_vouchers'){
-                const clients=new Set((await c.query('select id from ab.customers where id=any($1::uuid[]) and company_id=any($2::uuid[])',
-                    [rows.map((r:any)=>r.customer_id).filter(Boolean),customerCompanies])).rows.map((r:any)=>r.id));
-                rows=rows.filter((r:any)=>!r.customer_id||clients.has(r.customer_id));
-            }
+            if(tab==='finance_vouchers')rows=await visibleCustomerRows(c,m,rows);
             if (tab === 'finance_items') {
                 const definitions=new Map<string,any>();
                 out[tab]=rows.flatMap((row:any)=>{
@@ -678,7 +682,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const {companyId}=z.object({companyId:id}).strict().parse(req.query);
         need(m,'view',companyId);
         const invoiceId=id.parse(req.params.id);
-        const row=(await invoices(c,{companyId,invoiceIds:[invoiceId]}))[0];
+        const [row]=await visibleCustomerRows(c,m,await invoices(c,{companyId,invoiceIds:[invoiceId]}));
         requireOk(row&&(!row.contracting_company_id||contractingRight(m,'view',companyId)),404,'notFound');
         const stored=(await c.query('select payload_cipher from ab.vehicle_invoices where id=$1 and company_id=$2',[invoiceId,companyId])).rows[0];
         const details=cipher.open(stored.payload_cipher);
@@ -2265,6 +2269,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         else {
             const tables: any = { vouchers: 'finance_vouchers', cards: 'finance_card_charges', kpi: 'finance_kpi_facts' };
             rows = (await c.query('select * from ab.' + tables[q.kind] + ' where company_id=any($1::uuid[])and created_at::date between $2 and $3 order by created_at,id', [selected, q.from, q.to])).rows.map((r: any) => ({ ...r, payload_cipher: undefined }));
+        }
+        // Never present partial financial totals as a complete report.
+        if(q.kind==='vouchers'||q.kind==='receivables'){
+            requireOk((await visibleCustomerRows(c,m,rows)).length===rows.length,403,'denied');
+            requireOk(rows.every(r=>!r.contracting_company_id||contractingRight(m,'view',r.company_id)),403,'denied');
         }
         if (q.consolidated === 'true' && ['trial', 'balance', 'profit'].includes(q.kind)) {
             const active = m.state.companies.filter((x: any) => x.status === 'Active').map((x: any) => x.id);
