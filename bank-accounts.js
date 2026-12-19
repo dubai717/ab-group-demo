@@ -91,7 +91,7 @@ function bind(){const record=document.getElementById('bank-record-window');if(re
  function closureControls(){if(!accountForm)return;const row=selected?s.get(selected):null,companyId=accountForm.elements.companyId.value,edit=selected?bankEditing&&s.can('edit',row.companyId):s.can('create',companyId),close=(!selected||bankEditing)&&s.can('close',companyId)&&(!row||s.can('close',row.companyId)),status=accountForm.elements.status,current=status.value;
  if(globalThis.ABCentral?.enabled){
   const amount=accountForm.elements.openingBalance;
-  const allowed=row?row.openingBalance!==undefined:ABCentral.actor?.roleId==='owner'||ABCentral.grants.some(g=>g.userId===ABCentral.actor.id&&g.action==='finance_sensitive'&&(g.scope.type==='group'||g.scope.type==='company'&&g.scope.id===companyId));
+  const allowed=row?row.openingBalance!==undefined:ABCentral.actor?.roleId==='owner'||ABCentral.grants.some(({userId,entry:g})=>userId===ABCentral.actor.id&&g.action==='finance_sensitive'&&(g.scope.type==='group'||g.scope.type==='company'&&g.scope.id===companyId));
   amount.closest('div').hidden=!allowed;
   amount.disabled=!allowed||!edit;
   if(!allowed&&!row)amount.value='0';
