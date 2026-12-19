@@ -78,6 +78,28 @@ try{
    await f.req('POST','/api/ledger/cheques/'+batch.chequeId+'/resolve',{outcome:'Collected',effectiveOn:today(),reason:'Bank test',bankConfirmation:'Synthetic bank reference'});
    await p.reload();await p.locator('.stats-grid').waitFor();await p.locator('[data-page=financialManagement]').evaluate(el=>(el as HTMLElement).click());
    await p.selectOption('#ld-company',f.co1);
+   await tab('collect');
+   await p.locator('[data-cr-receipts] [data-cr=batch][data-id="'+batch.id+'"]').click();
+   const combined=p.locator('.ld-collection-dialog[open]');
+   const number='RV-'+batch.receipts[0].number;
+   assert.ok((await combined.innerText()).includes(number));
+   await combined.screenshot({path:'work/cleared-batch-ar.png'});
+   const count=async()=> (await f.admin.query('select count(*) n from ab.finance_entries')).rows[0].n;
+   const entriesBefore=await count();
+   for(const mode of ['export','print']){
+    const response=p.waitForResponse(r=>r.url().includes('/forms/batch/'+batch.id+'?mode='+mode));
+    const effect=mode==='export'?p.waitForEvent('download'):p.waitForEvent('popup');
+    await combined.locator('[data-ledger-pdf='+mode+']').click();
+    const doc=await (await response).json();
+    assert.equal(doc.number,number);
+    assert.equal(Buffer.from(doc.base64,'base64').subarray(0,4).toString(),'%PDF');
+    const result=await effect;
+    if('suggestedFilename' in result)assert.equal(result.suggestedFilename(),'batch-'+number+'.pdf');
+    else await result.close();
+   }
+   assert.equal(await count(),entriesBefore);
+   console.log('PASS AB-021 cleared batch clicked, print and download share reference, no extra entries');
+   await p.keyboard.press('Escape');
    await tab('vouchers');
    const refund=p.locator('[data-ld=refund]');
    await refund.waitFor();await p.waitForLoadState('networkidle');
