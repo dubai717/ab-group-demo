@@ -69,6 +69,10 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   const entries=await f.admin.query(`select e.company_id,sum(e.debit-e.credit)::text net,count(distinct d.id) n
    from ab.finance_entries e join ab.finance_deposits d on e.operation_id=d.operation_id group by e.company_id`);
   assert.deepEqual(entries.rows,[{company_id:co,net:'0.000',n:'2'}]);
+  const matched=await f.admin.query(`select d.id from ab.finance_deposits d
+    join ab.finance_operations o on o.id=d.operation_id and o.company_id=d.company_id
+    where o.integration_refs->>'depositId'=d.id::text`);
+  assert.deepEqual(matched.rows.map(r=>r.id).sort(),[a.id,b.id].sort());
   await f.collection('40');
   const wrongBankAmount=await post({amount:'20',reference:'CASH-DIFF',documentVersionId:(await slip('CASH-DIFF','20')).id});
   const rollback=await post({amount:'10',reference:'CASH-ROLL',documentVersionId:(await slip('CASH-ROLL','10')).id});

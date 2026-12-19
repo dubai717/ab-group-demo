@@ -1211,7 +1211,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             }
             if (ch.status === 'Collected') {
                 const cfg = await config(c, cipher, ch.company_id);
-                await bankPosting(c, cipher, m, s, { companyId: ch.company_id, bankAccountId: ch.bank_account_id, kind: 'payment', amount: ch.amount, currency: ch.currency, effectiveOn: d.effectiveOn, counterpartId: collectionAccount(cfg,ch.company_id,'chequeTransitAccountId'), reference: 'return:' + ch.id, reason: d.reason });
+                await bankPosting(c, cipher, m, s, { companyId: ch.company_id, bankAccountId: ch.bank_account_id, kind: 'payment', amount: ch.amount, currency: ch.currency, effectiveOn: d.effectiveOn, counterpartId: collectionAccount(cfg,ch.company_id,'chequeTransitAccountId'), reference: 'return:' + ch.id, reason: d.reason, integrationRefs: { receiptBatch: batch.id, sourceChequeId: ch.id } });
             }
             await notify(c, s, ch.company_id, ch.id, 'ledger:cheque_returned', 'return:' + ch.id);
         }
@@ -1627,7 +1627,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
                 receipt.amount,{method:'cash',confirmedOn:d.effectiveOn,depositId:r.id});
         }
         await closeFollowupsForReceipts(c,m,deferred);
-        const cfg = await config(c, cipher, r.company_id), operation = await bankPosting(c, cipher, m, s, { companyId: r.company_id, bankAccountId: r.bank_account_id, kind: 'receipt', amount: d.confirmedAmount, currency: r.currency, effectiveOn: d.effectiveOn, counterpartId: collectionAccount(cfg,r.company_id,'custodyAccountId'), reference: 'deposit:' + r.id, reason: d.bankConfirmation });
+        const cfg = await config(c, cipher, r.company_id), operation = await bankPosting(c, cipher, m, s, { companyId: r.company_id, bankAccountId: r.bank_account_id, kind: 'receipt', amount: d.confirmedAmount, currency: r.currency, effectiveOn: d.effectiveOn, counterpartId: collectionAccount(cfg,r.company_id,'custodyAccountId'), reference: 'deposit:' + r.id, reason: d.bankConfirmation, integrationRefs: { depositId: r.id } });
         await c.query("update ab.finance_deposits set status='Confirmed',confirmed=$2,operation_id=$3,verified_by=$4 where id=$1", [r.id, d.confirmedAmount, operation, s.user_id]);
         await fact(c, cipher, s, r.company_id, r.holder_id, 'deposit_confirmed', 'deposit:' + r.id, d.confirmedAmount, { requested: r.amount, confirmedAt: new Date().toISOString(), manualBankVerification: !lineId, finalStatementReconciliation: !!lineId });
         if (L.units(d.confirmedAmount) < L.units(r.amount))
