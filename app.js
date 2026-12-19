@@ -804,7 +804,7 @@ function renderDepartments() {
               return `
                 <tr>
                   <td>${esc((getLocale()==='ar'?dept.nameAr:dept.nameEn)||dept.name)}</td>
-                  <td>${esc(company?.name||company?.englishName||'—')}</td>
+                  <td>${esc(dept.scope==='group'?(getLocale()==='ar'?'المجموعة':'Group'):company?.name||company?.englishName||'—')}</td>
                   <td>${esc(manager ? manager.fullName : 'Unassigned')}</td>
                   ${owner?`<td>${localeText(dept.status==='Active'?'active':'inactive')}</td><td>${PersonnelUI.departmentButton(dept)}</td>`:''}
                 </tr>

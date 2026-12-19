@@ -23,3 +23,15 @@ test('AB-011: group HR membership filters logins without granting membership',as
   await f.req('POST',path+'/'+group.id+'/archive',archive,403);
  }finally{await f.close();}
 });
+
+test('AB-012: edit group responsibilities without narrowing scope or changing code',async()=>{
+ const f=await personnelFixture();
+ try{
+  const path='/api/personnel/departments',body={companyId:f.co2,typeCode:'PR',scope:'group'};
+  const {id}=await f.req('POST',path,body);
+  await f.req('POST',path+'/'+id,{...body,scope:'company',revision:1},409);
+  await f.req('POST',path+'/'+id,{...body,revision:1,description:'Group tasks'});
+  const row=(await f.req('GET',path)).rows.find((r:any)=>r.id===id);
+  assert.deepEqual([row.nameEn,row.scope,row.companyId,row.description],['Public Relations','group',f.co2,'Group tasks']);
+ }finally{await f.close();}
+});
