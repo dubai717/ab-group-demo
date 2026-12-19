@@ -1,3 +1,4 @@
+import {today} from '../src/vehicle-domain.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ledgerFixture} from './ledger-fixture.js';
@@ -47,10 +48,13 @@ test('personal custody follows confirmed transfer and bank posting only, includi
   async function deposit(person:typeof a,balance:number,actual:number){
    await check(person,balance);
    const path='/api/ledger/deposits';
-   const filed=await f.req('POST',path,{companyId,bankAccountId:bank.id,currency,amount:String(balance),effectiveOn:f.date,documentVersionId:proofs.pop(),reference:'Synthetic '+balance});
+   const request={companyId,bankAccountId:bank.id,currency,amount:String(balance),effectiveOn:f.date,documentVersionId:proofs.pop(),reference:'Synthetic '+balance};
+   if(person===b)await f.req('POST',path,request,409);
+   const effectiveOn=person===b?today():f.date;
+   const filed=await f.req('POST',path,{...request,effectiveOn});
    await check(person,balance);
    await f.login();
-   const confirm=path+'/'+filed.id+'/confirm',body={confirmedAmount:String(actual),effectiveOn:f.date,bankConfirmation:'Synthetic manual bank review',accountAndDateVerified:true};
+   const confirm=path+'/'+filed.id+'/confirm',body={confirmedAmount:String(actual),effectiveOn,bankConfirmation:'Synthetic manual bank review',accountAndDateVerified:true};
    await f.req('POST',confirm,body);
    const before=await journals();
    await f.req('POST',confirm,body,409);
