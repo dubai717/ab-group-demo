@@ -46,6 +46,9 @@ try{
    await p.fill('[data-cr-search]',ref);
    assert.equal(await p.locator('[data-cr-deposits] tbody tr').count(),1);
    await p.fill('[data-cr-search]','');
+   const values=p.locator('[data-deposit-summary] .deposit-values').first();
+   assert.equal(await values.locator('dd').count(),7);
+   assert.ok(await values.evaluate(el=>[el,...el.querySelectorAll('*')].every(n=>n.scrollWidth<=n.clientWidth+2)));
    await p.locator('[data-deposit-summary]').screenshot({path:'work/ab022-summary-'+lang+'.png'});
    if(lang==='ar')assert.doesNotMatch(await p.locator('body').innerText(),/\bconfirmed\b|awaitingBank|slipMatched/i);
   }

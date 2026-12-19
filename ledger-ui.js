@@ -76,7 +76,11 @@
     const allowed = x => book?.rights.includes('ledger_' + x), opts = (rows, value) => '<option value="">—</option>' + rows.map(r => `<option value="${e(r.id)}" ${String(r.id) === String(value) ? 'selected' : ''}>${e(r.name || r.name_en || r.englishName || r.accountName || r.title || r.fullName || r.fileNumber || r.id)}</option>`).join('');
     const choice = values => values.map(v => ({ id: v, name: v === 'balance' ? t('الميزانية العمومية', 'Balance sheet') : label(v) }));
     function f(name, ar, en, type = 'text', value = '', options = null, required = true) { return { name, title: t(ar, en), type, value, options, required }; }
-    function field(x, key) { const v = (key==='invoice'?manual().values:drafts[key])?.[x.name] ?? x.value, required = x.required ? 'required' : ''; return `<label>${e(x.title)}${x.required ? ' *' : ''}${x.options ? `<select class="input" name="${x.name}" ${required}>${opts(x.options, v)}</select>` : x.type === 'checkbox' ? `<input type="checkbox" name="${x.name}" ${v ? 'checked' : ''} />` : x.type === 'textarea' ? `<textarea class="input" name="${x.name}" ${required}>${e(v)}</textarea>` : `<input class="input" name="${x.name}" type="${x.type}" value="${x.type === 'file' ? '' : e(v)}" ${required} ${x.type === 'file' ? 'accept=".csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"' : ''} />`}</label>`; }
+    function field(x, key) {
+        if(key==='deposit'&&x.name==='slip')return '<label>'+e(x.title)+
+            '<span class="deposit-picker">'+t('اختيار إيصال','Choose slip')+
+            '<input type="file" name="slip" accept=".pdf,.png,.jpg,.jpeg"></span></label>';
+        const v = (key==='invoice'?manual().values:drafts[key])?.[x.name] ?? x.value, required = x.required ? 'required' : ''; return `<label>${e(x.title)}${x.required ? ' *' : ''}${x.options ? `<select class="input" name="${x.name}" ${required}>${opts(x.options, v)}</select>` : x.type === 'checkbox' ? `<input type="checkbox" name="${x.name}" ${v ? 'checked' : ''} />` : x.type === 'textarea' ? `<textarea class="input" name="${x.name}" ${required}>${e(v)}</textarea>` : `<input class="input" name="${x.name}" type="${x.type}" value="${x.type === 'file' ? '' : e(v)}" ${required} ${x.type === 'file' ? 'accept=".csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"' : ''} />`}</label>`; }
     function form(key, title, fields, button = t('حفظ البيانات', 'Save data'), right = null, extra = '') {
         if (right && !allowed(right))
             return '';
@@ -165,18 +169,22 @@
     }
     function reset() { handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
+    function depositValues(heads,rows){
+        return rows.map(row=>'<dl class="deposit-values">'+row.map((value,i)=>
+            '<div><dt>'+e(heads[i])+'</dt><dd>'+value+'</dd></div>').join('')+'</dl>').join('');
+    }
     function depositSummary(){
         const data=book.depositControl;
         if(!data)return '';
         const pending=book.finance_deposits.filter(r=>r.status==='Review'&&(r.slipStatus!=='slipMatched'||r.bankStatus==='difference'));
         return '<section class="record-section" data-deposit-summary><h3>'+t('عهدتي النقدية','My cash custody')+'</h3>'+
-            (data.totals.length?registerTable([t('العملة','Currency'),t('المستلم','Received'),t('المودع المؤكد','Confirmed deposits'),
+            (data.totals.length?depositValues([t('العملة','Currency'),t('المستلم','Received'),t('المودع المؤكد','Confirmed deposits'),
                 t('بانتظار البنك','Awaiting bank'),t('المتبقي في العهدة','Still in custody'),t('المتأخر','Overdue'),t('المتاح للإيداع','Available to deposit')],
                 data.totals.map(r=>[e(r.currency),...[r.received,r.deposited,r.reserved,r.remaining,r.overdue,r.available].map(x=>e(WorkspaceUI.formatNumber(x)))])):
                 '<p>'+t('لا توجد عهدة نقدية.','No cash in custody.')+'</p>')+
-            (data.late.length?'<h4>'+t('مبالغ تجاوزت المهلة','Overdue amounts')+'</h4>'+registerTable([t('السند','Receipt'),t('آخر يوم للإيداع','Due by'),t('المتبقي','Remaining')],
+            (data.late.length?'<h4>'+t('مبالغ تجاوزت المهلة','Overdue amounts')+'</h4>'+depositValues([t('السند','Receipt'),t('آخر يوم للإيداع','Due by'),t('المتبقي','Remaining')],
                 data.late.map(r=>[e(r.number),e(r.dueOn),e(r.amount+' '+r.currency)])):'')+
-            (pending.length?'<h4>'+t('إيصالات تتطلب مراجعة','Slips requiring review')+'</h4>'+registerTable([label('reference'),label('slipStatus'),label('bankStatus')],
+            (pending.length?'<h4>'+t('إيصالات تتطلب مراجعة','Slips requiring review')+'</h4>'+depositValues([label('reference'),label('slipStatus'),label('bankStatus')],
                 pending.map(r=>[e(r.reference),e(label(r.slipStatus)),e(label(r.bankStatus))])):'')+'</section>';
     }
     const slipUploads=new WeakMap();
