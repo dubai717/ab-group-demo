@@ -217,7 +217,7 @@ export async function allocateReceipt(c: any, s: any, r: any, cipher: any) {
         await c.query('insert into ab.vehicle_allocations(id,tenant_id,company_id,invoice_id,receipt_id,amount,created_by)values($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), s.tenant_id, r.company_id, b.id, r.id, L.money(take), s.user_id]);
         left -= take;
     }
-    if(selection.invoiceAllocations)requireOk(left===0n,409,'allocationChanged');
+    if(selection.invoiceAllocations)requireOk(left===L.units(selection.advance||'0'),409,'allocationChanged');
     return left;
 }
 export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, method: string, date: string) {

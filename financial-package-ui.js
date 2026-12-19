@@ -207,8 +207,19 @@
                 table('tax-mappings',(cfg?.mappings || []).map(r=>({...r,id:r.itemId,categoryLabel:t(...taxCategories[r.category]),ratePercent:r.rateBasisPoints==null?'—':r.rateBasisPoints/100,displayName:itemName(ctx.book.finance_items.find(x=>x.id===r.itemId)||{nameAr:'غير متاح',nameEn:'Unavailable'})})),[['displayName',t('البند','Item')],['categoryLabel',t('التصنيف المقترح','Proposed classification')],['ratePercent',t('المعدل المقترح %','Proposed rate %')],['reason',t('سبب التصنيف','Classification reason')]],()=>'',true);
         }
         if (tab === 'priorities') {
-            const ids = state.priority?.itemIds || ctx.book.finance_items.slice().sort((a, b) => a.priority - b.priority).map(r => r.id), ordered = [...ids, ...ctx.book.finance_items.map(r => r.id).filter(id => !ids.includes(id))];
-            return intro + `<form id="fp-priority"><label><input type="checkbox" name="enabled" ${state.priority?.requestedEnabled ? 'checked' : ''}>${t('تفعيل الأولوية للدفعات غير المخصصة', 'Enable priority for unspecified payments')}</label><ol data-priority-list>${ordered.map(id => { const r = ctx.book.finance_items.find(r => r.id === id); return r ? `<li data-item="${e(id)}"><label><input type="checkbox" name="included" ${ids.includes(id)?'checked':''}>${e(itemName(r))}</label>${can('configure') ? button('up', t('للأعلى', 'Move up'), id) + button('down', t('للأسفل', 'Move down'), id) : ''}</li>` : ''; }).join('')}</ol><p>${t('الحالة المالية الفعلية', 'Actual financial state')}: ${!state.approved.priority || !state.priority ? t('الأولوية الرقمية السابقة محفوظة؛ الترتيب الجديد لم يفعّل مالياً.', 'Existing numeric priorities are preserved; the new order is not financially activated.') : state.priority.enabled ? t('الترتيب الجديد مفعل للمستحقات العامة غير المخصصة. قواعد العقود محفوظة.', 'New order active for unallocated general receivables. Contract rules are preserved.') : t('التوزيع بالأولوية معطل للمستحقات العامة؛ يلزم تخصيص فواتير صراحة.', 'Priority allocation disabled for general receivables; select invoices explicitly.')}</p>${can('configure') ? '<button type="submit" class="primary-btn">' + t('معاينة وحفظ الترتيب', 'Review and save order') + '</button>' : ''}<p role="alert"></p></form>`;
+            const items=ctx.book.finance_items.filter(r=>r.active&&r.details?.invoice&&r.details?.receipt&&r.mappingReady);
+            const ids=state.priority?.itemIds||[...items].sort((a,b)=>a.priority-b.priority).map(r=>r.id);
+            const ordered=[...ids,...items.map(r=>r.id).filter(id=>!ids.includes(id))].map(id=>items.find(r=>r.id===id)).filter(Boolean);
+            const owner=ABCentral.actor.roleId==='owner';
+            return intro+`<form id="fp-priority"><label><input type="checkbox" name="enabled" ${state.priority?.requestedEnabled?'checked':''} ${owner?'':'disabled'}>
+              ${t('تفعيل أولويات توزيع التحصيلات','Enable collection priorities')}</label>
+              <p>${!state.approved.priority?t('يلزم الاعتماد المالي لتفعيل الترتيب.','Financial approval is required to activate this order.'):
+                state.priority?.enabled?t('التوزيع تلقائي داخل كل مركبة.','Automatic allocation within each vehicle.'):t('يحدد المحصل المبلغ لكل مركبة وبند.','The collector allocates by vehicle and item.')}</p>
+              <table><thead><tr>${[t('الأولوية','Rank'),t('البند المالي','Item'),t('مفعّل','Active'),t('الترتيب','Move')].map(x=>'<th>'+x+'</th>').join('')}</tr></thead>
+              <tbody data-priority-list>${ordered.map((r,i)=>`<tr data-item="${e(r.id)}"><td>${i+1}</td><td>${e(itemName(r))}</td>
+              <td><input aria-label="${e(itemName(r))}" type="checkbox" name="included" ${ids.includes(r.id)?'checked':''} ${owner?'':'disabled'}></td>
+              <td>${owner?button('up','↑ '+t('رفع','Up'),r.id)+button('down','↓ '+t('خفض','Down'),r.id):''}</td></tr>`).join('')}</tbody></table>
+              ${owner?'<button type="submit" class="primary-btn">'+t('معاينة وحفظ الترتيب','Review and save order')+'</button>':''}<p role="alert"></p></form>`;
         }
         if (tab === 'compliance') {
             const rows = state.feeRules.filter(r=>!record||r.itemId===record.id).map(r => ({ ...r, companyName: getLocale() === 'ar' ? ctx.company?.arabicName : ctx.company?.englishName, displayName: ctx.book.finance_items.find(x => x.id === r.itemId) ? itemName(ctx.book.finance_items.find(x => x.id === r.itemId)) : t('بند غير متاح', 'Unavailable item'), repeatName: r.repeat === 'once' ? t('مرة واحدة', 'One time') : t('شهري', 'Monthly'), unitName: r.unit === 'vehicle_category' ? t('كل مركبة وفئة — أكثر من 60 يوماً، أول الشهر', 'Vehicle/category — over 60 days, month start') : r.unit === 'customer_item' ? t('رصيد البند للعميل', 'Customer item balance') : t('كل مستحق مستقل', 'Each receivable'), state: r.enabled ? t('مفعل', 'Enabled') : t('معطل', 'Disabled') }));
@@ -329,12 +340,13 @@
                 return;
             }
             if (action === 'up' || action === 'down') {
-                const li = b.closest('li'), other = action === 'up' ? li.previousElementSibling : li.nextElementSibling;
+                const li = b.closest('tr'), other = action === 'up' ? li.previousElementSibling : li.nextElementSibling;
                 if (other) {
                     if (action === 'up')
                         li.parentNode.insertBefore(li, other);
                     else
                         li.parentNode.insertBefore(other, li);
+                    [...li.parentNode.rows].forEach((row,i)=>row.cells[0].textContent=String(i+1));
                 }
                 return;
             }

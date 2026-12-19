@@ -1762,3 +1762,10 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
   word-break: normal;
   overflow-wrap: break-word;
 }
+
+#fp-priority table {width:100%;border-collapse:collapse;margin-block:1rem}
+#fp-priority :is(td,th) {padding:.55rem .35rem;text-align:center;border-block-end:1px solid #d3dce4;vertical-align:middle}
+#fp-priority :is(td,th):nth-child(2) {text-align:start;overflow-wrap:anywhere}
+#fp-priority button[data-fp] {margin:.12rem;padding:.38rem .55rem}
+#fp-priority input[type=checkbox] {width:1.15rem;height:1.15rem;vertical-align:middle}
+@media(max-width:600px){#fp-priority :is(td,th){font-size:.8rem;padding:.35rem .15rem}#fp-priority button[data-fp]{font-size:.78rem;min-width:4rem}}

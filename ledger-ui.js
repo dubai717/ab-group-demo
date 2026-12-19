@@ -42,6 +42,7 @@
         idempotencyConflict:['سبق استخدام مرجع هذه المحاولة لبيانات مختلفة. افتح سجل الفواتير للتحقق.','This attempt reference already belongs to different data. Check the invoice register.']
     });
     Object.assign(errors,{
+        allocationPolicyReview:['التخصيص الصريح مع الأولويات يتطلب مراجعة المالك.','An explicit allocation under active priorities requires owner review.'],
         siteConflict:['راجع تعارض وحدة العمل أو تاريخ التكليف. لتعديل موقع اختره وحدد تاريخاً بعد آخر تكليف.','Check the work unit and dates. Select the existing site and use a later date.'],
         siteReceiverDenied:['يلزم مستلم مخوّل بالاستلام والإيداع لكل شركة محددة.','The receiver must be allowed to receive and deposit for all selected companies.'],
         collectionSiteRequired:['اختر موقع القبض الفعلي المخوّل بخدمة الشركة.','Select a collection site serving the company.'],
@@ -67,7 +68,7 @@
     function form(key, title, fields, button = t('حفظ البيانات', 'Save data'), right = null, extra = '') {
         if (right && !allowed(right))
             return '';
-        const opened = key === 'invoice' ? !manual().saved : ['collect', 'collection-filter'].includes(key);
+        const opened = key === 'invoice' ? !manual().saved : false;
         return `<details class="ld-form-section" ${opened ? 'open' : ''}><summary>${e(title)}</summary><form class="form-grid ld-form" data-ld-form="${key}">${fields.map(x => field(x, key)).join('')}${extra}<div class="full">${key==='route'||key==='handover'?'<p data-custody-form-error role="alert"></p>':key==='invoice'?'<p id="ld-invoice-error" data-invoice-error role="alert" hidden></p>':''}<button class="primary-btn" type="submit">${e(button)}</button></div></form></details>`;
     }
     const actionRights = {
@@ -1144,14 +1145,18 @@
         });
     }
     function openRegisterPayment(state,matching,invoiceId){
-        const rows=matching.filter(row=>row.collectible),first=rows[0];
+        const policy=state.data.priorities?.[matching[0]?.companyId];
+        if(policy&&invoiceId){collectionDialog(paymentTitle(),'<p>'+e(message('allocationPolicyReview'))+'</p>');return;}
+        const rows=matching.filter(row=>row.collectible&&(!policy||policy.itemIds.includes(row.itemId)&&row.dueOn<=state.data.asOf)),first=rows[0];
+        if(policy)rows.sort((a,b)=>policy.itemIds.indexOf(a.itemId)-policy.itemIds.indexOf(b.itemId)||a.dueOn.localeCompare(b.dueOn)||Number(a.invoiceNumber)-Number(b.invoiceNumber));
+        if(!first&&policy){collectionDialog(paymentTitle(),'<p>'+t('لا توجد مستحقات مشمولة بالأولويات.','No eligible dues in the active policy.')+'</p>');return;}
         if(!first)return;
         const key=rows.map(row=>row.id).join(':');
         const saved=state.pendingPayment;
         if(saved&&saved.key!==key){collectionDialog(paymentTitle(),'<p>'+t('أعد فتح المستحقات نفسها لتأكيد العملية السابقة.','Reopen the same dues to confirm the previous payment.')+'</p>');return;}
         const groups=new Map();
         rows.forEach((row,index)=>{
-            const key=row.itemId+':'+(row.vehicleId||'');
+            const key=(policy?'':row.itemId)+':'+(row.vehicleId||'');
             const list=groups.get(key)||[];list.push(index);groups.set(key,list);
         });
         const grouped=[...groups.values()].map(indices=>({
@@ -1168,17 +1173,16 @@
              <fieldset data-cr-cheque hidden><legend>${t('بيانات الشيك','Cheque details')}</legend>
                 ${[f('bankAccountId','حساب الإيداع','Deposit account','select','',state.data.banks.filter(bank=>bank.companyId===first.companyId)),
                     f('chequeNumber','رقم الشيك','Cheque number'),f('beneficiary','مقدم الشيك','Cheque payer'),...dateFields()].map(x=>field(x,'cr')).join('')}</fieldset>
-             <details class="full"><summary>${t('تجاوز الأولوية بتفويض','Delegated priority override')}</summary>
-               ${field(f('overridePriority','تجاوز الأولوية','Override priority','checkbox',false),'cr')}
-               ${field(f('reason','سبب التجاوز','Override reason','text','',null,false),'cr')}</details>
+             <p class="full">${policy?t('حدد مبلغ كل مركبة. يوزع النظام المبلغ على البنود حسب الأولوية.','Enter each vehicle amount. Items follow approved priorities.'):t('حدد نصيب كل مركبة وبند. يُربط المبلغ بأقدم الفواتير أولاً.','Allocate by vehicle and item. Oldest dues are paid first.')}</p>
              <div class="full">${grouped.map(({row,indices,total},index)=>{
-                 const title=[crItem(row),plateOf(row),WorkspaceUI.formatNumber(L.money(total))+' '+row.currency].join(' · ');
+                 const title=[plateOf(row),policy?[...new Set(indices.map(i=>crItem(rows[i])))].join(" / "):crItem(row),WorkspaceUI.formatNumber(L.money(total))+' '+row.currency].join(' · ');
                  return '<div><details><summary>'+e(title)+'</summary>'+
                     registerTable([t('الفاتورة','Invoice'),t('الرصيد قبل القبض','Balance before receipt')],
                         indices.map(i=>[e(rows[i].invoiceNumber),e(rows[i].outstanding)]))+'</details>'+
                     `<label ${grouped.length===1?'hidden':''}>${e(t('مبلغ التخصيص','Allocation amount')+' · '+title)}
                     <input class="input" inputmode="decimal" name="allocation-${index}"></label></div>`;
              }).join('')}</div>
+             ${!policy&&!invoiceId?`<label class="full"><input name="credit" type="checkbox"> ${t('حفظ الزيادة في بند مسدد بالكامل كرصيد دائن للعميل','Keep an excess on a fully paid item as customer credit')}</label>`:''}
              <p class="full" data-cr-amounts role="status"></p><p class="full" data-cr-payment-error role="alert"></p>
              <button class="primary-btn full" type="submit">${t('حفظ سند القبض','Save receipt')}</button></form>`);
         const form=dialog.querySelector('[data-cr-payment]'), submit=form.querySelector('[type=submit]'), errorNode=form.querySelector('[data-cr-payment-error]');
@@ -1193,27 +1197,18 @@
             }
             const total=units(form.elements.amount.value);
             if(grouped.length===1)inputs[0].value=form.elements.amount.value;
-            let allocated=0n,invalid=false;
+            let allocated=0n,invalid=false,extras=0;
             grouped.forEach((group,i)=>{
                 const value=units(inputs[i].value);
-                invalid||=!!inputs[i].value&&value===0n&&!/^0+(\.0{1,3})?$/.test(inputs[i].value)||value>group.total;
+                invalid||=!!inputs[i].value&&value===0n&&!/^0+(\.0{1,3})?$/.test(inputs[i].value);
+                if(value>group.total)invalid||=!form.elements.credit?.checked||++extras>1;
                 allocated+=value;
             });
             form.querySelector('[data-cr-amounts]').textContent=
                 t('المقبوض','Received')+' '+WorkspaceUI.formatNumber(L.money(total))+' · '+t('الموزّع','Allocated')+' '+WorkspaceUI.formatNumber(L.money(allocated))+' · '+t('غير الموزّع','Unallocated')+' '+WorkspaceUI.formatNumber(L.money(total-allocated))+' '+first.currency;
             return !invalid&&total>0n&&allocated===total;
         };
-        form.oninput=event=>{
-            if(event.target.name==='amount'&&grouped.length>1){
-                let remaining=units(event.target.value);
-                grouped.forEach((group,index)=>{
-                    const amount=group.total,part=remaining<amount?remaining:amount;
-                    inputs[index].value=part?L.money(part):'';
-                    remaining-=part;
-                });
-            }
-            update();
-        };
+        form.oninput=update;
         if(saved){controls.forEach(control=>control.disabled=true);errorNode.textContent=t('لم يتأكد الحفظ؛ أعد المحاولة لنفس السند.','Save unconfirmed; retry the same receipt.');}
         update();
         form.onsubmit=async event=>{
@@ -1226,11 +1221,16 @@
             const vehicle=rows.every(row=>row.vehicleId===first.vehicleId)?first.vehicleId:null;
             const payload=pending?.payload||{companyId:first.companyId,customerId:first.customerId,vehicleId:vehicle,currency:first.currency,
                 amount:d.amount,receivedOn:d.receivedOn,method:d.method,...(d.method==='cash'&&d.siteId?{siteId:d.siteId}:{}),
-                overridePriority:d.overridePriority,reason:d.reason||'',
-                ...(invoiceId?{allocations:[{invoiceId,amount:L.money(units(d.amount))}]}:{
-                    groups:grouped.flatMap(({row},i)=>units(inputs[i].value)>0n?
-                        [{itemId:row.itemId,vehicleId:row.vehicleId||null,amount:L.money(units(inputs[i].value))}]:[])}),
+                ...(policy?{priorityRevision:policy.revision,vehicleAmounts:grouped.flatMap(({row},i)=>units(inputs[i].value)>0n?
+                    [{vehicleId:row.vehicleId||null,amount:L.money(units(inputs[i].value))}]:[])}:{}),
+                ...(policy?{}:invoiceId?{allocations:[{invoiceId,amount:L.money(units(d.amount))}]}:{
+                    groups:grouped.flatMap(({row,total},i)=>units(inputs[i].value)>0n?
+                        [{itemId:row.itemId,vehicleId:row.vehicleId||null,amount:L.money(units(inputs[i].value)>total?total:units(inputs[i].value))}]:[])}),
                 ...(d.method==='transfer'?{operationId:d.operationId}:d.method==='cheque'?{cheque:{bankAccountId:d.bankAccountId,number:d.chequeNumber,beneficiary:d.beneficiary,issuedOn:d.issuedOn,dueOn:d.dueOn}}:{actualCashReceived:true})};
+            if(!pending&&d.credit)grouped.forEach(({row,total},i)=>{
+                const extra=units(inputs[i].value)-total;
+                if(extra>0n)payload.advance={itemId:row.itemId,vehicleId:row.vehicleId||null,amount:L.money(extra)};
+            });
             busy=true;controls.forEach(control=>control.disabled=true);submit.disabled=true;submit.textContent=t('جارٍ الحفظ…','Saving…');
             try{
                 const result=await api('collections/register','POST',payload,token,{timeoutMs:25000,control:false});
