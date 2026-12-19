@@ -1,0 +1,83 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {businessCentersFixture} from './business-centers-fixture.js';
+import {activeSites} from '../src/collection-sites.js';
+import {today} from '../src/vehicle-domain.js';
+
+test('AB-019 work units, scoped cash, delegation, direct deposits and separate verification',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  const sites='/api/ledger/custody/sites', transfers='/api/ledger/custody/handovers';
+  const view=async(co=f.co1)=>(await f.req('GET','/api/ledger/workbench?companyId='+co)).custodyRouting;
+  const grant=async(user:any,...actions:string[])=>{
+   for(const action of actions)await f.req('POST','/api/users/'+user.id+'/grants',{action:'ledger_'+action,scope:{type:'company',id:f.co1},delegable:false});
+  };
+  const unit=await f.req('POST','/api/personnel/departments',{companyId:f.co1,typeCode:'COL',scope:'group'});
+  const primary=await f.employee(),backup=await f.employee();
+  const a={name:'Site A',unitIds:[unit.id],companyIds:[f.co1],receiverId:primary.id,effectiveOn:today()};
+  await f.req('POST',sites,a,403);
+  await grant(primary,'receive','deposit','deposit_verify','view');
+  await grant(backup,'receive','deposit','deposit_verify','view','collect','hand_over');
+  for(const action of ['customer_view','bank_view','bank_view_documents'])
+   await f.req('POST','/api/users/'+backup.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+  await f.req('POST',sites,{...a,companyIds:[f.co1,f.co2]},403);
+  const first=await f.req('POST',sites,{...a,substituteId:backup.id,substituteUntil:today()});
+  assert.equal(activeSites([first],today())[0].currentId,backup.id);
+  assert.equal(activeSites([first],'2099-01-01')[0].currentId,primary.id);
+  await f.req('POST',sites,a,409);
+  await f.req('POST',sites,{...a,name:'Site B'},409);
+  const second=await f.req('POST',sites,{...a,name:'Site B',unitIds:[],companyIds:[f.co1,f.co2],receiverId:f.org.user});
+  const next=await f.req('POST',sites,{...a,effectiveOn:'2099-01-01',previousId:first.id});
+  assert.equal(activeSites([first,next],'2099-01-01')[0].id,next.id);
+  assert.deepEqual((await view(f.co2)).sites.map((r:any)=>r.id),[second.siteId]);
+  const added=await f.req('POST','/api/companies',{arabicName:'شركة مواقع اختبار',englishName:'Synthetic sites',tradeLicenseNumber:'FR10-013',status:'Active'});
+  assert.deepEqual(await f.req('GET',sites+'?companyId='+added.id),[]);
+  const collector=await f.employee();
+  const revision=(await f.admin.query('select revision from ab.users where id=$1',[collector.id])).rows[0].revision;
+  await f.req('PATCH','/api/users/'+collector.id,{revision,companyIds:[f.co2],departmentIds:[unit.id]});
+  await grant(collector,'view','collect','hand_over','deposit');
+  for(const action of ['bank_view','bank_view_documents'])
+   await f.req('POST','/api/users/'+collector.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
+  await f.req('POST','/api/users/'+collector.id+'/grants',{action:'customer_view',scope:{type:'company',id:f.co1},delegable:false});
+  await f.bill('1000');
+  const bank=await f.bank(),wrong=await f.bank(f.co2),proof=await f.proof(),proof2=await f.proof();
+  await f.collection('20',{siteId:second.siteId});
+  const hand={companyId:f.co1,currency:'AED',amount:'10',siteId:second.siteId};
+  await f.req('POST',transfers,hand,422);
+  const deposit={companyId:f.co1,bankAccountId:bank.id,currency:'AED',amount:'20',effectiveOn:f.date,documentVersionId:proof,reference:'Site deposit'};
+  await f.req('POST','/api/ledger/deposits',{...deposit,bankAccountId:wrong.id},422);
+  const ownerDeposit=await f.req('POST','/api/ledger/deposits',deposit);
+  await f.req('POST','/api/ledger/deposits/'+ownerDeposit.id+'/confirm',{confirmedAmount:'20',bankConfirmation:'Self',accountAndDateVerified:true,effectiveOn:f.date},403);
+  await f.login(collector.username,collector.password);
+  const routing=await view();
+  assert.equal(routing.setup,undefined);
+  assert.equal(routing.sites.find((x:any)=>x.home).receiverId,backup.id);
+  await f.req('POST',sites,a,403);
+  await f.collection('100');
+  await f.req('POST','/api/ledger/deposits',{...deposit,reference:'Bypass'},409);
+  await f.collection('30',{siteId:second.siteId});
+  await f.collection('1',{siteId:added.id},422);
+  await f.req('POST',transfers,{...hand,amount:'31'},409);
+  await f.req('POST',transfers,{...hand,receiverId:primary.id},403);
+  const h=await f.req('POST',transfers,{...hand,amount:'30'});
+  await f.login();
+  await f.req('POST',transfers+'/'+h.id+'/receive',{actual:'30',reason:'Synthetic B'});
+  await f.login(collector.username,collector.password);
+  const held=(await view()).balances;
+  assert.deepEqual(held.map((x:any)=>[x.siteId,x.amount]),[[first.siteId,'100.000']]);
+  const other=await f.req('POST',transfers,{companyId:f.co1,currency:'AED',amount:'100'});
+  assert.equal(other.receiverId,backup.id);
+  await f.login(backup.username,backup.password);
+  await f.req('POST',transfers+'/'+other.id+'/receive',{actual:'100',reason:'Synthetic A'});
+  assert.equal((await view()).balances[0].amount,'100.000');
+  await f.collection('25',{siteId:first.siteId});
+  await f.req('POST',transfers,{...hand,siteId:first.siteId},422);
+  const filed=await f.req('POST','/api/ledger/deposits',{...deposit,documentVersionId:proof2,reference:'Receiver cash',amount:'125'});
+  const confirm={confirmedAmount:'125',bankConfirmation:'Bank review',accountAndDateVerified:true,effectiveOn:f.date};
+  await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm,403);
+  await f.login();
+  await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm);
+  assert.equal((await f.admin.query('select count(*) from ab.finance_custody_routes')).rows[0].count,'0');
+  assert.equal((await f.admin.query('select count(*) from ab.finance_custody_moves where company_id=$1',[f.co2])).rows[0].count,'0');
+ }finally{await f.close();}
+});

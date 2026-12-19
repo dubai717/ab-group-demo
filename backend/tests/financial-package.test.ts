@@ -333,11 +333,14 @@ test('Sharjah workers with only workflow grants can deposit Dubai company cash w
   await f.req('POST','/api/ledger/deposits',{...deposit,bankAccountId:otherBank.id},422);
   const filed=await f.req('POST','/api/ledger/deposits',deposit);
   const confirmation={confirmedAmount:'200',effectiveOn:today(),bankConfirmation:'Synthetic matching receipt',accountAndDateVerified:true};
+  await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation,403);
+  await f.login();
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation);
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation,409);
   const debt=(await f.admin.query(`select (i.amount-coalesce(sum(a.amount),0))::text outstanding
    from ab.vehicle_invoices i left join ab.vehicle_allocations a on a.invoice_id=i.id where i.id=$1 group by i.id`,[issued.id])).rows[0];
   assert.equal(debt.outstanding,'100.000');
+  await f.login(depositor.username,depositor.password);
   assert.equal((await f.req('GET','/api/ledger/deposits/held-summary')).rows.length,0);
  }finally{await f.close();}
 });
