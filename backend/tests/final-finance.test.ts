@@ -8,8 +8,8 @@ test('AB-016: create only, scope, balances and independent approval',async()=>{
  try{
   const tagged=await f.admin.query(`select integration_refs from jsonb_array_elements($1::jsonb) as t(integration_refs)
     where ${operationalRefsSql}`,[JSON.stringify([{investorId:'legacy'},{OwnerId:'legacy'},{principalReleaseId:'legacy'},
-     {profitDistribution:'legacy'},{expenseId:'operational'},{}])]);
-  assert.deepEqual(tagged.rows.map((row:any)=>row.integration_refs),[{expenseId:'operational'},{}]);
+     {profitDistribution:'legacy'},{expenseId:'operational'},{},{unclassified:'legacy'}])]);
+  assert.deepEqual(tagged.rows.map((row:any)=>row.integration_refs),[{expenseId:'operational'}]);
   const u=await f.employee(),url='/api/users/'+u.id+'/grants';
   const grant=(action:string)=>f.req('POST',url,{action,scope:{type:'company',id:f.co1},delegable:false});
   await grant('bank_create');

@@ -63,9 +63,10 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   assert.equal(Number(outgoing.amount),1850);
   assert.equal(outgoing.beneficiary,(await rows())[0].customer);
   const preview={ids:[voucher.id],signedEvidence:true};
+  assert.equal((await f.req('GET',api+'receipt-batches/'+batch.id)).chequeId,batch.chequeId);
   const staff=await f.employee();
   await f.req('POST','/api/users/'+staff.id+'/grants',{action:'ledger_voucher_approve',scope:{type:'company',id:co},delegable:false});
-  for(const action of ['ledger_view','ledger_export','ledger_report'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  for(const action of ['ledger_view','ledger_export','ledger_report','ledger_cheques','finance_view','bank_view'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
   await f.login(staff.username,staff.password);
   const limited=await f.req('GET',api+'workbench?companyId='+co);
   assert.deepEqual(limited.refunds,[]);
@@ -73,7 +74,10 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   assert.deepEqual(limited.receipts,[]);
   assert.deepEqual((await f.req('GET',api+'invoices?companyId='+co)).rows,[]);
   await f.req('GET',api+'invoices/'+loan.id+'/details?companyId='+co,undefined,404);
-  for(const kind of ['vouchers','receivables'])for(const format of ['json','print','csv'])
+  await f.req('GET',api+'receipt-batches/'+batch.id,undefined,403);
+  const book=await f.req('GET','/api/finance/workbench?companyId='+co);
+  assert.ok(!book.cheques.some((r:any)=>[batch.chequeId,chequeId].includes(r.id)));
+  for(const kind of ['vouchers','receivables','cheques'])for(const format of ['json','print','csv','excel'])
    await f.req('GET',api+'reports?companies='+co+'&from=2020-01-01&to=2099-01-01&kind='+kind+'&format='+format,undefined,403);
   for(const type of ['PV','RV','Invoice'])assert.equal((await f.req('GET',api+'package/documents?companyId='+co+'&type='+type)).rows.length,0);
   await f.req('GET',pdf+'export',undefined,403);
@@ -121,5 +125,24 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   await resolve(returned.chequeId,'Returned');
   await f.req('POST',pv+'refund',{...issue,receiptId:returned.receipts[0].id,amount:'50'},409);
   assert.equal((await rows()).find((x:any)=>x.id===returned.receipts[0].id).state,'Returned');
+ }finally{await f.close();}
+});
+
+test('Customer isolation covers installment and adjustment reports before rendering or export',async()=>{
+ const f=await ledgerFixture();
+ try{
+  const co=f.co1,staff=await f.employee(),invoice=await f.bill('45');
+  const row=(await f.admin.query('select * from ab.vehicle_invoices where id=$1',[invoice.id])).rows[0];
+  const id=randomUUID();
+  await f.admin.query(`insert into ab.vehicle_invoices(id,tenant_id,company_id,customer_id,invoice_number,kind,source_key,due_on,amount,currency,payload_cipher,created_by)
+    values($1,$2,$3,$4,900001,'finance','scope-fixture',$5,45,'AED',$6,$7)`,[id,f.org.tenant,co,row.customer_id,f.date,row.payload_cipher,f.org.user]);
+  await f.admin.query(`insert into ab.vehicle_invoice_adjustments(id,tenant_id,company_id,invoice_id,kind,amount,payload_cipher,created_by)
+    values($1,$2,$3,$4,'waiver',1,$5,$6)`,[randomUUID(),f.org.tenant,co,id,row.payload_cipher,f.org.user]);
+  const url='/api/ledger/reports?companies='+co+'&from=2020-01-01&to=2099-01-01&kind=';
+  for(const kind of ['installments','adjustments'])assert.ok(JSON.stringify(await f.req('GET',url+kind)).includes(id));
+  for(const action of ['ledger_view','ledger_export','ledger_report'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  await f.login(staff.username,staff.password);
+  for(const kind of ['installments','adjustments'])for(const format of ['json','print','csv','excel'])
+   await f.req('GET',url+kind+'&format='+format,undefined,403);
  }finally{await f.close();}
 });

@@ -1,3 +1,4 @@
+import {customerFinanceScope} from './finance.js';
 import {bankDifferences,canAttachSlip,depositOverview,slipStatus,syncDeposits} from './deposit-control.js';
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
 import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
@@ -310,7 +311,9 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     requireOk(custodySource?L.canOpen('custody',has):has('view')&&canReadRegister(m,q.companyId,q.source));
     if(q.format!=='json'){requireOk(has('report')||(custodySource&&has('custody_view')));need(m,q.format==='print'?'print':'export',q.companyId);}const book=await ledgerWorkbench(c,m,s,cipher,q.companyId),rows=q.source==='invoices'?await invoiceRegister(c,m,cipher,{companyId:q.companyId}):book[q.source],fields=q.columns.split(',');requireOk(fields.length<=30&&fields.every(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(k)&&!/(cipher|password|token)/i.test(k)&&(!rows.length||rows.some((r:any)=>Object.hasOwn(r,k)))),422,'invalidRegisterColumn');return registerResponse(rows,q,fields,q.source);}));
     app.get('/api/ledger/workbench',route(async(c:any,m:any,s:any,req:any)=>ledgerWorkbench(c,m,s,cipher,req.query.companyId)));
-    app.get('/api/ledger/receipt-batches/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_receipt_batches where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'view', r.company_id); return { id: r.id, chequeId: r.cheque_id, operationId: r.operation_id }; }));
+    app.get('/api/ledger/receipt-batches/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_receipt_batches where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'view', r.company_id);
+        requireOk((await visibleCustomerRows(c,m,[r])).length===1&&(!r.contracting_company_id||contractingRight(m,'view',r.company_id)),403,'denied');
+        return { id: r.id, chequeId: r.cheque_id, operationId: r.operation_id }; }));
     app.get('/api/ledger/card-charges/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_card_charges where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'cards', r.company_id); const rows = (await c.query('select * from ab.finance_card_splits where charge_id=$1', [r.id])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)); return { id: r.id, splits: rows }; }));
     app.get('/api/ledger/preferences', route(async (c: any, m: any, s: any) => { const r = (await c.query('select value from ab.settings where key=$1', ['ledger-prefs:' + s.user_id])).rows[0]; return r ? cipher.open(r.value.cipher) : {}; }));
     app.post('/api/ledger/preferences', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, tab: z.enum(['dashboard', 'invoices', 'collect', 'custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'reports', 'setup', 'import', 'closing', 'work', 'intercompany', 'reconciliation','priorities','compliance','entitlements','documents','receivables','cost-centres','taxes']), columns: z.array(z.string().max(60)).max(30).default([]) }).strict().parse(req.body); const has=ledgerRights(m,d.companyId);requireOk(has('view')||(['reports','custody'].includes(d.tab)&&L.canOpen(d.tab,has))); await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger-prefs:' + s.user_id, { cipher: cipher.seal(d) }]); return { saved: true }; }));
@@ -2313,6 +2316,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const [table, date] = defs[q.kind];
             const sensitive=selected.filter((co:string)=>financeRight(m,'finance_sensitive',co));
             const cheque=q.kind==='cheques';
+            const chequeScope=cheque?await customerFinanceScope(c,m,'finance_cheques'):'';
+            if(chequeScope){
+                const blocked=await c.query('select 1 from ab.finance_cheques where company_id=any($1::uuid[]) and due_on between $2 and $3 and not (true '+chequeScope+') limit 1',[selected,q.from,q.to]);
+                requireOk(!blocked.rowCount,403,'denied');
+            }
             const filter=cheque?' and (company_id=any($4::uuid[]) or '+operationalRefsSql+')':
                 q.kind==='installments'?" and kind='finance'":'';
             rows = (await c.query('select * from ab.'+table+' where company_id=any($1::uuid[]) and '+date+
@@ -2357,7 +2365,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             rows = (await c.query('select * from ab.' + tables[q.kind] + ' where company_id=any($1::uuid[])and created_at::date between $2 and $3 order by created_at,id', [selected, q.from, q.to])).rows.map((r: any) => ({ ...r, payload_cipher: undefined }));
         }
         // Never present partial financial totals as a complete report.
-        if(q.kind==='vouchers'||q.kind==='receivables'){
+        if(q.kind==='adjustments'&&rows.length){
+            const ids=[...new Set(rows.map(r=>r.invoice_id))];
+            const sources=(await c.query('select company_id,customer_id,to_jsonb(i)->>\'contracting_company_id\' as contracting_company_id from ab.vehicle_invoices i where id=any($1::uuid[]) and company_id=any($2::uuid[])',[ids,selected])).rows;
+            requireOk((await visibleCustomerRows(c,m,sources)).length===ids.length&&sources.every((r:any)=>!r.contracting_company_id||contractingRight(m,'view',r.company_id)),403,'denied');
+        }
+        if(['vouchers','receivables','installments'].includes(q.kind)){
             requireOk((await visibleCustomerRows(c,m,rows)).length===rows.length,403,'denied');
             requireOk(rows.every(r=>!r.contracting_company_id||contractingRight(m,'view',r.company_id)),403,'denied');
         }
