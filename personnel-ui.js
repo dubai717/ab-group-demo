@@ -447,10 +447,12 @@ for(const option of f.elements.managerEmployeeId.options){const emp=people.rows.
             }
             else {
                 const savedEdit=dialog?.name==='edit';
+                const refreshUnits=savedEdit||dialog?.name==='login-link'||dialog?.name==='new';
                 dialog?.stopQueuePreview?.();dialog = null;
                 draft = {};
                 success = t('تم حفظ البيانات في قاعدة البيانات المركزية.', 'Saved to the central database.');
                 await load();
+                if(refreshUnits&&ABCentral.actor?.roleId==='owner')await ABCentral.reload(false).catch(()=>{success=t('تم الحفظ. حدّث الصفحة قبل مراجعة الوحدات.','Saved. Refresh before reviewing unit memberships.');redraw();});
                 if(savedEdit&&!dialog)WorkspaceUI.revealEditor('#personnel-workspace');
             }
         }
