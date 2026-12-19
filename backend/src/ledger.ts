@@ -27,7 +27,7 @@ import { customerSpreadsheet } from './customer-spreadsheet.js';
 const Csv = createRequire(import.meta.url)('../../customer-policy.js');
 const normalize = (x: string) => x.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 import { ApiError, requireOk, sha } from './core.js';
-import { financeRight, bankForDisplay, independentReview } from './finance.js';
+import { operationalRefsSql, financeRight, bankForDisplay, independentReview } from './finance.js';
 import {canReadLedgerDeposit} from './ledger-deposit-access.js';
 import { customerCan } from './customers.js';
 import { number, today, vehicleData, vehicleRight } from './vehicle-domain.js';
@@ -179,7 +179,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 ...(has('custody_view')?await custodyRegister(c,m,s,co):{})};
         }
         const tables = ['finance_accounts', 'finance_items', 'finance_chart', 'finance_funds', 'finance_vouchers', 'finance_deposits', 'finance_custody_transfers', 'finance_journals', 'finance_periods', 'finance_cards', 'finance_card_charges', 'finance_statements', 'finance_intercompany', 'finance_kpi_facts'];
-        const out: any = { companyId: co, rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co).map((b:any)=>bankForDisplay(m,b)), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
+        const out: any = { companyId: co, sensitiveReports:financeRight(m,'finance_sensitive',co), rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co).map((b:any)=>bankForDisplay(m,b)), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
         if(financeRight(m,'ledger_configure',co))
             out.collectionSettings=await collectionSettingsReview(c,cipher,co,m.actor.roleId==='owner'?m.state.companies:[]);
         const itemCharts=await itemAccountCharts(c,co),accountDefinitions=await itemAccountDefinitions(c);
@@ -2093,6 +2093,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(q.to >= q.from, 422, 'invalidDate');
         for (const co of cos) {
             requireOk(L.canReport(q.kind,ledgerRights(m,co)));
+            if(L.sensitiveReports.includes(q.kind))requireOk(financeRight(m,'finance_sensitive',co));
             if (q.format !== 'json' && q.format !== 'print')need(m, 'export', co);
         }
         const selected = cos.filter((co: any) => { const row = m.state.companies.find((x: any) => x.id === co); return row && (!q.emirate || [row.emirate, row.emirateId].includes(q.emirate)) && (!q.areaId || row.areaId === q.areaId); });
@@ -2211,7 +2212,16 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         else if (['deposits', 'cheques', 'intercompany', 'installments', 'adjustments'].includes(q.kind)) {
             const defs: any = { deposits: ['finance_deposits', 'effective_on'], cheques: ['finance_cheques', 'due_on'], intercompany: ['finance_intercompany', 'created_at'], installments: ['vehicle_invoices', 'due_on'], adjustments: ['vehicle_invoice_adjustments', 'created_at'] };
             const [table, date] = defs[q.kind];
-            rows = (await c.query('select * from ab.' + table + ' where company_id=any($1::uuid[])and ' + date + '::date between $2 and $3' + (q.kind === 'installments' ? " and kind='finance'" : '') + ' order by ' + date + ',id', [selected, q.from, q.to])).rows.map((r: any) => ({ ...r, payload_cipher: undefined }));
+            const sensitive=selected.filter((co:string)=>financeRight(m,'finance_sensitive',co));
+            const cheque=q.kind==='cheques';
+            const filter=cheque?' and (company_id=any($4::uuid[]) or '+operationalRefsSql+')':
+                q.kind==='installments'?" and kind='finance'":'';
+            rows = (await c.query('select * from ab.'+table+' where company_id=any($1::uuid[]) and '+date+
+                '::date between $2 and $3'+filter+' order by '+date+',id',
+                [selected,q.from,q.to,...(cheque?[sensitive]:[])])).rows.map((r:any)=>({
+                    ...r,payload_cipher:undefined,...(cheque&&!sensitive.includes(r.company_id)?
+                      {beneficiary:undefined,integration_refs:undefined}:{} )
+                }));
         }
         else if(q.kind==='handover-trace'){
             const audited=selected.filter((co:any)=>financeRight(m,'ledger_audit',co));

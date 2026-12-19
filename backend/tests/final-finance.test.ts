@@ -24,6 +24,19 @@ test('AB-016: create only, scope, balances and independent approval',async()=>{
   const book=await f.req('GET','/api/finance/workbench?companyId='+f.co1);
   assert.ok(book.balances.length&&book.balances.every((b:any)=>!('bookBalance' in b)&&!('openingBalance' in b)));
   assert.deepEqual((await f.req('GET','/api/finance/group-report')).rows,[]);
+  await f.login();
+  for(const right of ['ledger_view','ledger_report','ledger_export','ledger_cheques'])await grant(right);
+  await f.login(u.username,u.password);
+  const reports='/api/ledger/reports?companies='+f.co1+'&from=2025-01-01&to=2099-01-01&kind=';
+  for(const kind of ['trial','balance','profit','cashflow','ledger','journal','profitability'])
+   await f.req('GET',reports+kind,undefined,403);
+  for(const format of ['excel','print','csv'])await f.req('GET',reports+'balance&format='+format,undefined,403);
+  await f.req('GET',reports+'cheques');
+  await f.req('GET',reports.replace(f.co1,f.co2)+'balance',undefined,403);
+  await f.login();await grant('finance_sensitive');
+  await f.login(u.username,u.password);
+  await f.req('GET',reports+'balance');
+  await f.req('GET',reports.replace(f.co1,f.co1+','+f.co2)+'balance',undefined,403);
   assert.throws(()=>independentReview({actor:{roleId:'employee'}},{user_id:u.id},{created_by:u.id}),/independentVerifierRequired/);
  }finally{await f.close();}
 });
