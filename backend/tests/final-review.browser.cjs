@@ -67,6 +67,12 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
   await p.waitForSelector('#central-session-ended',{state:'detached'});
   assert.equal(await name.inputValue(),'Unsaved sample');
   assert.equal(writes,1);
+  await p.route('**/api/personnel/employees/'+staff.id,route=>route.abort(),{times:1});
+  assert.equal(await p.evaluate(id=>ABCentral.api('personnel/employees/'+id,'POST',{},crypto.randomUUID()).then(()=>false,()=>true),staff.id),true);
+  assert.equal(await name.inputValue(),'Unsaved sample');
+  const unchanged=await p.evaluate(id=>ABCentral.api('personnel/employees/'+id),staff.id);
+  assert.equal(unchanged.nameEn,'Synthetic QA');
+  assert.equal(writes,2);
   assert.deepEqual(errors,[]);
   console.log('PASS AB-013/015 focus, responsive widths, reauthentication, retained input, no replay');
  }finally{await browser.close();}
