@@ -96,10 +96,10 @@ test('AB-019 mixed FIFO freezes eligible lines only, retired company and expired
   const delegated=await f.req('POST',sites,{name:'Delegated',companyIds:[co],unitIds:[],effectiveOn:today(),receiverId:primary.id,substituteId:sub.id,substituteUntil:today()});
   const other=await f.collection('30',{siteId:delegated.siteId});
   const own=await f.collection('40',{siteId:direct.siteId});
-  const bank=await f.bank(),proof=(await f.req('POST','/api/documents',{bankAccountId:bank.id,category:'other',
+  const bank=await f.bank(),proof=async()=>(await f.req('POST','/api/documents',{bankAccountId:bank.id,category:'other',
    title:'Bank proof',description:'Synthetic',date:f.date,name:'test.pdf',mime:'application/pdf',
-   base64:Buffer.from('%PDF-1.4 Synthetic fixture').toString('base64')})).versionId;
-  const deposit=async(amount:string,reference:string)=>f.req('POST',deposits,{companyId:co,bankAccountId:bank.id,currency:'AED',amount,effectiveOn:f.date,documentVersionId:proof,reference});
+   base64:Buffer.from('%PDF-1.4 Synthetic fixture '+crypto.randomUUID()).toString('base64')})).versionId;
+  const deposit=async(amount:string,reference:string)=>f.req('POST',deposits,{companyId:co,bankAccountId:bank.id,currency:'AED',amount,effectiveOn:f.date,documentVersionId:await proof(),reference});
   const confirm=(id:string,confirmedAmount:string,status=200)=>f.req('POST',deposits+'/'+id+'/confirm',{confirmedAmount,bankConfirmation:'bank review',accountAndDateVerified:true,effectiveOn:f.date},status);
   const old=await deposit('10','legacy');
   const current=await deposit('35','new cash');

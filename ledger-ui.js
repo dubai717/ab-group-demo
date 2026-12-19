@@ -27,6 +27,13 @@
         effective_on:['تاريخ السريان','Effective date'],until_on:['حتى','Until'],
         Scheduled:['مجدول','Scheduled'],Expired:['منتهي','Expired'],Superseded:['مستبدل','Superseded'],
         Ineligible:['المستلم غير مخوّل','Receiver ineligible'],AwaitingReceipt:['بانتظار الاستلام','Awaiting receipt']});
+    Object.assign(words,{
+        confirmed:['المبلغ المؤكد','Confirmed amount'],Confirmed:['مؤكد','Confirmed'],slipStatus:['مطابقة الإيصال','Slip check'],
+        bankStatus:['التحقق البنكي','Bank verification'],slipMatched:['تطابقت بيانات الإيصال','Slip matched'],
+        awaitingBank:['بانتظار البنك','Awaiting bank'],statementMatched:['طابق كشف البنك','Statement matched'],
+        bankConfirmed:['تأكيد بنكي يدوي','Bank verified manually'],checkSlip:['تحتاج مراجعة','Check slip'],difference:['يوجد اختلاف','Mismatch'],
+        chooseSlip:['أرفق إيصالاً واحداً أو اختره من الأرشيف','Attach one slip or select an archived slip']
+    });
     const label = k => labels[k] ? t(...labels[k]) : words[k] ? t(...words[k]) : k;
     Object.assign(words, { cash: ['نقد', 'Cash'], cheque: ['شيك', 'Cheque'], transfer: ['تحويل بنكي', 'Bank transfer'], manual: ['يدوي', 'Manual'], automatic: ['تلقائي بالأولوية', 'Automatic by priority'], monthly: ['شهري', 'Monthly'], annual: ['سنوي', 'Annual'], none: ['بدون تكرار', 'No recurrence'], trial: ['ميزان المراجعة', 'Trial balance'], balance: ['الميزانية العمومية', 'Balance sheet'], profit: ['الربح والخسارة', 'Profit and loss'], cashflow: ['حركات نقدية مصنفة', 'Classified cash movements'], ledger: ['الأستاذ العام', 'General ledger'], journal: ['اليومية', 'Journal'], receivables: ['المستحقات وأعمار الديون', 'Receivables and ageing'], custody: ['العهد', 'Custody'], vouchers: ['سندات الصرف', 'Payment vouchers'], cards: ['البطاقات', 'Cards'], kpi: ['وقائع الأداء', 'Performance facts'], vat: ['تقرير ضريبة إداري', 'Tax management report'], asset: ['أصل', 'Asset'], liability: ['التزام', 'Liability'], equity: ['حقوق الملكية', 'Equity'], income: ['إيراد', 'Income'], expense: ['مصروف', 'Expense'] });
     Object.assign(words, { collections: ['التحصيل الفعلي', 'Actual collections'], deposits: ['الإيداعات', 'Deposits'], cheques: ['الشيكات', 'Cheques'], funds: ['الصناديق', 'Funds'], intercompany: ['الحسابات المتقابلة', 'Intercompany'], installments: ['التمويلات والأقساط', 'Financing & installments'], adjustments: ['الخصومات والشطب', 'Credits & write-offs'], 'cost-centres':['مراكز التكلفة','Cost centres'],profitability: ['ربحية البنود', 'Item profitability'] });
@@ -58,6 +65,7 @@
         depositPending:['يوجد إيداع بانتظار التحقق لهذه العملة.','A deposit is awaiting verification for this currency.'],
         wholeChequeCustodyRequired:['يجب تسليم عهدة الشيكات كاملة.','Cheque custody must be handed over in full.'],
         handoverPending:['يوجد طلب تسليم بانتظار الاستلام.','A handover is already awaiting receipt.']});
+    errors.chooseSlip=words.chooseSlip;
     const message = x => errors[x] ? t(...errors[x]) : t('تعذر الحفظ. راجع البيانات والصلاحيات؛ بقيت المدخلات في النموذج.', 'Save failed. Check fields and permissions; input remains in this form.') + ' (' + x + ')';
     const api = async (path, method = 'GET', data, key, options) => {
         const n = epoch, who = ABCentral.actor?.id, r = await ABCentral.api('ledger/' + path, method, data, key, options);
@@ -85,7 +93,7 @@
     };
     const btn = (action, text, id = '') => actionRights[action]?.some(right=>!allowed(right))?'':`<button class="ghost-btn" type="button" data-ld="${action}" data-id="${e(id)}">${e(text)}</button>`;
     const registerScope=()=>`ledger:${tab}:${co}${tab==='reports'?':'+JSON.stringify([drafts.report?.kind||'trial',drafts.report?.from||'',drafts.report?.to||'',drafts.report?.companies||'',drafts.report?.currency||'',drafts.report?.groupBy||'day']):''}`;
-    function table(rows,columns,actions){const source=Object.keys(book||{}).find(k=>book[k]===rows&&Array.isArray(book[k]))||(rows===bills?'invoices':null),key=rows===report?.rows?'report':undefined;return FinancialTables.table(registerScope(),[...columns.map(label),...(actions?[t('الإجراء','Action')]:[])],rows.map(r=>[...columns.map(k=>e(k==='refill'&&r[k]===null?'—':k==='holder_id'?book.users.find(u=>u.id===r[k])?.name||r[k]:['status','kind','payment_state'].includes(k)?label(tab==='custody'&&k==='status'&&r[k]==='Pending'?'AwaitingReceipt':r[k]):k==='vehicleLabel'&&!r.vehicle_id?t('بدون مركبة','No vehicle'):r[k])),...(actions?[actions(r)]:[])]),{key,ignoreSearch:!source&&key!=='report',columns:[...columns,...(actions?[null]:[])],rawRows:rows,source,endpoint:'ledger/register-view',companyId:co,canExport:(allowed('report')||(['custody','finance_custody_transfers'].includes(source)&&allowed('custody_view')))&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='holder_id'?book.users.find(u=>u.id===v)?.name||v:['status','kind','payment_state'].includes(k)?label(v):v});}
+    function table(rows,columns,actions){const source=Object.keys(book||{}).find(k=>book[k]===rows&&Array.isArray(book[k]))||(rows===bills?'invoices':null),key=rows===report?.rows?'report':undefined;return FinancialTables.table(registerScope(),[...columns.map(label),...(actions?[t('الإجراء','Action')]:[])],rows.map(r=>[...columns.map(k=>e(k==='refill'&&r[k]===null?'—':k==='holder_id'?book.users.find(u=>u.id===r[k])?.name||r[k]:['status','kind','payment_state','slipStatus','bankStatus'].includes(k)?label(tab==='custody'&&k==='status'&&r[k]==='Pending'?'AwaitingReceipt':r[k]):k==='vehicleLabel'&&!r.vehicle_id?t('بدون مركبة','No vehicle'):r[k])),...(actions?[actions(r)]:[])]),{key,ignoreSearch:!source&&key!=='report',columns:[...columns,...(actions?[null]:[])],rawRows:rows,source,endpoint:'ledger/register-view',companyId:co,canExport:(allowed('report')||(['custody','finance_custody_transfers'].includes(source)&&allowed('custody_view')))&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='holder_id'?book.users.find(u=>u.id===v)?.name||v:['status','kind','payment_state','slipStatus','bankStatus'].includes(k)?label(v):v});}
     const amounts = () => [f('amount', 'المبلغ', 'Amount', 'text', ''), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('effectiveOn', 'تاريخ العملية', 'Effective date', 'date', now())];
     const itemFields = () => [f('itemId', 'البند المالي', 'Financial item', 'select', '', book.finance_items.map(item=>({
         ...item,name:(getLocale()==='ar'?item.name_ar:item.name_en)+(item.mappingReady?'':' — '+t('بانتظار إعداد الربط المحاسبي','Awaiting accounting mapping'))
@@ -157,11 +165,65 @@
     }
     function reset() { handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
+    function depositSummary(){
+        const data=book.depositControl;
+        if(!data)return '';
+        const pending=book.finance_deposits.filter(r=>r.status==='Review'&&(r.slipStatus!=='slipMatched'||r.bankStatus==='difference'));
+        return '<section class="record-section" data-deposit-summary><h3>'+t('عهدتي النقدية','My cash custody')+'</h3>'+
+            (data.totals.length?registerTable([t('العملة','Currency'),t('المستلم','Received'),t('المودع المؤكد','Confirmed deposits'),
+                t('بانتظار البنك','Awaiting bank'),t('المتبقي في العهدة','Still in custody'),t('المتأخر','Overdue'),t('المتاح للإيداع','Available to deposit')],
+                data.totals.map(r=>[e(r.currency),...[r.received,r.deposited,r.reserved,r.remaining,r.overdue,r.available].map(x=>e(WorkspaceUI.formatNumber(x)))])):
+                '<p>'+t('لا توجد عهدة نقدية.','No cash in custody.')+'</p>')+
+            (data.late.length?'<h4>'+t('مبالغ تجاوزت المهلة','Overdue amounts')+'</h4>'+registerTable([t('السند','Receipt'),t('آخر يوم للإيداع','Due by'),t('المتبقي','Remaining')],
+                data.late.map(r=>[e(r.number),e(r.dueOn),e(r.amount+' '+r.currency)])):'')+
+            (pending.length?'<h4>'+t('إيصالات تتطلب مراجعة','Slips requiring review')+'</h4>'+registerTable([label('reference'),label('slipStatus'),label('bankStatus')],
+                pending.map(r=>[e(r.reference),e(label(r.slipStatus)),e(label(r.bankStatus))])):'')+'</section>';
+    }
+    const slipUploads=new WeakMap();
+    async function attachSlip(file,bankAccountId,date){
+        if(!file?.size||file.size>10*1024*1024||!['application/pdf','image/png','image/jpeg'].includes(file.type))throw Error('invalidFile');
+        if(!bankAccountId||!date)throw Error('invalidReference');
+        const saved=slipUploads.get(file);
+        if(saved&&saved.bank===bankAccountId&&saved.date===date)return saved.id;
+        let binary='';
+        for(const b of new Uint8Array(await file.arrayBuffer()))binary+=String.fromCharCode(b);
+        const result=await ABCentral.api('documents','POST',{bankAccountId,date,depositSlip:true,category:'other',
+            title:'Deposit slip',name:file.name,mime:file.type,base64:btoa(binary)},crypto.randomUUID());
+        slipUploads.set(file,{bank:bankAccountId,date,id:result.versionId});
+        return result.versionId;
+    }
+    function depositForm(){
+        const mapped=book.config.depositBankAccountId;
+        const banks=(book.depositControl?.accounts||book.banks).filter(b=>b.status==='Active'&&(!mapped||b.id===mapped));
+        const bank=banks.length===1?banks[0]:null;
+        const available=book.depositControl?.totals.filter(r=>L.units(r.available)>0n)||[];
+        const currency=bank?.currency||(available.length===1?available[0].currency:book.config.currency);
+        return form('deposit',t('تسجيل إيداع جزئي أو كامل','Record a partial or full deposit'),[
+            f('bankAccountId','حساب الإيداع','Deposit account','select',bank?.id||'',banks),
+            f('amount','المبلغ','Amount','text',available.find(r=>r.currency===currency)?.available||''),
+            f('effectiveOn','تاريخ الإيداع','Deposit date','date',now()),
+            f('slip','إيصال الإيداع (صورة أو PDF)','Deposit slip (image or PDF)','file','',null,false),
+            ...(docs.length?[f('documentVersionId','أو اختر إيصالاً محفوظاً','Or choose an archived slip','select','',docs,false)]:[]),
+            f('reference','مرجع الإيداع','Deposit reference')
+        ],t('تسجيل الإيداع','Record deposit'),'deposit',
+           '<div class="full">'+btn('deposit-review',t('مطابقة الإيصال','Check slip'))+
+           '<p data-deposit-review role="status"></p><small>'+t('تبقى العهدة مفتوحة حتى التحقق البنكي.','Custody stays open until bank verification.')+'</small></div>');
+    }
+    async function depositData(form){
+        const d=serialize(form),bank=(book.depositControl?.accounts||book.banks).find(b=>b.id===d.bankAccountId);
+        if(!bank)throw Error('inactiveBank');
+        const file=form.elements.slip.files[0];
+        if(!!file===!!d.documentVersionId)throw Error('chooseSlip');
+        const companyId=co;
+        const documentVersionId=file?await attachSlip(file,bank.id,d.effectiveOn):d.documentVersionId;
+        if(co!==companyId||!form.isConnected)throw Error('staleSession');
+        return {companyId,bankAccountId:bank.id,currency:bank.currency,documentVersionId,amount:d.amount,effectiveOn:d.effectiveOn,reference:d.reference};
+    }
     function body() {
         const packageBody=FinancialPackageUI.body(tab,packageContext());if(packageBody!==null)return packageBody;
         const items = book.finance_items, accounts = accountOptions();
         if (tab === 'dashboard')
-            return `<p>${t('الأرصدة من قيود فعلية؛ العملات والشركات منفصلة. الشيك المعلق لا يسدد فاتورة. قراءة الإيصالات محلية وللمراجعة فقط؛ الربط المصرفي وWhatsApp غير مفعّلين.', 'Balances come from actual entries; companies/currencies stay separate. Pending cheques do not pay invoices. Receipt extraction is local and review-only; bank feeds and WhatsApp are inactive.')}</p><div class="ve-summary">${[['collect', t('سندات القبض', 'Receipts'), book.receipts.length], ['custody', t('العهد المفتوحة', 'Open custody'), book.custody.length], ['vouchers', t('صرف معلق', 'Pending vouchers'), book.finance_vouchers.filter(v => v.status === 'Pending').length], ['deposits', t('إيداعات للمراجعة', 'Deposits in review'), book.finance_deposits.filter(v => v.status === 'Review').length], ['cards', t('البطاقات', 'Cards'), book.finance_cards.length]].map(([v, title, n]) => '<article>' + btn('tab', title + ' — ' + n, v) + '</article>').join('')}</div>${btn('run-recurring', t('إصدار البنود الدورية المعرفة', 'Issue configured recurring items'))}${btn('reminders', t('فحص مواعيد الإيداع والبطاقات', 'Check deposit/card deadlines'))}<p>${t('التنبيهات المجدولة تحتاج تفعيل عامل التشغيل؛ هذا الزر ينفذ الفحص الفعلي الآن.', 'Scheduled reminders require an enabled worker; this button performs an actual check now.')}</p>`;
+            return depositSummary()+`<p>${t('الأرصدة من قيود فعلية؛ العملات والشركات منفصلة. الشيك المعلق لا يسدد فاتورة. قراءة الإيصالات محلية وللمراجعة فقط؛ الربط المصرفي وWhatsApp غير مفعّلين.', 'Balances come from actual entries; companies/currencies stay separate. Pending cheques do not pay invoices. Receipt extraction is local and review-only; bank feeds and WhatsApp are inactive.')}</p><div class="ve-summary">${[['collect', t('سندات القبض', 'Receipts'), book.receipts.length], ['custody', t('العهد المفتوحة', 'Open custody'), book.custody.length], ['vouchers', t('صرف معلق', 'Pending vouchers'), book.finance_vouchers.filter(v => v.status === 'Pending').length], ['deposits', t('إيداعات للمراجعة', 'Deposits in review'), book.finance_deposits.filter(v => v.status === 'Review').length], ['cards', t('البطاقات', 'Cards'), book.finance_cards.length]].map(([v, title, n]) => '<article>' + btn('tab', title + ' — ' + n, v) + '</article>').join('')}</div>${btn('run-recurring', t('إصدار البنود الدورية المعرفة', 'Issue configured recurring items'))}${btn('reminders', t('فحص مواعيد الإيداع والبطاقات', 'Check deposit/card deadlines'))}<p>${t('التنبيهات المجدولة تحتاج تفعيل عامل التشغيل؛ هذا الزر ينفذ الفحص الفعلي الآن.', 'Scheduled reminders require an enabled worker; this button performs an actual check now.')}</p>`;
         if (tab === 'invoices')
             return invoiceSuccess() + form('invoice', t('إنشاء فاتورة', 'Create invoice'), [...manualInvoiceFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('externalReference', 'مرجع المستند الخارجي (اختياري)', 'External document reference (optional)', 'text', '', null, false), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber', 'customerNumber', 'customerName', 'vehicleLabel', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => (r.id===manual().saved?.id?'<span data-new-invoice></span>':'') +
                 btn('invoice-details',t('فتح الفاتورة','Open invoice'),r.id) + (allowed('invoice_correct')?btn('invoice-correct', t('تصحيح دون حذف', 'Correct without deleting'), r.id):'')) + form('adopt', t('تصنيف فاتورة مركبة قائمة في الدفتر (غير مسددة وغير معدلة)', 'Classify existing vehicle invoice (unpaid/unadjusted)'), [f('invoiceId', 'مرجع الفاتورة القائمة', 'Existing invoice reference'), ...itemFields(), f('issuedOn', 'تاريخ التصنيف المحاسبي', 'Accounting classification date', 'date', now()), f('confirmHistoricalClassification', 'تأكيد مراجعة التصنيف', 'Confirm classification review', 'checkbox', false)], undefined, 'journal_approve');
@@ -172,7 +234,7 @@
         }
         if(tab==='custody')return custodyPanel();
         if (tab === 'deposits')
-            return collectionRegister('deposits')+form('deposit', t('إيداع جزئي أو كامل — لا يغلق العهدة قبل التأكيد', 'Partial/full deposit — custody stays open until confirmed'), [f('bankAccountId', 'الحساب النشط', 'Active account', 'select', '', book.banks.filter(b => b.status === 'Active')), ...amounts(), proofField(), f('reference', 'مرجع الإيداع', 'Deposit reference')], undefined, 'deposit',`<div class="full">${btn('deposit-review',t('قراءة بيانات الإيصال ومراجعتها','Read and review receipt data'))}<p data-deposit-review role="status"></p><small>${t('الصورة أو قراءة PDF ليست إثبات وصول للبنك؛ يلزم التحقق المالي المعتمد.','Image/PDF extraction does not prove bank receipt; authorized financial verification is required.')}</small></div>`) + form('document', t('رفع مستند مالي إلى الأرشيف الخاص', 'Upload financial evidence to private archive'), [f('title', 'عنوان المستند', 'Document title'), f('date', 'تاريخ المستند', 'Document date', 'date', now()), f('file', 'PDF أو صورة', 'PDF or image', 'file')]) + table(registerState('deposits').companyIds?.length&&!registerState('deposits').companyIds.includes(co)?[]:book.finance_deposits, ['id', 'amount', 'confirmed', 'currency', 'status'], r => r.status === 'Review' && (r.holder_id!==ABCentral.actor.id||(ABCentral.actor.roleId==='owner'&&!r.details?.siteDeposit)) && allowed('deposit_verify') ? btn('deposit-confirm', t('مراجعة يدوية وتأكيد مبلغ', 'Manual review / confirm amount'), r.id) : '');
+            return depositSummary()+depositForm()+collectionRegister('deposits')+table(registerState('deposits').companyIds?.length&&!registerState('deposits').companyIds.includes(co)?[]:book.finance_deposits, ['reference','amount','confirmed','currency','slipStatus','bankStatus'], r => r.status === 'Review' && (r.holder_id!==ABCentral.actor.id||(ABCentral.actor.roleId==='owner'&&!r.details?.siteDeposit)) && allowed('deposit_verify') ? btn('deposit-confirm', t('مراجعة يدوية وتأكيد مبلغ', 'Manual review / confirm amount'), r.id) : '');
         if (tab === 'vouchers')
             return refundPanel()+form('voucher', t('سند صرف — يبقى معلقاً حتى الاعتماد', 'Payment voucher — pending approval'), [...itemFields(), f('customerId', 'العميل إن انطبق', 'Customer if applicable', 'select', '', customers, false), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('issuedOn', 'تاريخ السند', 'Voucher date', 'date', now()), f('beneficiary', 'المستفيد', 'Beneficiary'), f('reason', 'السبب', 'Reason')], undefined, 'voucher_create') + `<form data-ld-form="approval">${FinancialTables.table(registerScope(),['✓',label('number'),label('amount'),label('status'),t('الإجراء','Action')],book.finance_vouchers.map(r=>[allowed('voucher_approve')&&(!r.details.receiptBatchId||ABCentral.actor.roleId==='owner')?`<input type="checkbox" name="voucherId" value="${e(r.id)}" ${r.status!=='Pending'||!r.cheque_id?'disabled':''}/>`:'',`<span data-ld-voucher-number>${e(r.number)}</span>${r.details.beneficiary?' — '+e(r.details.beneficiary):''}`,`${e(WorkspaceUI.formatNumber(r.amount))} ${e(r.currency)}`,label(r.status),(r.status==='Pending'&&!r.cheque_id&&allowed('voucher_create')&&allowed('cheques')?btn('prepare',t('تجهيز الشيك','Prepare cheque'),r.id):r.status==='Approved'&&r.details.receiptBatchId&&!r.delivered?btn('delivery',t('توثيق تسليم الشيك','Record cheque delivery'),r.id):r.status==='Approved'&&allowed('settle')?btn('settle',t('تأكيد صرف البنك','Confirm bank clearing'),r.id):'')+(r.details.receiptBatchId&&(r.status==='Pending'&&allowed('voucher_create')||r.status==='Approved'&&allowed('voucher_cancel'))?btn('cancel-voucher',t('إلغاء موثّق','Cancel voucher'),r.id):'')]),{key:'vouchers',columns:[null,'number','amount','status',null],rawRows:book.finance_vouchers,source:'finance_vouchers',endpoint:'ledger/register-view',companyId:co,canExport:allowed('report')&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='status'?label(v):v})}${allowed('voucher_approve')?`<label><input type="checkbox" name="signedEvidence" required/>${t('تحققت من التوقيع والمستند', 'I verified signature/evidence')}</label><button class="primary-btn">${t('اعتماد المحدد — معاينة', 'Approve selected — preview')}</button>`:''}</form>${preview && allowed('voucher_approve') ? `<section class="ld-confirm"><h3>${t('تأكيد الاعتماد النهائي', 'Final approval confirmation')}</h3><p>${preview.count} — ${Object.entries(preview.totals).map(([k, v]) => e(k) + ': ' + e(v)).join(' | ')}</p>${table(preview.vouchers, ['number', 'beneficiary', 'amount', 'currency'])}${btn('approval-confirm', t('تأكيد الاعتماد النهائي', 'Confirm final approval'))}</section>` : ''}`;
         if (tab === 'funds')
@@ -398,7 +460,7 @@
                 f('custodyDefinitionId','حساب عهدة النقد','Cash custody account','select',group.custodyDefinitionId||'',accounts),
                 f('chequeTransitDefinitionId','حساب الشيكات قيد التحصيل','Cheque transit account','select',group.chequeTransitDefinitionId||'',accounts),
                 f('customerCreditDefinitionId','أمانات العملاء','Customer credit account','select',group.customerCreditDefinitionId||'',accounts),
-                f('depositDays','مهلة الإيداع بأيام العمل','Deposit working days','number',group.depositDays||1),
+                f('depositDays','مهلة الإيداع بأيام العمل','Deposit working days','select',group.depositDays||1,[{id:1,name:t('يوم بنكي واحد','One banking day')},{id:2,name:t('يومان بنكيان','Two banking days')}]),
                 f('workdays','أيام العمل (0 الأحد إلى 6 السبت)','Workdays (0 Sunday to 6 Saturday)','text',(group.workdays||[1,2,3,4,5]).join(',')),
                 f('holidays','العطلات: تاريخ واحد في كل سطر','Holidays: one date per line','textarea',(group.holidays||[]).join('\n'),null,false)
             ],t('مراجعة وحفظ للمجموعة','Review and save for group'),'configure');
@@ -504,7 +566,7 @@
         }
         if (key === 'deposit') {
             endpoint = 'deposits';
-            payload = { ...d, companyId: co };
+            payload = await depositData(form);
         }
         if (key === 'deposit-confirm') {
             endpoint = 'deposits/' + selected + '/confirm';
@@ -692,6 +754,7 @@
         const result = await api(endpoint, httpMethod, payload, form._key ??= crypto.randomUUID());
         notice = key==='route'?t('تم حفظ مسار التسليم','Custody route saved'):
             t('تم الحفظ في قاعدة البيانات المركزية.', 'Saved in the central database.');
+        if(key==='deposit')notice=label(result.slipStatus)+' · '+label('awaitingBank');
         if (result.receipts)
             notice += ' ' + t('عدد السندات: ', 'Receipts: ') + result.receipts.length;
         drafts[key] = {};
@@ -979,8 +1042,8 @@
             ${companies.map(company=>`<label><input type="checkbox" data-cr-company value="${e(company.id)}" ${state.companyIds.includes(company.id)?'checked':''}> ${e(nameOf(state,company.id))}</label>`).join('')}
             ${registerButton('save-filter',t('حفظ كفلتر افتراضي','Save as default filter'))}
             ${registerButton('restore-filter',t('استعادة الفلتر المحفوظ','Restore saved filter'))}<span role="status" data-cr-status></span></fieldset>`;
-        if(screen==='deposits')return controls+registerTable([t('الشركة','Company'),t('المرجع','Reference'),t('المبلغ','Amount'),t('العملة','Currency'),t('الحالة','Status')],
-            state.data.rows.map(row=>[nameOf(state,row.company_id),row.reference,row.amount,row.currency,label(row.status)].map(e)));
+        if(screen==='deposits')return controls+'<label>'+t('بحث بالمرجع أو الشركة','Search reference or company')+'<input type="search" class="input" data-cr-search value="'+e(state.query)+'"></label><div data-cr-deposits>'+registerTable([t('الشركة','Company'),t('المرجع','Reference'),t('المبلغ','Amount'),t('العملة','Currency'),t('الحالة','Status')],
+            state.data.rows.filter(row=>[row.reference,nameOf(state,row.company_id)].some(x=>String(x).toLowerCase().includes(state.query.trim().toLowerCase()))).map(row=>[nameOf(state,row.company_id),row.reference,row.amount,row.currency,label(row.status)].map(e)))+'</div>';
         const groups=collectionAccountsFor(state), totals=new Map();
         for(const [,rows] of groups){const currency=rows[0].currency;totals.set(currency,[...(totals.get(currency)||[]),...rows]);}
         const accountRows=groups.map(([key,rows])=>{
@@ -1280,7 +1343,7 @@
         if(search)search.oninput=()=>{
             state.query=search.value;
             const template=document.createElement('template');template.innerHTML=collectionRegisterContent(screen,state);
-            for(const key of ['accounts','receipts']){
+            for(const key of screen==='deposits'?['deposits']:['accounts','receipts']){
                 const selector='[data-cr-'+key+']';
                 host.querySelector(selector).innerHTML=template.content.querySelector(selector).innerHTML;
             }
@@ -1529,7 +1592,14 @@
                         render();
                     return;
                 }
-                if(action==='deposit-review'){const formEl=document.querySelector('[data-ld-form=deposit]'),d=Object.fromEntries(new FormData(formEl));const review=await api('deposit-receipt-review','POST',{companyId:co,bankAccountId:d.bankAccountId,documentVersionId:d.documentVersionId,amount:d.amount,effectiveOn:d.effectiveOn,reference:d.reference},crypto.randomUUID());document.querySelector('[data-deposit-review]').textContent=t('مراجعة فقط — لا اعتماد بنكي. ','Review only — no bank verification. ')+t('الفروق: ','Differences: ')+review.differences.map(k=>({bank:t('البنك','Bank'),amount:t('المبلغ','Amount'),account:t('الحساب','Account'),date:t('التاريخ','Date'),reference:t('المرجع','Reference')})[k]||'—').join('، ')+(review.confidence!=null?' · '+t('جودة القراءة: ','Reading quality: ')+review.confidence+'%':'')+t('؛ بيانات ناقصة: ','; missing fields: ')+review.missing.map(k=>({bank:t('البنك','Bank'),amount:t('المبلغ','Amount'),account:t('الحساب','Account'),date:t('التاريخ','Date'),reference:t('المرجع','Reference')})[k]||'—').join('، ')+(review.facts?' · '+Object.entries(review.facts).filter(([k,v])=>k!=='ambiguous'&&v!=null).map(([k,v])=>({bank:t('البنك','Bank'),amount:t('المبلغ','Amount'),account:t('الحساب','Account'),date:t('التاريخ','Date'),reference:t('المرجع','Reference')})[k]+': '+v).join(' · '):t(' · لم تُستخرج بيانات موثوقة؛ يلزم التدقيق اليدوي.',' · Reliable facts were not extracted; manual review is required.'));return;}
+                if(action==='deposit-review'){
+                    const data=await depositData(document.querySelector('[data-ld-form=deposit]'));
+                    const {currency,...payload}=data;
+                    const review=await api('deposit-receipt-review','POST',payload,crypto.randomUUID());
+                    const result=review.differences.length?'difference':!review.facts||review.facts.ambiguous||review.missing.some(k=>k!=='bank')?'checkSlip':'slipMatched';
+                    document.querySelector('[data-deposit-review]').textContent=label(result)+' · '+label('awaitingBank');
+                    return;
+                }
                 if (action === 'reload') {
                     await refresh();
                     return;
@@ -1630,7 +1700,7 @@
                 if (action === 'statement-open') {
                     report = await api('statements/' + key);
                     const st = report.statement;
-                    document.querySelector('#ld-dialog').innerHTML = '<h3>' + t('مراجعة الكشف', 'Statement review') + '</h3>' + table(report.lines, ['id', 'effective_on', 'amount', 'reference', 'entry_id']) + form('statement-match', t('مطابقة السطر بالمستند الفعلي', 'Match statement line to actual document'), [f('lineId', 'السطر', 'Statement line', 'select', '', report.lines.map(r => ({ ...r, name: r.line_no + ' — ' + r.amount + ' — ' + r.reference }))), f('entryId', 'الحركة الفعلية', 'Actual ledger/charge', 'select', '', (st.card_id ? [...report.charges, ...(report.paymentVouchers || []).map(v => ({ ...v, id: 'voucher:' + v.id, amount: '-' + v.amount, reference: t('سداد بطاقة', 'Card payment') }))] : report.entries).map(r => ({ ...r, name: (r.reference || r.id) + ' — ' + (r.amount || r.debit + '/' + r.credit) })))]) + btn('statement-approve', t('اعتماد بعد زوال الفروقات', 'Approve after differences resolved'), st.id) + (st.card_id ? form('card-vouchers', t('إنشاء سند صرف مجمع لكل شركة', 'Create consolidated voucher per company'), itemFields()) : '');
+                    document.querySelector('#ld-dialog').innerHTML = '<h3>' + t('مراجعة الكشف', 'Statement review') + '</h3>' + table(report.lines, ['id', 'effective_on', 'amount', 'reference', 'entry_id']) + form('statement-match', t('مطابقة السطر بالمستند الفعلي', 'Match statement line to actual document'), [f('lineId', 'السطر', 'Statement line', 'select', '', report.lines.map(r => ({ ...r, name: r.line_no + ' — ' + r.amount + ' — ' + r.reference }))), f('entryId', 'الحركة الفعلية', 'Actual ledger/charge', 'select', '', (st.card_id ? [...report.charges, ...(report.paymentVouchers || []).map(v => ({ ...v, id: 'voucher:' + v.id, amount: '-' + v.amount, reference: t('سداد بطاقة', 'Card payment') }))] : report.entries).map(r => ({ ...r, name: (r.reference || r.id) + ' — ' + (r.amount || r.debit + '/' + r.credit) })))]) + btn('statement-approve', st.card_id?t('اعتماد بعد زوال الفروقات','Approve after differences resolved'):t('اعتماد الكشف وتسوية الإيداعات المتطابقة','Approve statement and settle matched deposits'), st.id) + (st.card_id ? form('card-vouchers', t('إنشاء سند صرف مجمع لكل شركة', 'Create consolidated voucher per company'), itemFields()) : '');
                     bind();
                     return;
                 }
@@ -1853,9 +1923,11 @@
                 {name:'bankAccountId',ar:'حساب الإيداع',en:'Deposit account',value:row.bankAccountId||'',options:row.accounts},
                 {name:'amount',ar:'المبلغ',en:'Amount',value:row.amount},
                 {name:'effectiveOn',ar:'تاريخ الإيداع',en:'Deposit date',type:'date',value:now()},
-                {name:'documentVersionId',ar:'معرّف نسخة إثبات الإيداع',en:'Deposit evidence version ID'},
+                {name:'slip',ar:'إيصال الإيداع (صورة أو PDF)',en:'Deposit slip (image or PDF)',type:'file'},
                 {name:'reference',ar:'مرجع الإيداع',en:'Deposit reference'},
-            ],async(d,key)=>{guard();await ABCentral.api('ledger/deposits','POST',{...d,companyId:row.companyId,currency:row.currency},key);
+            ],async({slip,...d},key)=>{guard();
+                const documentVersionId=await attachSlip(slip,d.bankAccountId,d.effectiveOn);
+                guard();await ABCentral.api('ledger/deposits','POST',{...d,documentVersionId,companyId:row.companyId,currency:row.currency},key);
                 guard();dialog.remove();await openHeldDeposits();});
         };
         for(const control of dialog.querySelectorAll('[data-pending-hold]'))control.onclick=()=>{
@@ -1905,5 +1977,9 @@
         try{row=await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id}));}
         catch(error){if(error.message!=='notFound'||!context.invoice)throw error;row=context.invoice;}
         showAgentInvoice(row,context.id);
+    },openDeposit:async companyId=>{
+        if(!ABCentral.actor?.canEnterLedger&&ABCentral.actor?.roleId!=='owner')return openHeldDeposits();
+        if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor.id;}
+        context=null;co=companyId;tab='deposits';app.state.currentPage='financialManagement';await load(true);
     },depositMenu,openHeldDeposits,collectionMenu,openPendingCash,openReceivables:async(customerId,sourceScroll=0)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context=null;ReceivablesUI.prepare(customerId,sourceScroll);tab='receivables';app.state.currentPage='financialManagement';await load(true);},openVouchers:async(companyId)=>{if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co=companyId;tab='vouchers';app.state.currentPage='financialManagement';await load();context=null;}, openNotification: async (companyId) => { if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor?.id;}context={companyId};co = companyId; tab = 'dashboard'; app.state.currentPage = 'financialManagement'; await load();context=null; }, render: renderPage, bind, reset, openCollection, canEnter: () => ABCentral?.enabled && (ABCentral.actor?.roleId==='owner'||ABCentral.actor?.canEnterLedger===true) };
 })(globalThis);

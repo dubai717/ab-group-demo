@@ -1,3 +1,4 @@
+import {canAttachSlip} from './deposit-control.js';
 import {registerReportConsent} from "./whatsapp-reports.js";
 import {worker,queueInbound,type Transport} from "./whatsapp-worker.js";
 import {challenge,cloudApi} from './whatsapp-cloud.js';
@@ -991,6 +992,7 @@ export async function build(options: Options) {
           companyId: z.uuid().optional(),
           bankAccountId: z.uuid().optional(),
           userId: z.uuid().optional(),
+          depositSlip:z.literal(true).optional(),
           investorAgreementId:z.uuid().optional(),
           investorProfileId:z.uuid().optional(),
           category: z.enum([
@@ -1068,7 +1070,12 @@ export async function build(options: Options) {
           initialEnrollment = false;
         }
       }
-      documentRight(m, owner, true, initialEnrollment);
+      if(d.depositSlip){
+        requireOk(d.bankAccountId&&!d.enrollmentToken&&!d.investorProfileId&&!d.parentId&&!d.parentVersionId&&d.relation==='related'&&
+          d.category==='other'&&!d.description&&['image/png','image/jpeg','application/pdf'].includes(d.mime),422,'invalidFile');
+        requireOk(await canAttachSlip(c,cipher,m,d.bankAccountId),403,'denied');
+        d.title='Deposit slip';
+      }else documentRight(m, owner, true, initialEnrollment);
       requireOk(BankPolicy.validDate(d.date), 422, "invalidDate");
       const file = Buffer.from(d.base64, "base64");
       const used = Number(

@@ -525,8 +525,8 @@ test('accounting imports retain legacy invoice mapping and use the original rece
     const cash=()=>f.collection('30',{receivedOn:now,targetInvoiceId:invoice.id,items:[{itemId:f.items.salik,amount:'30'}]});
     const first=(await cash()).receipts[0],second=(await cash()).receipts[0];
     const ordinary=await f.req('POST','/api/ledger/deposits',{companyId:f.co1,bankAccountId:bank.id,
-        currency:'AED',amount:'30',effectiveOn:now,documentVersionId:proof,reference:'DEP-ORDINARY'});
-    const reserved=await upload('deposit',columns.deposit+'\nDEP-LINKED,'+bank.id+','+first.id+','+proof+',30,AED,'+now);
+        currency:'AED',amount:'30',effectiveOn:now,documentVersionId:await f.proof(),reference:'DEP-ORDINARY'});
+    const reserved=await upload('deposit',columns.deposit+'\nDEP-LINKED,'+bank.id+','+first.id+','+await f.proof()+',30,AED,'+now);
     assert.equal(reserved.rows[0].error,undefined);
     const linked=(await commit(reserved.id)).created[0];
     await f.req('POST','/api/ledger/deposits/'+ordinary.id+'/confirm',{...confirmation,confirmedAmount:'30'});
