@@ -146,9 +146,18 @@ test('collection dispatch serializes claims, prioritizes the same collector appo
         assert.equal(carried.outstanding,'600.000');
         const invoices=(await details(a,first.taskId)).receiptInvoices;
         assert.equal(invoices.length,2);
-        await a.request('POST','/api/ledger/collections/invoices',{taskId:first.taskId,companyId:f.co1,
+        const taskCash={taskId:first.taskId,companyId:f.co1,
             customerId:customers[0],currency:'AED',receivedOn:day,actualCashReceived:true,
-            invoices:invoices.map((invoice:any)=>({invoiceId:invoice.id,amount:invoice.outstanding}))});
+            invoices:invoices.map((invoice:any)=>({invoiceId:invoice.id,amount:invoice.outstanding}))};
+        const approvalKey='financial-package-v1:approval:'+f.co1;
+        const policyKey='financial-package-v1:priority:'+f.co1+':current';
+        await f.admin.query('insert into ab.settings values($1,$2,$3),($1,$4,$5)',[f.org.tenant,approvalKey,
+          {cipher:cipher.seal({companyId:f.co1,features:['priority'],reviewedDigest:'fixture',reason:'QA',approvedBy:f.org.user,approvedOn:day})},
+          policyKey,{cipher:cipher.seal({enabled:true,itemIds:[f.items.loan],revision:1})}]);
+        await a.request('POST','/api/ledger/collections/invoices',taskCash,409);
+        assert.equal((await details(a,first.taskId)).receiptInvoices.length,2);
+        await f.admin.query('update ab.settings set value=$1 where key=$2',[{cipher:cipher.seal({enabled:false,itemIds:[f.items.loan],revision:2})},policyKey]);
+        await a.request('POST','/api/ledger/collections/invoices',taskCash);
         for(const staff of [a,b])assert(!(await workList(staff)).rows.some((row:any)=>row.customerId===customers[0]));
         const settled=await details(a,first.taskId);
         assert.equal(settled.task.state,'Closed');

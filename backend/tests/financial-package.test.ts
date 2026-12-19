@@ -472,6 +472,14 @@ test('accounting imports retain legacy invoice mapping and use the original rece
     assert.equal(prepared.rows[0].error,undefined);
     await commit(receipt.id,f.co1,403);
     await f.login(f.username,f.password);
+    await approve(f,['priority']);
+    const setPriority=(enabled:boolean,revision:number)=>f.req('POST','/api/ledger/package/priority',
+      {companyId:f.co1,enabled,itemIds:[f.items.loan],revision,confirm:true});
+    await setPriority(true,0);
+    const blocked=await upload('receipt',receipts.replace('RC-ORIGINAL','RC-BLOCKED'));
+    assert.equal(blocked.rows[0].error,'allocationPolicyReview');
+    assert.equal((await f.admin.query('select count(*)::int n from ab.finance_receipts where customer_id=$1',[f.client])).rows[0].n,0);
+    await setPriority(false,1);
     const imported=await commit(receipt.id);
     assert.equal(imported.created.length,1);
     assert.deepEqual(await commit(receipt.id),imported);
