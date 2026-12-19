@@ -1061,6 +1061,8 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         if(deferred)requireOk(d.currency==='AED'&&d.actualCashReceived,422,'actualCashRequired');
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':customer-collection:'+d.customerId]);
         const due=(await invoices(c,d)).filter((row:any)=>row.customer_id===d.customerId&&L.units(row.outstanding)>0n);
+        // Serialize the revision check and posting with the owner's policy write.
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
         const policy=await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId):null;
         requireOk(!policy?.enabled||!!vehicleAmounts,409,'allocationPolicyReview');
         requireOk(!vehicleAmounts||policy?.enabled&&policy.revision===d.priorityRevision,409,'allocationChanged');

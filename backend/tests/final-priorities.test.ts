@@ -25,7 +25,15 @@ test('AB-020 per-vehicle manual, extra credit and automatic priority without rew
   assert.equal(Number(await paid(four.id)),20);
   await policy(true,[fee,loan],1);
   await post({amount:'10',groups:[group]},409);
-  await post({amount:'60',priorityRevision:2,vehicleAmounts:[{vehicleId:a,amount:'60'}]});
+  await post({amount:'10',allocations:[{invoiceId:one.id,amount:'10'}]},409);
+  const auto={amount:'60',priorityRevision:2,vehicleAmounts:[{vehicleId:a,amount:'60'}]};
+  await post({...auto,amount:'61'},422);
+  await post({...auto,amount:'151',vehicleAmounts:[{vehicleId:a,amount:'151'}]},409);
+  await post({...auto,refundInvoice:{itemId:f.items.work_amount,vehicleId:null,amount:'10'}},409);
+  const token=crypto.randomUUID();
+  const retry=()=>f.req('POST',url,{companyId:co,customerId:f.client,currency:'AED',receivedOn:today(),method:'cash',...auto},200,token);
+  const result=await retry();
+  assert.equal((await retry()).id,result.id);
   assert.equal(Number(await paid(one.id)),10);
   assert.equal(Number(await paid(three.id)),60);
   assert.equal(Number(await paid(two.id)),0);
@@ -34,9 +42,18 @@ test('AB-020 per-vehicle manual, extra credit and automatic priority without rew
   await post({amount:'20',priorityRevision:3,vehicleAmounts:[{vehicleId:b,amount:'20'}]});
   assert.equal(Number(await paid(two.id)),20);
   assert.equal(Number(await paid(one.id)),10);
+  await policy(true,[f.items.work_amount,loan],3);
+  const refundable=await f.bill('30',f.items.work_amount);
+  await post({amount:'30',priorityRevision:4,vehicleAmounts:[{vehicleId:null,amount:'30'}]});
+  assert.equal(Number(await paid(refundable.id)),30);
+  const refunds=(await f.req('GET','/api/ledger/workbench?companyId='+co)).refunds;
+  assert.equal(refunds.length,1);
+  assert.equal(refunds[0].available,true);
+  assert.equal(Number(refunds[0].amount),30);
+  await policy(true,[loan],3,409);
   const staff=await f.employee();
   await f.req('POST','/api/users/'+staff.id+'/grants',{action:'ledger_configure',scope:{type:'company',id:co},delegable:false});
   await f.login(staff.username,staff.password);
-  await policy(false,[loan],3,403);
+  await policy(false,[loan],4,403);
  }finally{await f.close();}
 });
