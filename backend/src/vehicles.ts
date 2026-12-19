@@ -530,9 +530,14 @@ export function registerVehicles(app:any,call:any,cipher:any,options:any){
   requireOk(d.contactReview&&d.promiseReview&&d.rescheduleReview,409,'recoveryReviewRequired');
   const ids=bills.map((i:any)=>i.id);
   const hasAttempts=(await c.query("select to_regclass('ab.collection_attempts') ok")).rows[0].ok;
-  const attempts=hasAttempts?(await c.query(`select id,outcome,next_at from ab.collection_attempts
-   where company_id=$1 and vehicle_id=$2 and invoice_id=any($3::uuid[]) order by created_at`,[v.company_id,v.id,ids])).rows:[];
-  requireOk(!attempts.some((r:any)=>['promise','extension'].includes(r.outcome)&&r.next_at&&new Date(r.next_at).getTime()>Date.now()),409,'recoveryPromisePending');
+  const history=hasAttempts?(await c.query(`select id,outcome,next_at,payload_cipher,
+   created_at>coalesce((select max(created_at) from ab.vehicle_events where vehicle_id=$2 and kind='rescheduled'),'-infinity') as current_term
+   from ab.collection_attempts
+   where company_id=$1 and vehicle_id=$2 and invoice_id=any($3::uuid[])
+   order by created_at`,[v.company_id,v.id,ids])).rows:[];
+  const attempts=history.filter((r:any)=>r.current_term);
+  requireOk(!history.some((r:any)=>r.next_at&&new Date(r.next_at).getTime()>Date.now()&&
+   (['promise','extension'].includes(r.outcome)||r.outcome==='answered'&&cipher.open(r.payload_cipher).followupType==='payment')),409,'recoveryPromisePending');
   const notes=(await c.query(`select id,payload_cipher from ab.vehicle_events where vehicle_id=$1 and company_id=$2
    and kind='note' and created_at>coalesce((select max(created_at) from ab.vehicle_events where vehicle_id=$1 and kind='rescheduled'),'-infinity')`,[v.id,v.company_id])).rows
    .filter((r:any)=>cipher.open(r.payload_cipher).after?.collectionStage);
