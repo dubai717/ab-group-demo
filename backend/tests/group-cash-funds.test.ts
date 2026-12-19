@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +29,24 @@ test('Group cash setup is repeatable, preserves existing funds and tracks new co
   assert.equal((await f.req('GET',endpoint)).defaults.ceiling,input.ceiling);
   await f.req('POST',endpoint,{...input,threshold:''},503);
   assert.equal((await f.req('GET',endpoint)).defaults.threshold,input.threshold);
-  await f.admin.query(await readFile('backend/review/optional-fund-limits.sql','utf8'));
+  const sql=await readFile('backend/review/optional-fund-limits.sql','utf8');
+  assert.equal(createHash('sha256').update(sql).digest('hex'),'cd0df8e3441c5961c5184067771030aacd438cc22adb754811e390c973f40488');
+  const migration=await f.admin.connect();
+  try{
+   const columns=async()=> (await migration.query(`select column_name,is_nullable,column_default
+    from information_schema.columns where table_schema='ab' and table_name='finance_funds'
+    and column_name in ('ceiling','threshold') order by column_name`)).rows;
+   const initial=await columns();
+   assert.equal(initial.length,2);
+   await migration.query('BEGIN');
+   await migration.query(sql);
+   assert.ok((await columns()).every(r=>r.is_nullable==='YES'&&r.column_default===null));
+   await migration.query('ROLLBACK');
+   assert.deepEqual(await columns(),initial);
+   await migration.query(sql);
+   await migration.query(sql);
+   assert.deepEqual((await columns()).map(r=>r.is_nullable),['YES','YES']);
+  }finally{migration.release();}
   for(const limits of partial){
    await f.req('POST',endpoint,{...input,...limits});
    const saved=(await f.req('GET',endpoint)).defaults;
