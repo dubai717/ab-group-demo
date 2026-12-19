@@ -1742,3 +1742,23 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 #current-guide li button { display: inline-flex; align-items: center; gap: .5rem; margin-block: .25rem; }
 #current-guide li svg { width: 36px; height: 26px; }
 #current-guide > button { align-self: end; }
+
+/* The validation summary belongs to the entire fund form, above its columns. */
+.ld-form:is([data-ld-form="fund"], [data-ld-form="group-cash-funds"]) > .form-error-summary {
+  grid-column: 1 / -1;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  text-align: start;
+  line-height: 1.65;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.ld-form:is([data-ld-form="fund"], [data-ld-form="group-cash-funds"]) .field-error {
+  grid-column: 1 / -1;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
