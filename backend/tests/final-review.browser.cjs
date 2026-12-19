@@ -73,6 +73,27 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
   const unchanged=await p.evaluate(id=>ABCentral.api('personnel/employees/'+id),staff.id);
   assert.equal(unchanged.nameEn,'Synthetic QA');
   assert.equal(writes,2);
+  // Let the real server commit. Drop only the response, then explicitly retry with the identical key.
+  const path='personnel/employees/'+staff.id;
+  const token=crypto.randomUUID();
+  const body={companyId:f.companyId,departmentId:unchanged.departmentId,nameAr:'موظف اصطناعي',nameEn:'Confirmed once',jobTitle:'QA',hiredOn:'2025-01-01',revision:unchanged.revision};
+  let committed;
+  await p.route('**/api/'+path,async route=>{
+   const response=await route.fetch();
+   committed=await response.json();
+   await route.abort();
+  },{times:1});
+  const submit=()=>p.evaluate(async a=>ABCentral.api(a.path,'POST',a.body,a.token).catch(()=>null),{path,body,token});
+  assert.equal(await submit(),null);
+  assert.equal(writes,3);
+  const read=()=>p.evaluate(url=>ABCentral.api(url),path);
+  const saved=await read();
+  assert.equal(saved.revision,unchanged.revision+1,JSON.stringify(committed));
+  assert.equal(saved.nameEn,'Confirmed once');
+  assert.deepEqual(await submit(),committed);
+  assert.equal((await read()).revision,saved.revision);
+  assert.equal(writes,4);
+  console.log('PASS AB-015 lost response after commit, explicit same-key retry, single revision');
   assert.deepEqual(errors,[]);
   console.log('PASS AB-013/015 focus, responsive widths, reauthentication, retained input, no replay');
  }finally{await browser.close();}
