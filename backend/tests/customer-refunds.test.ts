@@ -111,6 +111,9 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   await f.bill('50',other.id);
   const returned=await f.req('POST',api+'collections/register',{...request,refundInvoice:undefined,amount:'50',groups:[group(other.id,'50')],cheque:{...request.cheque,number:'RETURN'}});
   await resolve(returned.chequeId,'Collected');
+  const pending=await f.req('POST',pv+'refund',{...issue,receiptId:returned.receipts[0].id,amount:'50'});
+  await resolve(returned.chequeId,'Returned',409);
+  await f.req('POST',pv+pending.id+'/cancel',{effectiveOn:day,reason:'Return before payment'});
   await resolve(returned.chequeId,'Returned');
   await f.req('POST',pv+'refund',{...issue,receiptId:returned.receipts[0].id,amount:'50'},409);
   assert.equal((await rows()).find((x:any)=>x.id===returned.receipts[0].id).state,'Returned');
