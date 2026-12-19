@@ -27,6 +27,15 @@ const f=require('../../work/personnel-directory-browser-fixture.json');
    await p.evaluate(()=>WorkspaceUI.revealEditor('#hr-form'));
    await p.waitForFunction(()=>document.activeElement?.id==='hr-form'&&document.activeElement.getBoundingClientRect().top<350);
   }
+  for(const locale of ['ar','en']){
+   await p.evaluate(lang=>setLocale(lang),locale);
+   await p.click('[data-current-guide]');
+   const help=p.locator('#current-guide');
+   await help.waitFor();
+   assert.match(await help.innerText(),locale==='ar'?/الحقول المطلوبة/:/required fields/);
+   assert.doesNotMatch(await help.innerText(),/IBAN|الآيبان|Synthetic QA/);
+   await help.locator('button').click();
+  }
   const name=p.locator('#hr-form [name=nameEn]');
   await name.fill('Unsaved sample');
   await p.context().clearCookies();

@@ -291,6 +291,7 @@ const EmployeeGuide = (() => {
  const sections = new Set(['customers', 'vehicles']);
 
  function link(page, locale) {
+  if(globalThis.ABCentral?.enabled)return '<button type="button" class="secondary-btn employee-guide-button" data-current-guide>'+ (locale==='ar'?'دليل هذه الشاشة':'Page guide')+'</button>';
   if (!sections.has(page)) return '';
   const language = locale === 'ar' ? 'ar' : 'en';
   const name = page+'-'+language+'.pdf';
@@ -299,5 +300,55 @@ const EmployeeGuide = (() => {
    '" download="'+name+'">'+label+' <span dir="ltr">(PDF)</span></a>';
  }
 
- return {link};
+ const steps=[
+  ['[data-hr=new]','أضف موظفاً وحدد شركة التوظيف والوحدة، ثم راجع الاسم قبل الحفظ.','Add an employee, select the employer and unit, then check the name before saving.'],
+  ['[data-hr=departments]','افتح الوحدات الإدارية وراجع النطاق والحالة قبل اختيار الوحدة.','Open Administrative units and check scope and status before choosing a unit.'],
+  ['[data-hr=edit],[data-ve=edit-record],[data-cu=edit],[data-cd=edit],[data-bk=edit]','اختر تعديل، وغيّر الحقول المتاحة ثم احفظ وانتظر التأكيد.','Select Edit, change available fields, save and wait for confirmation.'],
+  ['[data-bk=new]','اختر إضافة حساب، وحدد الشركة والبنك وتحقق من رقم الآيبان قبل الحفظ.','Choose Add account, select the company and bank, then check the IBAN before saving.'],
+  ['[data-hr=new-task]','اختر مهمة جديدة، وحدد المسؤول والموعد ثم راجع المهمة.','Choose New task, set the assignee and deadline, then review the task.'],
+  ['[type=search]','اكتب جزءاً من الاسم أو الرقم في البحث، وامسح البحث للعودة إلى السجل.','Search by part of a name or number. Clear the search to return to the register.'],
+  ['[data-ld-form=invoice] [type=submit]','راجع العميل والمبلغ وتاريخ الاستحقاق قبل إصدار الفاتورة.','Verify customer, amount and due date before issuing the invoice.'],
+  ['[data-ld-form=collect] [type=submit]','طابق الفواتير والمبلغ وطريقة الدفع قبل تسجيل القبض.','Match invoices, amount and payment method before recording collection.'],
+  ['[data-ld-form=deposit] [type=submit]','طابق سندات القبض مع مرجع الإيداع والمبلغ.','Match the receipts to the deposit reference and amount.'],
+  ['[data-ld-form=handover] [type=submit]','راجع المستلم والسندات قبل تسليم العهدة.','Check the recipient and receipts before handing over custody.'],
+  ['#hr-form [type=submit],#cu-editor [type=submit],#ve-edit [type=submit],#cd-profile-form [type=submit]','أكمل الحقول المطلوبة ثم احفظ مرة واحدة وانتظر النتيجة.','Complete required fields, save once and wait for confirmation.']
+ ];
+ async function open(button){
+  const ar=getLocale()==='ar',t=(a,b)=>ar?a:b;
+  if(button.disabled)return;
+  button.disabled=true;
+  const modal=document.createElement('dialog');
+  modal.className='record-form-dialog';
+  modal.id='current-guide';
+  modal.innerHTML='<h2></h2><ol></ol><button type="button" class="secondary-btn"></button>';
+  modal.querySelector('button').textContent=t('إغلاق','Close');
+  modal.querySelector('button').onclick=()=>modal.close();
+  modal.onclose=()=>modal.remove();
+  const list=modal.querySelector('ol');
+  function add(text){
+   const item=document.createElement('li');
+   item.textContent=text;
+   list.append(item);
+  }
+  try{
+   const fresh=await ABCentral.api('bootstrap');
+   if(!button.isConnected)return;
+   if(JSON.stringify(fresh.actor)!==JSON.stringify(ABCentral.actor)||JSON.stringify(fresh.grants)!==JSON.stringify(ABCentral.grants)){
+    add(t('تغيرت الصلاحيات. راجع مدخلاتك ثم حدّث الصفحة.','Access changed. Check your input, then refresh the page.'));
+   }else{
+    modal.querySelector('h2').textContent=button.textContent+' · '+document.querySelector('.page-heading h1').textContent;
+    add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
+    for(const [selector,arabic,english] of steps){
+     const target=[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible');
+     if(target)add(t(arabic,english));
+    }
+   }
+  }catch(err){
+   if(err.status===401||!button.isConnected)return;
+   add(t('تعذر التحقق من الصلاحيات. حاول مجدداً.','Could not verify access. Try again.'));
+  }finally{button.disabled=false;}
+  document.body.append(modal);
+  modal.showModal();
+ }
+ return {link,open};
 })();

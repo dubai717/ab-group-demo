@@ -1207,6 +1207,8 @@ function bindGlobalEvents() {
   ContractingCompaniesUI.bind();
   InvestorUI.bind();
   WorkspaceUI.bind();
+  const guide=document.querySelector('[data-current-guide]');
+  if(guide)guide.onclick=()=>EmployeeGuide.open(guide);
   CustomerUI.bind();
   VehicleUI.bind();
   FinanceWorkbench.bind();
