@@ -328,6 +328,8 @@ const EmployeeGuide = (() => {
   modal.querySelector('button').onclick=()=>modal.close();
   modal.onclose=()=>modal.remove();
   const list=modal.querySelector('ol');
+  const sameAccess=fresh=>JSON.stringify(fresh.actor)===JSON.stringify(ABCentral.actor)&&JSON.stringify(fresh.grants)===JSON.stringify(ABCentral.grants);
+  const visible=el=>el.isConnected&&el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible';
   function add(text,target){
    const item=document.createElement('li');
    item.textContent=text;
@@ -340,10 +342,15 @@ const EmployeeGuide = (() => {
     if(target.type==='search')icon.innerHTML='<circle cx="21" cy="15" r="12" stroke="currentColor" fill="none" stroke-width="3"/><path d="M30 24L42 35" stroke="currentColor" stroke-width="4"/>';
     if(target.type==='submit')icon.innerHTML='<rect x="4" y="4" width="46" height="30" rx="6" fill="#087566"/><path d="M16 19L24 26L38 12" fill="none" stroke="white" stroke-width="3"/>';
     demo.append(t('أرني مكان الأداة','Show on page'));
-    demo.onclick=()=>{
-     modal.close();
-     if(!target.isConnected||target.matches(':disabled'))return;
-     target.scrollIntoView({block:'center'});
+    demo.onclick=async()=>{
+     demo.disabled=true;
+     try{
+      const fresh=await ABCentral.api('bootstrap');
+      if(!modal.open||!button.isConnected||!sameAccess(fresh)||!visible(target))return;
+      target.scrollIntoView({block:'center'});
+     }catch{return;}
+     finally{modal.close();}
+
      target.focus({preventScroll:true});
      target.animate([{outline:'4px solid #0b8774'},{outline:'4px solid #0b8774'},{outline:'0 solid transparent'}],2400);
     };
@@ -354,7 +361,7 @@ const EmployeeGuide = (() => {
   try{
    const fresh=await ABCentral.api('bootstrap');
    if(!button.isConnected)return;
-   if(JSON.stringify(fresh.actor)!==JSON.stringify(ABCentral.actor)||JSON.stringify(fresh.grants)!==JSON.stringify(ABCentral.grants)){
+   if(!sameAccess(fresh)){
     add(t('تغيرت الصلاحيات. راجع مدخلاتك ثم حدّث الصفحة.','Access changed. Check your input, then refresh the page.'));
    }else{
     modal.querySelector('h2').textContent=button.textContent+' · '+document.querySelector('.page-heading h1').textContent;
@@ -367,7 +374,7 @@ const EmployeeGuide = (() => {
     list.before(modules);
     add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
     for(const [selector,arabic,english] of steps){
-     const target=[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible');
+     const target=[...document.querySelectorAll(selector)].find(visible);
      if(target)add(t(arabic,english),target);
     }
    }
