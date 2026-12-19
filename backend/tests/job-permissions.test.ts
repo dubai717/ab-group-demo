@@ -69,14 +69,14 @@ test('job templates preserve direct grants, allow cross-company collection and i
                 const listHeight=()=>editor.locator('[data-job-actions]').evaluate(element=>element.clientHeight);
                 const initialListHeight=await listHeight();
                 if(width>=720){
-                    assert(initialSize[0]<650);
+                    assert(Math.abs(initialSize[0]-800)<=4);
                     await dialog.locator('[data-window-max]').click();
                     assert((await listHeight())>initialListHeight);
                     await dialog.locator('[data-window-max]').click();
                     assert.deepEqual(await geometry(),initialSize);
-                    await dialog.evaluate(element=>{element.style.width='660px';element.style.height='700px';});
+                    await dialog.evaluate(element=>{element.style.width="860px";element.style.height="880px";});
                     assert((await listHeight())>initialListHeight);
-                    await dialog.evaluate(element=>{element.style.width='600px';element.style.removeProperty('height');});
+                    await dialog.evaluate(element=>{element.style.width="800px";element.style.removeProperty('height');});
                 }
                 const scrollable=await editor.locator('[data-job-actions]').evaluate(el=>{
                     for(const section of el.querySelectorAll('details'))section.open=true;

@@ -1114,13 +1114,13 @@ dialog.job-template-window[open] {
 }
 .job-template-window:not(.record-maximized) [data-job-actions] :is(h4,h5) {margin-block:.4rem}
 @media(min-width:600px){
-  .job-template-window:not(.record-maximized) .job-template-editor {
+  .job-template-window .job-template-editor {
     display:grid;
     grid-template-columns:repeat(2,minmax(0,1fr));
     grid-template-rows:auto minmax(7rem,1fr);
     align-items:end;
   }
-  .job-template-window:not(.record-maximized) .job-template-editor > fieldset {
+  .job-template-window .job-template-editor > fieldset {
     grid-column:1 / -1;
     align-self:stretch;
   }
