@@ -14,9 +14,29 @@ test('Group cash setup is repeatable, preserves existing funds and tracks new co
   const input={name:'Cash fund',holderId:f.org.user,definitionId:f.accounts.cash.id,currency:'AED',ceiling:'20000',threshold:'500',companyIds:[f.co1,f.co2],autoApply:true};
   const existingRow=async()=> (await f.admin.query('select * from ab.finance_funds where id=$1',[existing.id])).rows[0];
   const snapshot=await existingRow();
-  await f.req('POST',endpoint,{...input,ceiling:'',threshold:''},503);
+  const partial=[{ceiling:'',threshold:'50'},{ceiling:'500',threshold:''},{ceiling:'',threshold:''}];
+  for(const limits of partial){
+   await f.req('POST',endpoint,{...input,...limits},503);
+   assert.deepEqual(await existingRow(),snapshot);
+   assert.equal((await charts()).rowCount,1);
+   assert.equal(await journalCount(),before);
+  }
   assert.equal((await f.req('GET',endpoint)).defaults,null);
+  await f.req('POST',endpoint,input);
+  const old=(await charts()).rows;
+  assert.equal(old.length,2);
+  assert.equal((await f.req('GET',endpoint)).defaults.ceiling,input.ceiling);
+  await f.req('POST',endpoint,{...input,threshold:''},503);
+  assert.equal((await f.req('GET',endpoint)).defaults.threshold,input.threshold);
   await f.admin.query(await readFile('backend/review/optional-fund-limits.sql','utf8'));
+  for(const limits of partial){
+   await f.req('POST',endpoint,{...input,...limits});
+   const saved=(await f.req('GET',endpoint)).defaults;
+   assert.deepEqual([saved.ceiling,saved.threshold],[limits.ceiling||null,limits.threshold||null]);
+   assert.deepEqual((await charts()).rows,old);
+   assert.deepEqual(await existingRow(),snapshot);
+   assert.equal(await journalCount(),before);
+  }
   assert.deepEqual(await existingRow(),snapshot);
   const applied=await f.req('POST',endpoint,input);
   assert.deepEqual(await existingRow(),snapshot);
