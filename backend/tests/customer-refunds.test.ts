@@ -27,7 +27,27 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   await f.req('POST',pv+'refund',issue,409);
   assert.equal((await rows())[0].available,false);
   const resolve=(id:string,outcome:string,status=200)=>f.req('POST',api+'cheques/'+id+'/resolve',{outcome,effectiveOn:day,reason:'Bank test',bankConfirmation:'Synthetic reference'},status);
+  const pdf=api+'forms/batch/'+batch.id+'?mode=';
+  await f.req('GET',pdf+'print',undefined,409);
   await resolve(batch.chequeId,'Collected');
+  const combined='RV-'+batch.receipts[0].number;
+  for(const mode of ['print','export']){
+   const doc=await f.req('GET',pdf+mode);
+   assert.equal(doc.number,combined);
+   const bytes=Buffer.from(doc.base64,'base64');
+   assert.equal(bytes.subarray(0,4).toString(),'%PDF');
+   const {PDFDocument}=await import('pdf-lib');
+   assert.ok((await PDFDocument.load(bytes)).getPageCount()>0);
+  }
+  const statement=api+'customer-statement?companies='+co+'&customerId='+f.client;
+  const movements=(await f.req('GET',statement)).rows.filter((r:any)=>r.type==='RV');
+  assert.equal(movements.length,3);
+  assert.ok(movements.every((r:any)=>r.reference.includes(combined)));
+  assert.equal(movements.reduce((sum:number,r:any)=>sum+Number(r.credit),0),3000);
+  for(const mode of ['print','excel']){
+   const output=await f.req('GET',statement+'&format='+mode);
+   assert.ok(JSON.stringify(output.data||output.matrix).includes(combined));
+  }
   assert.equal((await rows())[0].available,true);
   const bills=(await f.req('GET',api+'invoices?companyId='+co)).rows;
   assert.equal(bills.length,3);
@@ -45,7 +65,16 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   const preview={ids:[voucher.id],signedEvidence:true};
   const staff=await f.employee();
   await f.req('POST','/api/users/'+staff.id+'/grants',{action:'ledger_voucher_approve',scope:{type:'company',id:co},delegable:false});
+  for(const action of ['ledger_view','ledger_export'])await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
   await f.login(staff.username,staff.password);
+  const limited=await f.req('GET',api+'workbench?companyId='+co);
+  assert.deepEqual(limited.refunds,[]);
+  assert.deepEqual(limited.finance_vouchers,[]);
+  assert.deepEqual(limited.receipts,[]);
+  for(const type of ['PV','RV','Invoice'])assert.equal((await f.req('GET',api+'package/documents?companyId='+co+'&type='+type)).rows.length,0);
+  await f.req('GET',pdf+'export',undefined,403);
+  await f.req('GET',statement,undefined,404);
+  await f.req('GET',api+'workbench?companyId='+f.co2,undefined,403);
   await f.req('POST',pv+'approval-preview',preview,403);
   await f.login();
   const approved=await f.req('POST',pv+'approval-preview',preview);
@@ -56,7 +85,14 @@ test('AB-021 one cheque batch, customer liability, signed cheque, delivery and b
   await f.req('POST',pv+voucher.id+'/settle',settle);
   await f.req('POST',pv+voucher.id+'/settle',settle,409);
   await f.req('POST',pv+'refund',issue,409);
+  const snapshot=async()=> (await f.admin.query(`select
+   (select count(*) from ab.finance_entries) entries,(select count(*) from ab.finance_custody_moves) custody,
+   (select count(*) from ab.finance_vouchers) vouchers,(select count(*) from ab.finance_allocation_reversals) reversals,
+   (select status from ab.finance_cheques where id=$1) incoming`,[batch.chequeId])).rows[0];
+  const paidState=await snapshot();
   await resolve(batch.chequeId,'Returned',409);
+  assert.deepEqual(await snapshot(),paidState);
+  await f.req('POST',pv+'refund',issue,409);
   assert.equal(await balance(work),0);
   assert.equal(await balance(f.accounts.expense.charts[co]),0);
   assert.equal(await balance(f.accounts.income.charts[co]),1150);

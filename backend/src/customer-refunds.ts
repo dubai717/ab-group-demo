@@ -85,6 +85,8 @@ export async function refundVoucher(c:any,cipher:any,m:any,s:any,d:any){
 export async function checkRefund(c:any,cipher:any,m:any,v:any,stage:string){
  const data=cipher.open(v.payload_cipher);
  if(!data.receiptBatchId||!(data.refundReceiptId||data.workInvoiceId))return false;
+ const client=(await c.query('select company_id from ab.customers where id=$1',[v.customer_id])).rows[0];
+ requireOk(client&&customerCan(m,'view',client.company_id),403,'denied');
  if(stage==='approve')requireOk(m.actor.roleId==='owner',403,'ownerOnly');
  await lockBatch(c,data.receiptBatchId);
  const result=await c.query(`select 1 from ab.finance_receipts r where r.batch_id=$1 and r.item_id=$2

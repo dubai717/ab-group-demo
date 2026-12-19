@@ -1,6 +1,6 @@
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
 import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
-import {ledgerForm,renderLedgerPdf} from "./ledger-pdf.js";
+import {batchForm,ledgerForm,renderLedgerPdf} from "./ledger-pdf.js";
 import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
 import {assignInvestorFund,fundingBalances,fundAssignments} from './funding-balances.js';
@@ -178,6 +178,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
             return {companyId:co,rights:L.rights.filter(r=>has(r.slice(7))),finance_items:[],finance_chart:[],package:{},
                 ...(has('custody_view')?await custodyRegister(c,m,s,co):{})};
         }
+        const customerCompanies=m.state.companies.filter((x:any)=>customerCan(m,'view',x.id)).map((x:any)=>x.id);
         const tables = ['finance_accounts', 'finance_items', 'finance_chart', 'finance_funds', 'finance_vouchers', 'finance_deposits', 'finance_custody_transfers', 'finance_journals', 'finance_periods', 'finance_cards', 'finance_card_charges', 'finance_statements', 'finance_intercompany', 'finance_kpi_facts'];
         const out: any = { companyId: co, sensitiveReports:financeRight(m,'finance_sensitive',co), rights: L.rights.filter((r: string) => financeRight(m, r, co)), config: await config(c, cipher, co), banks: m.bank.list().filter((b: any) => b.companyId === co).map((b:any)=>bankForDisplay(m,b)), users: m.state.users.filter((u: any) => u.status === 'Active').map((u: any) => ({ id: u.id, name: u.nameEn || u.fullName || u.username })), scope: 'posted ledger only; no inferred opening balances; currencies kept separate' };
         if(financeRight(m,'ledger_configure',co))
@@ -195,6 +196,11 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 :tab==='finance_items'?'':' where company_id=$1';
             let rows = (await c.query('select * from ab.' + tab + filter + ' order by created_at desc limit 20001', filter ? [co] : [])).rows;
             requireOk(rows.length<=20000,422,'registerTooLarge');
+            if(tab==='finance_vouchers'){
+                const clients=new Set((await c.query('select id from ab.customers where id=any($1::uuid[]) and company_id=any($2::uuid[])',
+                    [rows.map((r:any)=>r.customer_id).filter(Boolean),customerCompanies])).rows.map((r:any)=>r.id));
+                rows=rows.filter((r:any)=>!r.customer_id||clients.has(r.customer_id));
+            }
             if (tab === 'finance_items') {
                 const definitions=new Map<string,any>();
                 out[tab]=rows.flatMap((row:any)=>{
@@ -240,7 +246,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
             const delivered=new Set((await c.query("select entity_id from ab.finance_events where company_id=$1 and action='refund_cheque_delivered'",[co])).rows.map((r:any)=>r.entity_id));
             for(const v of out.finance_vouchers)if(v.details?.receiptBatchId)v.delivered=delivered.has(v.id);
         }
-        out.receipts = (await c.query('select id,receipt_number,customer_id,vehicle_id,item_id,kind,amount::text,currency,holder_id,payment_state,received_on,batch_id from ab.finance_receipts where company_id=$1 and item_id is not null order by created_at desc limit 20001', [co])).rows;
+        out.receipts = (await c.query('select id,receipt_number,customer_id,vehicle_id,item_id,kind,amount::text,currency,holder_id,payment_state,received_on,batch_id from ab.finance_receipts where company_id=$1 and item_id is not null and (customer_id is null or customer_id in (select id from ab.customers where company_id=any($2::uuid[]))) order by created_at desc limit 20001', [co,customerCompanies])).rows;
         if(!financeRight(m,'ledger_audit',co))out.finance_custody_transfers=out.finance_custody_transfers.filter((r:any)=>r.sender_id===s.user_id||r.receiver_id===s.user_id);
         for(const row of out.finance_custody_transfers){
             row.requestNumber=row.id;
@@ -277,9 +283,10 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     });
     registerReceivables(app,route,cipher);
     app.get('/api/ledger/forms/:kind/:id',route(async(c:any,m:any,s:any,req:any)=>{
-        const kind=z.enum(['invoice','receipt']).parse(req.params.kind);
+        const kind=z.enum(['invoice','receipt','batch']).parse(req.params.kind);
         const {mode}=z.strictObject({mode:z.enum(['print','export'])}).parse(req.query);
-        const form=await ledgerForm(c,cipher,m,kind,id.parse(req.params.id),mode);
+        const form=kind==='batch'?await batchForm(c,cipher,m,id.parse(req.params.id),mode):
+            await ledgerForm(c,cipher,m,kind,id.parse(req.params.id),mode);
         return {number:form.number,...await renderLedgerPdf([form])};
     }));
     app.post('/api/ledger/deposit-receipt-review',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({companyId:id,bankAccountId:id,documentVersionId:id,amount:positive,effectiveOn:day,reference:text}).strict().parse(req.body);need(m,'deposit',d.companyId);return reviewDepositReceipt(c,m,cipher,options.objects,d);}));
@@ -1013,7 +1020,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const vehicles=[...new Set<string|null>([...(vehicle_id?[vehicle_id]:[]),...invoiceIds.map((key:string)=>invoiceById.get(key)?.vehicleId||null)])];
             const plates=vehicles.filter(Boolean).map(key=>{const vehicle=vehicleById.get(key!);return vehicle?[vehicle.vehicleNumber,vehicle.plate].filter(Boolean).join(' / '):'';}).filter(Boolean);
             const party=parties.get(customer_id) as any;
-            return {...row,customerNumber:party?.customerNumber||'',customerName:party?.customerName||'',plates,
+            return {...row,canPrint:financeRight(m,'ledger_print',row.company_id),canDownload:financeRight(m,'ledger_export',row.company_id),customerNumber:party?.customerNumber||'',customerName:party?.customerName||'',plates,
                 hasVehicle:vehicles.some(Boolean),multipleVehicles:vehicles.filter(Boolean).length>1};
         });
         const deferredCompanies=[];

@@ -1144,6 +1144,7 @@
                 rows.map(r=>[registerButton('line','#'+r.number,r.id),e(t(r.nameAr,r.nameEn)),e(r.plates.join(' · ')||t('بدون مركبة','No vehicle')),
                     e(WorkspaceUI.formatNumber(r.amount)),e(label(r.state))]))+
             '<strong>'+t('إجمالي القبض','Total received')+' '+e(WorkspaceUI.formatNumber(L.money(total))+' '+rows[0].currency)+'</strong>');
+        if(rows.every(r=>r.state==='Cleared'))addDocumentActions(d,'batch',batchId,rows[0]);
         for(const b of d.querySelectorAll('[data-cr=line]'))b.onclick=()=>openReceiptRegister(b.dataset.id);
     }
     function openRegisterPayment(state,matching,invoiceId,snapshot=state.data){
