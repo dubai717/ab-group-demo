@@ -7,7 +7,8 @@ import {applyPreservingRelease} from './preserved-staging-release.js';
 import {personnelReleaseGuard} from './personnel-release.js';
 export async function verifiedBackup(){
  const bytes=await readFile('work/backups/staging.abbackup'),proof=JSON.parse(await readFile('work/backups/restore-proof.json','utf8'));
- if(proof.restoreVerified!==true||proof.encryptedObjectsVerified!==true||proof.archiveSha256!==sha(bytes)||!proof.snapshotId||Date.now()-Date.parse(proof.createdAt)>3600000)throw Error('fresh restored backup required');
+ const age=Date.now()-Date.parse(proof.createdAt);
+ if(!Number.isFinite(age)||age<0||proof.restoreVerified!==true||proof.encryptedObjectsVerified!==true||proof.archiveSha256!==sha(bytes)||!proof.snapshotId||age>3600000)throw Error('fresh restored backup required');
  const restored=restoreArchive(bytes,process.env.BACKUP_ENCRYPTION_KEY||''),context=JSON.parse(restored.objects.get('metadata/restore-context.json')!.toString());if(context.snapshotId!==proof.snapshotId)throw Error('snapshot mismatch');return {context,proof};
 }
 async function run(){let pool:Pool|undefined;try{

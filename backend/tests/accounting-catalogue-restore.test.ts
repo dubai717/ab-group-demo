@@ -1,3 +1,4 @@
+import {rehearseFunds} from "../deploy/funds-restore-check.js";
 import {preserveSnapshot as aclSnapshot,assertPreserved as verifyAcl} from '../deploy/preserved-staging-release.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -341,10 +342,13 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             assert.throws(()=>validateBusinessLedger(joint,base,[...combined,{...funds,sql:funds.sql+' '}]),/FUNDS_PIN/);
             assert.throws(()=>validateBusinessLedger([...joint,{...funds,sha256:'bad'}],base,plan042),/FUNDS_LEDGER/);
             assert.equal((await ready042()).pending,1);
-            assert.equal((await applyBusinessCenters(target,await context(),{dryRun:true,plan:plan042})).applied,1);
+            await assert.rejects(rehearseFunds(target,beforeJoint,plan042),/FUNDS_REQUIRES/);
+            await rehearseFunds(target,await context(),plan042);
+            assert.deepEqual(await ledger(),joint);
             assert.equal((await ready042()).pending,1);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan042})).applied,1);
             assert.equal((await ready042()).pending,0);
+            await assert.rejects(rehearseFunds(target,await context(),plan042),/ONLY_042_EXPECTED/);
             assert.deepEqual(await snapshot(target),before);
             assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan042})).applied,0);
             await target.query('alter table ab.finance_funds alter column threshold set default 0');
