@@ -18,6 +18,7 @@
         'cost-centres':['configure'], setup:['configure','account_manage','item_manage','item_create','item_edit'],
         taxes:['configure'], priorities:['configure'], import:['invoice_import'], closing:['close','group_close']
     };
+    const sensitiveReports=['trial','balance','profit','cashflow','ledger','journal','profitability'];
     const reportRights = {
         kpi:['audit'], custody:['view'], 'handover-trace':['view'], vouchers:tabRights.vouchers,
         cards:tabRights.cards, deposits:['deposit','deposit_verify','audit'], cheques:['cheques'],
@@ -101,5 +102,5 @@
         result = lower; if (result > upper)
         result = upper; return result; }
     const csvCell = x => '"' + String(x ?? '').replace(/^[\s]*[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
-    return { rights, tabRights, canEnter, canOpen, canReport, units, money, balanced, distribute, nextWorkingDay, cardPhase, taxPortion, csvCell };
+    return { rights, sensitiveReports, tabRights, canEnter, canOpen, canReport, units, money, balanced, distribute, nextWorkingDay, cardPhase, taxPortion, csvCell };
 });

@@ -1114,13 +1114,13 @@ dialog.job-template-window[open] {
 }
 .job-template-window:not(.record-maximized) [data-job-actions] :is(h4,h5) {margin-block:.4rem}
 @media(min-width:600px){
-  .job-template-window:not(.record-maximized) .job-template-editor {
+  .job-template-window .job-template-editor {
     display:grid;
     grid-template-columns:repeat(2,minmax(0,1fr));
     grid-template-rows:auto minmax(7rem,1fr);
     align-items:end;
   }
-  .job-template-window:not(.record-maximized) .job-template-editor > fieldset {
+  .job-template-window .job-template-editor > fieldset {
     grid-column:1 / -1;
     align-self:stretch;
   }
@@ -1726,3 +1726,69 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 .wa-type.head {position:sticky;top:0;background:var(--panel-alt);color:var(--primary);font-weight:700;z-index:1}
 .wa-operations [role=status] {color:var(--primary);font-weight:600}
 @container (max-width:760px){.wa-columns{grid-template-columns:minmax(0,1fr)}.wa-type{padding:7px;grid-template-columns:minmax(0,1fr) repeat(2,22%);font-size:.84rem}.wa-columns>div{padding:12px}.wa-sub button{padding:6px;font-size:.84rem}.wa-operations .wa-pair{grid-template-columns:minmax(0,1fr)}}
+
+/* Keep the guide controls within reach on short screens. */
+#current-guide[open] {
+  inline-size: min(36rem, 92vw);
+  max-block-size: 92dvh;
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  padding: 1rem;
+}
+#current-guide h2 { margin: 0; font-size: 1.15rem; }
+#current-guide ol { margin: 0; overflow: auto; padding-inline-start: 1.65rem; }
+#current-guide li { line-height: 1.6; margin-block: .5rem; }
+#current-guide li button { display: inline-flex; align-items: center; gap: .5rem; margin-block: .25rem; }
+#current-guide li svg { width: 36px; height: 26px; }
+#current-guide > button { align-self: end; }
+
+/* The validation summary belongs to the entire fund form, above its columns. */
+.ld-form:is([data-ld-form="fund"], [data-ld-form="group-cash-funds"]) > .form-error-summary {
+  grid-column: 1 / -1;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  text-align: start;
+  line-height: 1.65;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.ld-form:is([data-ld-form="fund"], [data-ld-form="group-cash-funds"]) .field-error {
+  grid-column: 1 / -1;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+#fp-priority table {width:100%;border-collapse:collapse;margin-block:1rem}
+#fp-priority :is(td,th) {padding:.55rem .35rem;text-align:center;border-block-end:1px solid #d3dce4;vertical-align:middle}
+#fp-priority :is(td,th):nth-child(2) {text-align:start;overflow-wrap:anywhere}
+#fp-priority button[data-fp] {margin:.12rem;padding:.38rem .55rem}
+#fp-priority input[type=checkbox] {width:1.15rem;height:1.15rem;vertical-align:middle}
+@media(max-width:600px){#fp-priority :is(td,th){font-size:.8rem;padding:.35rem .15rem}#fp-priority button[data-fp]{font-size:.78rem;min-width:4rem}}
+#fp-priority {min-width:0;max-width:100%}
+#fp-priority table {table-layout:fixed}
+#fp-priority :is(td,th) {white-space:normal;overflow-wrap:anywhere}
+#fp-priority :is(td,th):nth-child(1) {width:14%}
+#fp-priority :is(td,th):nth-child(3) {width:18%}
+#fp-priority :is(td,th):last-child {width:28%}
+#fp-priority button[data-fp]{min-width:0;max-width:96%;white-space:normal}
+.ld-collection-dialog [data-cr-payment] :is(label,fieldset,details,select,input) {min-width:0;max-width:100%}
+.ld-collection-dialog [data-cr-payment] fieldset {grid-column:1 / -1}
+[data-refund-fields] {padding:.8rem;border:1px solid var(--line);border-radius:8px}
+[data-refund-fields] summary {cursor:pointer;font-weight:700}
+[data-refund-fields] label {display:grid;gap:.25rem;margin-block:.65rem}
+[data-cr-amounts] {font-weight:700;line-height:1.8}
+
+.deposit-values {padding:.75rem;border:1px solid var(--line);border-radius:10px}
+.deposit-values div {min-width:0;overflow-wrap:anywhere}
+.deposit-values dt {font-size:.9rem}
+.deposit-values dd {font-variant-numeric:tabular-nums}
+.deposit-picker {position:relative;display:block;padding:.75rem;border:1px solid var(--line);border-radius:10px;text-align:center;cursor:pointer}
+.deposit-picker:focus-within {outline:2px solid currentColor}
+.deposit-picker input[type=file] {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+[data-deposit-summary] .deposit-values {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.2rem),1fr));gap:.75rem}
+[data-deposit-summary] .deposit-values dd {display:block;border:0;background:none;padding:0;min-height:0;margin:.2rem 0 0;font-weight:700;text-align:start}

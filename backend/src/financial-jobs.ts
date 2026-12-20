@@ -1,3 +1,4 @@
+import {cashAging,syncDeposits} from './deposit-control.js';
 import {syncCollectionAccounts} from './collection-accounts.js';
 import {runAdministrativeFees,runExplicitRecurring} from './financial-package.js';
 import { randomUUID } from 'node:crypto';
@@ -5,20 +6,25 @@ import { Pool } from 'pg';
 import { security, transaction, requireOk } from './core.js';
 import { model } from './data.js';
 import { financeRight } from './finance.js';
-import { L, config, notify, fact, invoice, company } from './ledger-domain.js';
+import { L, notify, fact, invoice, company } from './ledger-domain.js';
 import { today } from './vehicle-domain.js';
 export async function financialReminders(c: any, cipher: any, s: any, co: string, asOf = today()) {
     const d = { companyId: co };
-    const now = asOf, cfg = await config(c, cipher, d.companyId), rows = (await c.query('select holder_id,currency,min(start)::date start,sum(amount)::text amount from(select holder_id,currency,receipt_id,min(effective_on)start,sum(amount)amount from ab.finance_custody_moves where company_id=$1 group by holder_id,currency,receipt_id having sum(amount)>0)x group by holder_id,currency', [d.companyId])).rows;
-    let emitted = 0;
-    for (const r of rows) {
-        const due = L.nextWorkingDay(r.start.toISOString().slice(0, 10), cfg.workdays || [1, 2, 3, 4, 5], cfg.holidays || [], cfg.depositDays || 1);
-        if (now >= due) {
-            await notify(c, s, d.companyId, r.holder_id, now === due ? 'ledger:deposit_due' : 'ledger:deposit_overdue', 'deposit-due:' + r.holder_id + ':' + r.currency + ':' + now);
-            await fact(c, cipher, s, d.companyId, r.holder_id, 'deposit_due_fact', 'deposit-due:' + r.holder_id + ':' + r.currency + ':' + now, r.amount, { dueOn: due, asOf: now, confirmedShortage: false });
-            emitted++;
-        }
+    const now=asOf;
+    const m=await model(c,s.user_id,cipher);
+    let emitted=await syncDeposits(c,cipher,m,s,co,now);
+    // Preserve the daily descriptive KPI, excluding money that is not due.
+    const due=new Map<string,{holder:string,dueOn:string,amount:bigint}>();
+    for(const row of await cashAging(c,cipher,co,now,true)){
+        if(now<row.dueOn)continue;
+        const key='deposit-due:'+row.holder_id+':'+row.currency+':'+now;
+        const group=due.get(key)||{holder:row.holder_id,dueOn:row.dueOn,amount:0n};
+        group.amount+=L.units(row.remaining);
+        due.set(key,group);
     }
+    for(const [key,row] of due)
+        await fact(c,cipher,s,co,row.holder,'deposit_due_fact',key+':'+co,L.money(row.amount),
+            {dueOn:row.dueOn,asOf:now,confirmedShortage:false});
     const date = new Date(now + 'T00:00:00Z'), prev = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1)).toISOString().slice(0, 10), end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 0)).toISOString().slice(0, 10);
     const cards = (await c.query('select * from ab.finance_cards where company_id=$1 and active', [d.companyId])).rows;
     for (const card of cards) {

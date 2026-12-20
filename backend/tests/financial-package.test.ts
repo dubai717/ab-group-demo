@@ -206,6 +206,9 @@ test('cash selection remains in custody until the original bank deposit confirms
   const preview=async(body:Record<string,string>)=>f.req('GET','/api/ledger/collections/deposit-preview?'+new URLSearchParams(body));
   const {itemId,...automatic}=input;
   assert.equal((await preview({...automatic,mode:'automatic'})).unallocated,'200.000');
+  await f.req('GET','/api/ledger/collections/deposit-preview?'+new URLSearchParams(input),undefined,409);
+  await f.req('POST','/api/ledger/collections/deposit-pending',{...input,digest:'0'.repeat(64),actualCashReceived:true},409);
+  await f.req('POST','/api/ledger/package/priority',{companyId:f.co1,enabled:false,itemIds:[f.items.loan],revision:1,confirm:true});
   const planned=await preview(input);
   assert.deepEqual(planned.receipts.map((r:any)=>[r.invoiceId,r.amount]),[[bill.id,'200.000']]);
   const saved=await f.req('POST','/api/ledger/collections/deposit-pending',{...input,digest:planned.digest,actualCashReceived:true});
@@ -333,11 +336,14 @@ test('Sharjah workers with only workflow grants can deposit Dubai company cash w
   await f.req('POST','/api/ledger/deposits',{...deposit,bankAccountId:otherBank.id},422);
   const filed=await f.req('POST','/api/ledger/deposits',deposit);
   const confirmation={confirmedAmount:'200',effectiveOn:today(),bankConfirmation:'Synthetic matching receipt',accountAndDateVerified:true};
+  await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation,403);
+  await f.login();
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation);
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirmation,409);
   const debt=(await f.admin.query(`select (i.amount-coalesce(sum(a.amount),0))::text outstanding
    from ab.vehicle_invoices i left join ab.vehicle_allocations a on a.invoice_id=i.id where i.id=$1 group by i.id`,[issued.id])).rows[0];
   assert.equal(debt.outstanding,'100.000');
+  await f.login(depositor.username,depositor.password);
   assert.equal((await f.req('GET','/api/ledger/deposits/held-summary')).rows.length,0);
  }finally{await f.close();}
 });
@@ -466,6 +472,14 @@ test('accounting imports retain legacy invoice mapping and use the original rece
     assert.equal(prepared.rows[0].error,undefined);
     await commit(receipt.id,f.co1,403);
     await f.login(f.username,f.password);
+    await approve(f,['priority']);
+    const setPriority=(enabled:boolean,revision:number)=>f.req('POST','/api/ledger/package/priority',
+      {companyId:f.co1,enabled,itemIds:[f.items.loan],revision,confirm:true});
+    await setPriority(true,0);
+    const blocked=await upload('receipt',receipts.replace('RC-ORIGINAL','RC-BLOCKED'));
+    assert.equal(blocked.rows[0].error,'allocationPolicyReview');
+    assert.equal((await f.admin.query('select count(*)::int n from ab.finance_receipts where customer_id=$1',[f.client])).rows[0].n,0);
+    await setPriority(false,1);
     const imported=await commit(receipt.id);
     assert.equal(imported.created.length,1);
     assert.deepEqual(await commit(receipt.id),imported);
@@ -522,8 +536,8 @@ test('accounting imports retain legacy invoice mapping and use the original rece
     const cash=()=>f.collection('30',{receivedOn:now,targetInvoiceId:invoice.id,items:[{itemId:f.items.salik,amount:'30'}]});
     const first=(await cash()).receipts[0],second=(await cash()).receipts[0];
     const ordinary=await f.req('POST','/api/ledger/deposits',{companyId:f.co1,bankAccountId:bank.id,
-        currency:'AED',amount:'30',effectiveOn:now,documentVersionId:proof,reference:'DEP-ORDINARY'});
-    const reserved=await upload('deposit',columns.deposit+'\nDEP-LINKED,'+bank.id+','+first.id+','+proof+',30,AED,'+now);
+        currency:'AED',amount:'30',effectiveOn:now,documentVersionId:await f.proof(),reference:'DEP-ORDINARY'});
+    const reserved=await upload('deposit',columns.deposit+'\nDEP-LINKED,'+bank.id+','+first.id+','+await f.proof()+',30,AED,'+now);
     assert.equal(reserved.rows[0].error,undefined);
     const linked=(await commit(reserved.id)).created[0];
     await f.req('POST','/api/ledger/deposits/'+ordinary.id+'/confirm',{...confirmation,confirmedAmount:'30'});

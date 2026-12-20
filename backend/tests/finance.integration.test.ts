@@ -76,7 +76,13 @@ test('manual statement review blocks unexplained differences, deduplicates uploa
  }finally{await f.close();}});
 test('new rights are opt-in, company scoped, separate from approval and do not expose personal profiles; RLS denies unscoped reads',async()=>{const f=await setup();try{
  const user=await f.employee('limited');await f.grant(user.user,'bank_view');await f.grant(user.user,'finance_view');await f.grant(user.user,'finance_create');const op=await f.operation();
+ const confidential=await f.operation({integrationRefs:{investorAgreementId:randomUUID()}});
+ assert.ok((await f.work()).operations.some((r:any)=>r.id===confidential.id));
  await f.login(user.username,user.password);const work=await f.work();assert.deepEqual(work.companies.map((c:any)=>c.id),[f.co1]);await f.approve(op.id,{revision:1},403);
+ assert.ok(work.operations.some((r:any)=>r.id===op.id));
+ assert.ok(!work.operations.some((r:any)=>r.id===confidential.id));
+ const register=(await f.request('GET','/api/finance/register?kind=operations&companyId='+f.co1)).json();
+ assert.ok(!JSON.stringify(register).includes(confidential.id));
  await f.request('POST','/api/finance/chart',{companyId:f.co1,code:'DENY',nameAr:'x',nameEn:'x',kind:'asset',currency:'AED'},403);
  await f.request('GET','/api/finance/report?companyId='+f.co1+'&format=excel',undefined,403);
  const bootstrap=(await f.request('GET','/api/bootstrap')).json();assert(!bootstrap.users.some((u:any)=>u.id===f.org.user));
@@ -97,5 +103,7 @@ test('registers, immutable encrypted audit, scoped notifications, retention and 
  const events=(await f.request('GET','/api/finance/events?companyId='+f.co1)).json();const update=events.find((e:any)=>e.entity_id===f.b1&&e.action==='updated');assert.equal(update.payload.before.relationshipManagerName,'');assert.equal(update.payload.after.relationshipManagerName,'Fictional updated manager');assert(!('payload_cipher' in update));
  const raw=(await f.admin.query('select payload_cipher from ab.finance_events where id=$1',[update.id])).rows[0].payload_cipher;assert(!JSON.stringify(raw).includes('Fictional updated manager'));
  const w=await f.work();assert.equal(w.configuration.find((v:any)=>v.key==='finance:'+f.co1).value.autoDelete,false);
- await f.login(recipient.username,recipient.password);assert.equal((await f.work()).notifications.length,1);await f.request('GET','/api/finance/events?companyId='+f.co1,undefined,403);const limited=(await f.request('GET','/api/finance/group-report')).json();assert.equal(limited.rows.length,2);assert.equal(limited.totals.AED,'2025.375');
+ await f.login(recipient.username,recipient.password);assert.equal((await f.work()).notifications.length,1);await f.request('GET','/api/finance/events?companyId='+f.co1,undefined,403);const limited=(await f.request('GET','/api/finance/group-report')).json();assert.deepEqual(limited.rows,[]);assert.deepEqual(limited.totals,{});
+ await f.login();await f.grant(recipient.user,'finance_sensitive');await f.login(recipient.username,recipient.password);
+ const authorized=(await f.request('GET','/api/finance/group-report')).json();assert.equal(authorized.rows.length,2);assert.equal(authorized.totals.AED,'2025.375');
  }finally{await f.close();}});

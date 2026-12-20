@@ -20,6 +20,7 @@ export const L: {
     canReport: (kind:string,has:(right:string)=>boolean)=>boolean;
     balanced: (v: any) => boolean;
     distribute: (v: any, i: any) => any;
+    sensitiveReports: string[];
     nextWorkingDay: (...v: any[]) => string;
     cardPhase: (...v: any[]) => string;
     taxPortion: (g: bigint, t: bigint, cg: bigint, ct: bigint, a: bigint) => bigint;
@@ -217,7 +218,7 @@ export async function allocateReceipt(c: any, s: any, r: any, cipher: any) {
         await c.query('insert into ab.vehicle_allocations(id,tenant_id,company_id,invoice_id,receipt_id,amount,created_by)values($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), s.tenant_id, r.company_id, b.id, r.id, L.money(take), s.user_id]);
         left -= take;
     }
-    if(selection.invoiceAllocations)requireOk(left===0n,409,'allocationChanged');
+    if(selection.invoiceAllocations)requireOk(left===L.units(selection.advance||'0'),409,'allocationChanged');
     return left;
 }
 export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, method: string, date: string) {
@@ -250,6 +251,9 @@ export async function createFinancialVoucher(c: any, cipher:any, m: any, s: any,
         company(m, d.companyId);
         const it = await item(c, cipher, m, d.itemId, d.companyId);
         requireOk(it.data.payment, 403, 'denied');
+        if(it.data.refundable??it.category==='work_amount')
+            requireOk(details.alreadyAccrued&&details.receiptBatchId&&(details.refundReceiptId||details.workInvoiceId),409,'refundUnavailable');
+        requireOk(!d.sourceKey?.startsWith('refund:')||details.refundReceiptId,422,'invalidReference');
         await checkItemAccounts(c,it.data,d.companyId,d.currency);
         if (d.customerId)
             await customer(c, m, d.customerId, d.companyId);

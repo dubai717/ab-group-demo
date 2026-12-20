@@ -180,7 +180,17 @@
   const body=rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td data-label="'+esc(labels[i])+'"><div>'+cell+'</div></td>').join('')+'</tr>').join('');
   return '<div class="responsive-records '+esc(className)+'"><table data-no-row-open><thead><tr>'+headings+'</tr></thead><tbody>'+body+'</tbody></table></div>';
  }
- root.WorkspaceUI={responsiveTable,formatCount,formatNumber,displayMeasure,displayControl,eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
+ function revealEditor(selector){
+  requestAnimationFrame(()=>{
+   const target=document.querySelector(selector);
+   if(!target||!target.getClientRects().length)return;
+   target.tabIndex=-1;
+   target.focus({preventScroll:true});
+   target.style.scrollMarginBlockStart='6rem';
+   target.scrollIntoView({block:'start',behavior:'instant'});
+  });
+ }
+ root.WorkspaceUI={revealEditor,responsiveTable,formatCount,formatNumber,displayMeasure,displayControl,eventName,date,dateTime,displayDates,closeMenu,toolbar,group,placeholder,bind,enhance,esc,leave};
 })(globalThis);
 /* Delayed, non-blocking network feedback. Existing server guards and readback stay authoritative. */
 (function(root){'use strict';let pending=0,node=null,showTimer=null,lastControl=null,lastAt=0,message='',idleTimer=null;const leases=new Map(),t=(a,b)=>getLocale()==='ar'?a:b;
@@ -281,6 +291,7 @@ const EmployeeGuide = (() => {
  const sections = new Set(['customers', 'vehicles']);
 
  function link(page, locale) {
+  if(globalThis.ABCentral?.enabled)return '<button type="button" class="secondary-btn employee-guide-button" data-current-guide>'+ (locale==='ar'?'دليل هذه الشاشة':'Page guide')+'</button>';
   if (!sections.has(page)) return '';
   const language = locale === 'ar' ? 'ar' : 'en';
   const name = page+'-'+language+'.pdf';
@@ -289,5 +300,90 @@ const EmployeeGuide = (() => {
    '" download="'+name+'">'+label+' <span dir="ltr">(PDF)</span></a>';
  }
 
- return {link};
+ const steps=[
+  ['[data-hr=new]','أضف موظفاً وحدد شركة التوظيف والوحدة، ثم راجع الاسم قبل الحفظ.','Add an employee, select the employer and unit, then check the name before saving.'],
+  ['[data-hr=departments]','افتح الوحدات الإدارية وراجع النطاق والحالة قبل اختيار الوحدة.','Open Administrative units and check scope and status before choosing a unit.'],
+  ['[data-hr=edit],[data-ve=edit-record],[data-cu=edit],[data-cd=edit],[data-bk=edit]','اختر تعديل، وغيّر الحقول المتاحة ثم احفظ وانتظر التأكيد.','Select Edit, change available fields, save and wait for confirmation.'],
+  ['[data-bk=new]','اختر إضافة حساب، وحدد الشركة والبنك وتحقق من رقم الآيبان قبل الحفظ.','Choose Add account, select the company and bank, then check the IBAN before saving.'],
+  ['[data-hr=new-task]','اختر مهمة جديدة، وحدد المسؤول والموعد ثم راجع المهمة.','Choose New task, set the assignee and deadline, then review the task.'],
+  ['[type=search]','اكتب جزءاً من الاسم أو الرقم في البحث، وامسح البحث للعودة إلى السجل.','Search by part of a name or number. Clear the search to return to the register.'],
+  ['[data-ld-form=invoice] [type=submit]','راجع العميل والمبلغ وتاريخ الاستحقاق قبل إصدار الفاتورة.','Verify customer, amount and due date before issuing the invoice.'],
+  ['[data-cr=pay],[data-cr-payment] [type=submit]','طابق الفواتير والمبلغ وطريقة الدفع قبل تسجيل القبض.','Match invoices, amount and payment method before recording collection.'],
+  ['[data-ld=refund]','راجع سند القبض ورصيد العميل المتاح قبل إعداد سند الصرف.','Check the receipt and available customer balance before preparing a payout.'],
+  ['[data-ld=delivery]','سجل مرجع استلام العميل للشيك بعد التسليم.','Record the customer acknowledgment after delivering the cheque.'],
+  ['#fp-priority [data-fp=down]','راجع ترتيب البنود قبل حفظ أولويات التوزيع.','Review item order before saving allocation priorities.'],
+  ['[data-ld-form=deposit] [type=submit]','طابق سندات القبض مع مرجع الإيداع والمبلغ.','Match the receipts to the deposit reference and amount.'],
+  ['[data-ld-form=handover] [type=submit]','راجع المستلم والسندات قبل تسليم العهدة.','Check the recipient and receipts before handing over custody.'],
+  ['#hr-form [type=submit],#cu-editor [type=submit],#ve-edit [type=submit],#cd-profile-form [type=submit]','أكمل الحقول المطلوبة ثم احفظ مرة واحدة وانتظر النتيجة.','Complete required fields, save once and wait for confirmation.']
+ ];
+ async function open(button){
+  const ar=getLocale()==='ar',t=(a,b)=>ar?a:b;
+  if(button.disabled)return;
+  button.disabled=true;
+  const modal=document.createElement('dialog');
+  modal.className='record-form-dialog';
+  modal.id='current-guide';
+  modal.innerHTML='<h2></h2><ol></ol><button type="button" class="secondary-btn"></button>';
+  modal.querySelector('button').textContent=t('إغلاق','Close');
+  modal.querySelector('button').onclick=()=>modal.close();
+  modal.onclose=()=>modal.remove();
+  const list=modal.querySelector('ol');
+  const sameAccess=fresh=>JSON.stringify(fresh.actor)===JSON.stringify(ABCentral.actor)&&JSON.stringify(fresh.grants)===JSON.stringify(ABCentral.grants);
+  const visible=el=>el.isConnected&&el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden],[inert],[aria-disabled=true]')&&getComputedStyle(el).visibility==='visible';
+  function add(text,target){
+   const item=document.createElement('li');
+   item.textContent=text;
+   if(target){
+    const demo=document.createElement('button');
+    demo.type='button';
+    demo.className='ghost-btn';
+    demo.innerHTML='<svg aria-hidden="true" width="54" height="38" viewBox="0 0 54 38"><rect x="2" y="2" width="49" height="32" rx="4" fill="none" stroke="currentColor"/><path d="M3 10H50M8 16H21M8 22H17" stroke="currentColor"/><rect x="26" y="14" width="20" height="11" rx="2" fill="#087566"/><path d="M33 18L36 33L39 28L45 28Z" fill="white" stroke="#163047"/></svg>';
+    const icon=demo.querySelector('svg');
+    if(target.type==='search')icon.innerHTML='<circle cx="21" cy="15" r="12" stroke="currentColor" fill="none" stroke-width="3"/><path d="M30 24L42 35" stroke="currentColor" stroke-width="4"/>';
+    if(target.type==='submit')icon.innerHTML='<rect x="4" y="4" width="46" height="30" rx="6" fill="#087566"/><path d="M16 19L24 26L38 12" fill="none" stroke="white" stroke-width="3"/>';
+    demo.append(t('أرني مكان الأداة','Show on page'));
+    demo.onclick=async()=>{
+     demo.disabled=true;
+     try{
+      const fresh=await ABCentral.api('bootstrap');
+      if(!modal.open||!button.isConnected||!sameAccess(fresh)||!visible(target))return;
+      target.scrollIntoView({block:'center'});
+     }catch{return;}
+     finally{modal.close();}
+
+     target.focus({preventScroll:true});
+     target.animate([{outline:'4px solid #0b8774'},{outline:'4px solid #0b8774'},{outline:'0 solid transparent'}],2400);
+    };
+    item.append(document.createElement('br'),demo);
+   }
+   list.append(item);
+  }
+  try{
+   const fresh=await ABCentral.api('bootstrap');
+   if(!button.isConnected)return;
+   if(!sameAccess(fresh)){
+    add(t('تغيرت الصلاحيات. راجع مدخلاتك ثم حدّث الصفحة.','Access changed. Check your input, then refresh the page.'));
+   }else{
+    modal.querySelector('h2').textContent=button.textContent+' · '+document.querySelector('.page-heading h1').textContent;
+    const modules=document.createElement('details');
+    const heading=document.createElement('summary');
+    heading.textContent=t('الأقسام المتاحة في القائمة','Available sidebar sections');
+    modules.append(heading);
+    const moduleNames=[...document.querySelectorAll('.nav-item[data-page]:enabled > span')].map(el=>el.firstChild?.textContent.trim()).filter(Boolean);
+    modules.append(document.createTextNode([...new Set(moduleNames)].join(' · ')));
+    list.before(modules);
+    add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
+    for(const [selector,arabic,english] of steps){
+     const target=[...document.querySelectorAll(selector)].find(visible);
+     if(target)add(t(arabic,english),target);
+    }
+   }
+  }catch(err){
+   if(err.status===401||!button.isConnected)return;
+   add(t('تعذر التحقق من الصلاحيات. حاول مجدداً.','Could not verify access. Try again.'));
+  }finally{button.disabled=false;}
+  document.body.append(modal);
+  modal.showModal();
+ }
+ return {link,open};
 })();

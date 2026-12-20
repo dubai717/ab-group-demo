@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { PDFDocument, rgb } from "pdf-lib";
 import { requireOk } from "./core.js";
-import { invoices, need } from "./ledger-domain.js";
+import { invoices, need, L } from "./ledger-domain.js";
 import { customerCan } from "./customers.js";
 import { receiptReference } from "./receivables.js";
 const kit = createRequire(import.meta.url)("@pdf-lib/fontkit");
@@ -291,4 +291,26 @@ export async function renderLedgerPdf(forms: LedgerForm[], sample = false) {
     mime: "application/pdf" as const,
     base64: Buffer.from(await pdf.save()).toString("base64"),
   };
+}
+
+// One presentation of existing receipt lines, without issuing a second receipt or journal.
+export async function batchForm(c:any,cipher:any,m:any,id:string,mode:'print'|'export'){
+ const batch=(await c.query('select * from ab.finance_receipt_batches where id=$1',[id])).rows[0];
+ requireOk(batch?.customer_id,404,'notFound');
+ need(m,'view',batch.company_id);
+ need(m,mode,batch.company_id);
+ const rows=(await c.query(`select r.*,i.name_ar,i.name_en from ab.finance_receipts r
+  left join ab.finance_items i on i.id=r.item_id where r.batch_id=$1 order by r.receipt_number`,[id])).rows;
+ requireOk(rows.length>1&&rows.every((r:any)=>r.company_id===batch.company_id&&r.customer_id===batch.customer_id&&
+  r.currency===batch.currency&&r.cheque_id===batch.cheque_id&&r.payment_state==='Cleared'&&r.kind!=='credit'),409,'notCleared');
+ requireOk(rows.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n)===L.units(batch.amount),409,'amountMismatch');
+ const combined=await ledgerForm(c,cipher,m,'receipt',rows[0].id,mode);
+ const entries:Row[]=[];
+ for(const r of rows){
+  const line=r.id===rows[0].id?combined:await ledgerForm(c,cipher,m,'receipt',r.id,mode);
+  entries.push(['Receipt line','سطر القبض',[line.number,r.name_ar,r.name_en,line.amount].filter(Boolean).join(' / ')]);
+  entries.push(...line.entries.filter(([label])=>label!=='Status'&&label!=='Issued by'));
+ }
+ return {...combined,number:'RV-'+combined.number,amount:batch.amount+' '+batch.currency,
+  entries:[...combined.entries.filter(([label])=>label==='Status'||label==='Issued by'),...entries]};
 }

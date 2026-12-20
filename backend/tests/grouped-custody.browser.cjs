@@ -100,10 +100,11 @@ const origin='http://127.0.0.1:3502';
   const timestamp=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+04:00$/;
   const handoverRow=page.locator('tr').filter({has:page.locator('[data-ld=handover-details][data-id="'+handover.id+'"]')});
   const checkRegister=async confirmation=>{
+   const display=value=>value.replace(/^(\d{4})-(\d{2})-(\d{2}) /,'$3/$2/$1 ');
    const cells=handoverRow.locator('td');
    assert.equal(await cells.nth(0).innerText(),handover.id);
-   assert.equal(await cells.nth(1).innerText(),handover.requestCreatedTime);
-   assert.equal(await cells.nth(2).innerText(),confirmation);
+   assert.equal(await cells.nth(1).innerText(),display(handover.requestCreatedTime));
+   assert.equal(await cells.nth(2).innerText(),display(confirmation));
   };
   assert.match(handover.requestCreatedTime,timestamp);
   assert.ok(Math.abs(Date.now()-Date.parse(handover.requestCreatedTime.replace(' ','T').replace(' +','+')))<60000);
@@ -157,6 +158,8 @@ const origin='http://127.0.0.1:3502';
   assert.equal(traced.links.length,1);
   assert.equal(traced.links[0].amount,'100.000');
   assert.ok(traced.links[0].invoices.length);
+  // Third login shares the loopback rate limit with two complete sessions.
+  await page.waitForTimeout(61000);
   await page.evaluate(()=>ABCentral.api('logout','POST',{}));
   await login(f.username,f.password);
   await tab('custody');

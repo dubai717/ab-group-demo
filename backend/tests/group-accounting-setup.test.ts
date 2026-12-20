@@ -1,3 +1,4 @@
+import {security} from '../src/core.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ledgerFixture } from './ledger-fixture.js';
@@ -15,8 +16,13 @@ test('group chart and collection defaults prepare existing and new companies wit
         await f.req('POST', '/api/ledger/configuration', {
             companyId: f.co1, currency: 'AED', custodyAccountId: f.accounts.custody.charts[f.co1],
             chequeTransitAccountId: f.accounts.cheques.charts[f.co1], customerCreditAccountId: f.accounts.credit.charts[f.co1],
-            depositBankAccountId: bank.id, depositDays: 4
+            depositBankAccountId: bank.id, depositDays: 1
         });
+        // Seed a pre-existing local exception without allowing new four-day deadlines.
+        const cipher=security(f.secret.key), key='ledger:'+f.co1;
+        const stored=cipher.open((await f.admin.query('select value from ab.settings where key=$1',[key])).rows[0].value.cipher);
+        await f.req('POST','/api/ledger/configuration',{...stored,depositDays:4},422);
+        await f.admin.query('update ab.settings set value=$1 where key=$2',[{cipher:cipher.seal({...stored,depositDays:4})},key]);
         const item = await f.req('POST', '/api/ledger/items', {
             nameAr: 'رسم تجريبي', nameEn: 'Synthetic group collection', category: 'general',
             companyIds: [f.co1], invoice: true, receipt: true, payment: false, methods: ['manual'],

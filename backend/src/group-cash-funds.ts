@@ -6,13 +6,29 @@ import {L, config, event} from './ledger-domain.js';
 
 const settingsKey='ledger:group-cash-fund';
 const money=z.string().regex(/^\d{1,15}(\.\d{1,3})?$/);
+const blankToNull=(value:unknown)=>typeof value==='string'?value.trim()||null:value??null;
+export const fundLimits={
+ ceiling:z.preprocess(blankToNull,money.refine(value=>L.units(value)>0n).nullable()),
+ threshold:z.preprocess(blankToNull,money.nullable())
+};
+
+export async function checkFundLimits(c:any,{ceiling,threshold}:{ceiling:string|null;threshold:string|null}){
+ if(ceiling!==null&&threshold!==null){
+  requireOk(L.units(threshold)<=L.units(ceiling),422,'amountMismatch');
+  return;
+ }
+ // An older schema must not turn missing amounts into legacy defaults.
+ const cols=await c.query(`select 1 from pg_attribute where attrelid='ab.finance_funds'::regclass
+  and attname in ('ceiling','threshold') and not attnotnull and not attisdropped`);
+ requireOk(cols.rowCount===2,503,'fundLimitsSchemaPending');
+}
+
 export const groupCashFundInput=z.object({
  name:z.string().trim().min(1).max(200),
  holderId:z.uuid(),
  definitionId:z.uuid(),
  currency:z.string().regex(/^[A-Z]{3}$/),
- ceiling:money.refine(value=>L.units(value)>0n),
- threshold:money,
+ ...fundLimits,
  companyIds:z.array(z.uuid()).max(500),
  autoApply:z.boolean()
 }).strict();
@@ -98,7 +114,7 @@ export async function groupCashFundView(c:any,cipher:any,m:any){
 export async function applyGroupCashFunds(c:any,cipher:any,m:any,s:any,input:unknown){
  const parsed=groupCashFundInput.parse(input);
  requireOk(parsed.companyIds.length||parsed.autoApply,422,'invalidReference');
- requireOk(L.units(parsed.threshold)<=L.units(parsed.ceiling),422,'amountMismatch');
+ await checkFundLimits(c,parsed);
  requireOk(m.state.users.some((u:any)=>u.id===parsed.holderId&&u.status==='Active'&&!['investor','customer'].includes(u.roleId)),422,'invalidReference');
  const accounts=(await c.query(accountChoicesSQL)).rows;
  requireOk(accounts.some((a:any)=>a.id===parsed.definitionId&&a.currencies.includes(parsed.currency)),422,'accountMappingRequired');

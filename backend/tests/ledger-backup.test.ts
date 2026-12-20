@@ -9,6 +9,7 @@ import { ledgerFixture } from './ledger-fixture.js';
 import { archive, restoreArchive } from '../src/backup.js';
 import { security, transaction } from '../src/core.js';
 test('financial backup restores journals, invoices, allocations, custody, private evidence, RLS and immutable history into a separate local database without touching source', async () => { const f = await ledgerFixture(); let target: Pool | undefined; try {
+    const fund=await f.req('POST','/api/ledger/funds',{companyId:f.co1,name:'No target',kind:'cash',holderId:f.org.user,chartId:f.accounts.cash.charts[f.co1],currency:'AED',effectiveOn:f.date});
     const bill = await f.bill('1000');
     await f.collection('600');
     const proofId = await f.proof();
@@ -24,6 +25,7 @@ test('financial backup restores journals, invoices, allocations, custody, privat
     docker(['exec', localTestContainer, 'createdb', '-U', 'postgres', name]);
     docker(['exec', '-i', localTestContainer, 'pg_restore', '-U', 'postgres', '-d', name, '--no-owner'], restored.database);
     target = new Pool({ host: '127.0.0.1', port: localTestPort, user: 'postgres', password: f.secret.admin, database: name });
+    assert.deepEqual((await target.query('select ceiling,threshold,company_id from ab.finance_funds where id=$1',[fund.id])).rows,[{ceiling:null,threshold:null,company_id:f.co1}]);
     for (const table of ['companies', 'customers', 'finance_accounts', 'finance_items', 'finance_chart', 'finance_journals', 'finance_entries', 'vehicle_invoices', 'finance_invoice_links', 'finance_receipts', 'vehicle_allocations', 'finance_custody_moves', 'finance_events', 'documents', 'document_versions', 'role_permissions'])
         assert.deepEqual((await target.query('select row_to_json(x) row from ab.' + table + ' x order by row_to_json(x)::text')).rows, (await f.admin.query('select row_to_json(x) row from ab.' + table + ' x order by row_to_json(x)::text')).rows);
     const file = (await target.query('select * from ab.document_versions where id=$1', [proofId])).rows[0];

@@ -1,3 +1,4 @@
+import {myDepositCases} from './deposit-control.js';
 import {employeeQueue} from './vehicle-task-stages.js';
 import {collectionDispatchQueue} from './collection-dispatch.js';
 import {collectionPerformance} from './collection-performance.js';
@@ -90,6 +91,14 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
    for(let index=list.length-1;index>=0;index--)if(list[index].sourceType==='collection_invoice'&&related.has(list[index].sourceId))list.splice(index,1);
   }
  }
+ if(q.view!=='others'&&actorDepartmentMatches&&(!q.employeeId||q.employeeId===actorEmployee?.id)&&
+    (!q.type||q.type==='deposit_control')&&(!q.priority||q.priority==='high')&&(!q.state||q.state==='Open')){
+  for(const item of await myDepositCases(c,cipher,m,q.companyId)){
+   if(q.from&&item.dueOn<q.from||q.to&&item.dueOn>q.to||q.dueOn&&item.dueOn!==q.dueOn)continue;
+   const row={...item,kind:'operational',sourceType:'deposit_control',state:'Open',title:'متابعة الإيداع',priority:'high',own:true};
+   myAll.push(row);if(!future(row))myOpen.push(row);
+  }
+ }
  const general=myAll.filter(r=>!isCollection(r)),generalOpen=myOpen.filter(r=>!isCollection(r));
  const finished=(r:any)=>['Completed','Closed'].includes(r.state);
  const groups:any={
@@ -105,7 +114,7 @@ export function registerMyWork(app:any,call:any,cipher:any){app.get('/api/my-wor
   Number(!!b.dueAt&&b.own)-Number(!!a.dueAt&&a.own)||String(a.dueAt||a.dueOn).localeCompare(String(b.dueAt||b.dueOn)));
  const counts:any={decisions:decisions.length,all:groups.all.length};for(const k of ['today','overdue','collections','delegated','completed','completedCollections'])counts[k]=ready?groups[k].length:null;
  const performance=q.bucket==='collections'||q.includePerformance?await collectionPerformance(c,m,cipher,q,employees):null;
- const projectedWork=[...general,...doneApprovals,...decisions.map((r:any)=>({...r,state:'Open',dueOn:date,createdAt:r.createdAt,employeeId:actorEmployee?.id||null}))];const terminal=(r:any)=>['Completed','Closed'].includes(r.state),dateOf=(v:any)=>v?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(v)):null,stats=(rs:any[])=>{const due=rs.filter(r=>terminal(r)||r.dueOn<=date&&!future(r)),done=due.filter(terminal),remaining=due.filter(r=>!terminal(r));return{total:rs.length,today:rs.filter(r=>r.dueOn===date&&(terminal(r)||!future(r))).length,completed:done.length,remaining:remaining.length,overdue:remaining.filter(r=>r.dueOn<date).length,future:rs.filter(r=>!terminal(r)&&future(r)).length,completionRate:due.length?Math.round(done.length*100/due.length):0,atDayStart:rs.filter(r=>(dateOf(r.createdAt)||'9999')<date&&(!terminal(r)||(dateOf(r.completedAt)||'')>=date)).length,newToday:rs.filter(r=>dateOf(r.createdAt)===date).length,completedToday:rs.filter(r=>terminal(r)&&dateOf(r.completedAt)===date).length};};
+ const projectedWork=[...general.filter(r=>r.sourceType!=='deposit_control'),...doneApprovals,...decisions.map((r:any)=>({...r,state:'Open',dueOn:date,createdAt:r.createdAt,employeeId:actorEmployee?.id||null}))];const terminal=(r:any)=>['Completed','Closed'].includes(r.state),dateOf=(v:any)=>v?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(v)):null,stats=(rs:any[])=>{const due=rs.filter(r=>terminal(r)||r.dueOn<=date&&!future(r)),done=due.filter(terminal),remaining=due.filter(r=>!terminal(r));return{total:rs.length,today:rs.filter(r=>r.dueOn===date&&(terminal(r)||!future(r))).length,completed:done.length,remaining:remaining.length,overdue:remaining.filter(r=>r.dueOn<date).length,future:rs.filter(r=>!terminal(r)&&future(r)).length,completionRate:due.length?Math.round(done.length*100/due.length):0,atDayStart:rs.filter(r=>(dateOf(r.createdAt)||'9999')<date&&(!terminal(r)||(dateOf(r.completedAt)||'')>=date)).length,newToday:rs.filter(r=>dateOf(r.createdAt)===date).length,completedToday:rs.filter(r=>terminal(r)&&dateOf(r.completedAt)===date).length};};
  const taskPerformance=q.includePerformance?new Map<string,any[]>():null;
  if(taskPerformance)for(const row of myAll){
   if(!row.employeeId||isCollection(row))continue;
