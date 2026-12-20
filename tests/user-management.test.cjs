@@ -41,3 +41,17 @@ test('failed local directory persistence commits neither a profile, status, atta
 test('bank grants are independent, company-scoped, revocable and require explicit re-delegation',()=>{const {s}=fixture();assert.deepEqual(s.bankPermissions('manager','a'),[]);grant(s,'manager','bank_view',company,true);grant(s,'manager','bank_edit',company,true);assert.deepEqual(s.bankPermissions('manager','a'),['view','edit']);assert.deepEqual(s.bankPermissions('manager','b'),[]);assert.throws(()=>grant(s,'manager','bank_view',dept),/denied/);grant(s,'manager','grant',company,true);assert.throws(()=>s.grant('manager','staff',{action:'bank_edit',scope:company}),/denied/);grant(s,'manager','redelegate',company,true);const entry=s.grant('manager','staff',{action:'bank_edit',scope:company});assert.deepEqual(s.bankPermissions('staff','a'),['edit']);s.revoke('owner','staff',entry.id);assert.deepEqual(s.bankPermissions('staff','a'),[]);s.setStatus('owner','manager','Disabled');assert.deepEqual(s.bankPermissions('manager','a'),[]);});
 test('existing explicit company bank rights survive without adding inherited role rights',()=>{const {source}=fixture();source.users.find(u=>u.id==='staff').companyBankPermissions=[{companyId:'a',permissions:['view','close']}];const s=createService(source);assert.deepEqual(s.bankPermissions('staff','a'),['view','close']);assert.deepEqual(s.bankPermissions('staff','b'),[]);assert(!s.has('staff','grant'));});
 test('bank-only access never expands personal user-profile visibility',()=>{const {s}=fixture();grant(s,'manager','bank_view',company);assert.deepEqual(s.list('manager').map(u=>u.id),['manager']);assert.equal(s.get('manager','staff'),null);assert.deepEqual(s.bankPermissions('manager','a'),['view']);});
+
+test('group company grants do not expose staff or revoke unrelated delegations',()=>{
+ const {s}=fixture();
+ const right=grant(s,'manager','view_company',company);
+ assert.equal(s.get('manager','staff'),null);
+ assert.throws(()=>grant(s,'manager','edit_company',group),/denied/);
+ assert.throws(()=>grant(s,'manager','edit_company',company,true),/denied/);
+ for(const action of ['edit','grant','redelegate'])grant(s,'manager',action,company,true);
+ s.grant('manager','staff',{action:'edit',scope:company,delegable:false});
+ const before=s.grants('owner','staff');
+ s.revoke('owner','manager',right.id);
+ assert.deepEqual(s.grants('owner','staff'),before);
+ assert.deepEqual(s.companyGrants('manager'),[]);
+});

@@ -13,7 +13,7 @@ export function documentRight(m: any, owner: any, write: boolean, initialEnrollm
     } else if(owner.company_id) {
         requireOk(securityRoleCompany(m,owner.company_id),403,'companyScopeDenied');
         requireOk(m.state.companies.some((co:any)=>co.id===owner.company_id),404,'notFound');
-        requireOk(write?m.company.canEdit():m.company.canFiles());
+        requireOk(write?m.company.canManageFiles(owner.company_id):m.company.canFiles(owner.company_id));
     } else {
         const user=m.policy.actor(owner.user_id);requireOk(user,404,'notFound');
         requireOk(m.policy.can(m.actor.id,'attachments',user)&&(!write||m.policy.can(m.actor.id,'edit',user)||(initialEnrollment&&m.policy.can(m.actor.id,'create',user))));

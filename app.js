@@ -462,7 +462,8 @@ function getSidebarItems(user) {
     { id: 'tasks', label: localeText('tasks'), permission: 'view_tasks' },
     { id: 'reports', label: localeText('reports'), permission: 'view_reports' },
     { id: 'notifications', label: localeText('notifications'), permission: 'manage_notifications' }
-  ].filter(item => (item.id!=='bankAccounts'||BankAccounts.canEnter())&&
+  ].filter(item => (item.id!=='companies'||!central||CompanyDocuments.canAction('view')||CompanyDocuments.canAction('create'))&&
+    (item.id!=='bankAccounts'||BankAccounts.canEnter())&&
     (!central||((item.id!=='roles'||owner)&&(item.id!=='users'||directory))));
 
   if (!user) return [];
@@ -472,14 +473,14 @@ function getSidebarItems(user) {
   }
 
   if (user.roleId === 'regional_manager' || user.roleId === 'employee') {
-    return allItems.filter(item => item.id === 'bankAccounts' || ['dashboard', 'users', 'tasks', 'notifications'].includes(item.id));
+    return allItems.filter(item => (central&&item.id==='companies')||item.id === 'bankAccounts' || ['dashboard', 'users', 'tasks', 'notifications'].includes(item.id));
   }
 
   if (user.roleId === 'investor' || user.roleId === 'marketing_company') {
     return allItems.filter(item => item.id === 'bankAccounts' || ['dashboard', 'users', 'reports'].includes(item.id));
   }
 
-  return allItems.filter(item => ['bankAccounts', 'users'].includes(item.id) || isUserAllowed(user, item.permission));
+  return allItems.filter(item => (central&&item.id==='companies')||['bankAccounts', 'users'].includes(item.id) || isUserAllowed(user, item.permission));
 }
 
 const sidebarIcons = {
@@ -819,7 +820,7 @@ function renderDepartments() {
 
 function renderCompanies(user) {
 
-  const canManage = user.roleId === 'owner' || isUserAllowed(user, 'create_company') || isUserAllowed(user, 'edit_company');
+  const canManage = CompanyDocuments.canAction('create');
   const grid=RegisterStore.get('companies',['arabicName','englishName','tradeLicenseNumber','emirate','expiryDate','licenseStatus','status'],{grid:{version:2}});if(!app.state.companyFormOpen)grid.ensure();
   const companyRows=grid.rows;
   const columnTitles={arabicName:localeText('companyTableArabic'),englishName:localeText('companyTableEnglish'),tradeLicenseNumber:localeText('companyTableLicense'),emirate:localeText('companyTableEmirate'),expiryDate:localeText('companyTableExpiry'),licenseStatus:getLocale()==='ar'?'حالة الرخصة':'Licence status',status:localeText('companyTableStatus')};grid.labels=columnTitles;
@@ -954,7 +955,7 @@ function renderCompanies(user) {
                 <td>
                   <div class="row-actions">
                     ${CompanyDocuments.profileButton(company.id)}
-                    ${CompanyDocuments.canAction(company.status==='Active'?'deactivate':'activate')?`<button type="button" class="ghost-btn" data-action="toggle-company-status" data-company-id="${company.id}" data-next-status="${company.status==='Active'?'Inactive':'Active'}">${company.status === 'Active' ? localeText('disable') : localeText('enable')}</button>`:''}
+                    ${CompanyDocuments.canAction(company.status==='Active'?'deactivate':'activate',company.id)?`<button type="button" class="ghost-btn" data-action="toggle-company-status" data-company-id="${company.id}" data-next-status="${company.status==='Active'?'Inactive':'Active'}">${company.status === 'Active' ? localeText('disable') : localeText('enable')}</button>`:''}
                   </div>
                 </td>
               </tr>

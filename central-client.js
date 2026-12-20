@@ -349,6 +349,7 @@
   function panel(owner, host) {
     if (!host) return;
     if(owner.userId&&app.state.users.find(u=>u.id===owner.userId)?.employeeId){host.querySelector('.central-documents')?.remove();return;}
+    if(owner.companyId&&!CompanyDocuments.canAction('files',owner.companyId))return;
     const q = new URLSearchParams(owner).toString(),
       rows = C.documents.get(q) || [];
     host.querySelector(".central-documents")?.remove();
@@ -367,15 +368,14 @@
     };
     section.innerHTML = `<h3>${text("المستندات المركزية وإصداراتها", "Central documents and versions")}</h3><p>${text("الإصدارات القديمة محفوظة. التنزيل متاح بعد اجتياز فحص الملفات.", "Previous versions are retained. Download requires a clean file scan.")}</p><div class="table-wrap"><table><tbody>${rows.map((d) => `<tr><td>${escape(d.title)}</td><td>${escape(documentLabel(d.category))}</td><td>v${d.version}</td><td>${escape(rows.find((p) => p.versionId === d.parentVersionId)?.title || "—")}</td><td>${escape(d.createdBy)}</td><td>${escape(d.createdAt)}</td><td>${escape(documentLabel(d.scanStatus))}</td><td><button type="button" class="ghost-btn" data-central-download="${d.versionId}" ${d.scanStatus === "clean" ? "" : "disabled"}>${text("تنزيل / عرض", "Download / view")}</button></td></tr>`).join("")}</tbody></table></div>`;
     if (
-      owner.companyId && CompanyDocuments.isEditing() &&
-      (C.actor.roleId === "owner" ||
-        C.actor.permissions.includes("edit_company"))
+      owner.companyId && CompanyDocuments.canAction('manageFiles',owner.companyId) &&
+      (CompanyDocuments.isEditing() || !CompanyDocuments.canAction('edit',owner.companyId))
     )
-      section.innerHTML += `<form id="central-doc-form" data-company="${escape(owner.companyId)}"><div class="form-grid"><label>${text("المستند", "Document")}<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx,.pptx" required /></label><label>${text("العنوان", "Title")}<input class="input" name="title" maxlength="200" required /></label><label>${text("الوصف", "Description")}<input class="input" name="description" maxlength="4000" /></label><label>${text("التاريخ", "Date")}<input class="input" name="date" type="date" required /></label><label>${text("التصنيف", "Category")}<select class="input" name="category">${["original", "annex", "amendment", "correspondence", "other"].map((c) => `<option value="${c}">${escape(documentLabel(c))}</option>`).join("")}</select></label><label>${text("المستند السابق", "Previous document")}<select class="input" name="parentId"><option value="">—</option>${rows.map((d) => `<option value="${d.versionId}">${escape(d.title)} v${d.version}</option>`).join("")}</select></label><label>${text("العلاقة", "Relationship")}<select class="input" name="relation"><option value="related">${text("مستند مرتبط", "Related document")}</option><option value="version">${text("إصدار جديد", "New version")}</option></select></label></div><button type="submit" class="secondary-btn">${text("حفظ المستند على الخادم", "Save document on server")}</button></form>`;
+      section.innerHTML += `<form id="central-doc-form" data-company="${escape(owner.companyId)}"><div class="form-grid"><label>${text("المستند", "Document")}<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx,.pptx" required /></label><label>${text("العنوان", "Title")}<input class="input" name="title" maxlength="200" required /></label><label>${text("الوصف", "Description")}<input class="input" name="description" maxlength="4000" /></label><label>${text("التاريخ", "Date")}<input class="input" name="date" type="date" required /></label><label>${text("التصنيف", "Category")}<select class="input" name="category">${["original", "annex", "amendment", "correspondence", "other", ...CompanyDocuments.types.map(type=>type.id)].map((c) => `<option value="${c}">${escape(documentLabel(c))}</option>`).join("")}</select></label><label>${text("المستند السابق", "Previous document")}<select class="input" name="parentId"><option value="">—</option>${rows.map((d) => `<option value="${d.versionId}">${escape(d.title)} v${d.version}</option>`).join("")}</select></label><label>${text("العلاقة", "Relationship")}<select class="input" name="relation"><option value="related">${text("مستند مرتبط", "Related document")}</option><option value="version">${text("إصدار جديد", "New version")}</option></select></label></div><button type="submit" class="secondary-btn">${text("حفظ المستند على الخادم", "Save document on server")}</button></form>`;
     host.append(section);
     globalThis.AttachmentViewer?.bindInputs(host);
     const bankCompany=app.state.bankAccounts.find(a=>a.id===owner.bankAccountId)?.companyId;
-    const canRemove=!owner.userId&&(!owner.companyId||CompanyDocuments.isEditing())&&(C.actor.roleId==='owner'||owner.companyId&&C.actor.permissions.includes('edit_company')||owner.bankAccountId&&C.actor.companyBankPermissions?.some(g=>g.companyId===bankCompany&&g.permissions.includes('manage_documents')));
+    const canRemove=!owner.userId&&(!owner.companyId||CompanyDocuments.isEditing()||!CompanyDocuments.canAction('edit',owner.companyId))&&(C.actor.roleId==='owner'||owner.companyId&&CompanyDocuments.canAction('manageFiles',owner.companyId)||owner.bankAccountId&&C.actor.companyBankPermissions?.some(g=>g.companyId===bankCompany&&g.permissions.includes('manage_documents')));
     AttachmentViewer.mountActions(section,{items:rows,history:!!C.documentHistory,canRemove,id:d=>d.versionId,findButton:d=>section.querySelector('[data-central-download="'+CSS.escape(d.versionId)+'"]'),remove:d=>api('documents/'+d.versionId+'/withdraw','POST',{reason:'Confirmed removal from current attachments; retain history'},crypto.randomUUID()),reload:async value=>{C.documentHistory=value;await readDocuments(owner);render();}});
   }
   C.bindUserReveal=()=>{document.querySelectorAll('[data-account-permissions]').forEach(b=>b.onclick=()=>{if(document.querySelector('#um-profile[data-central-busy]'))return;if(RecordProfile.confirmLeave(document.querySelector('#um-profile')))PermissionUI.open(b.dataset.accountPermissions);});if(!C.hiddenUserId||app.state.currentPage!=='users'||document.querySelector('#um-profile'))return;const host=document.getElementById('central-notice');if(!host||host.querySelector('[data-show-created-user]'))return;const button=document.createElement('button');button.type='button';button.className='ghost-btn';button.dataset.showCreatedUser='1';button.textContent=text('إظهار المستخدم الجديد','Show created user');button.onclick=()=>{const id=C.hiddenUserId;C.hiddenUserId=null;C.notice=text('تم إظهار المستخدم المحفوظ في السجل.','The saved user is now shown in the register.');UserManagement.reveal(id);};host.append(' ',button);};
@@ -527,7 +527,7 @@
           );
       app.state.companyFormOpen=false;activeCompany = kind==='company-form'?null:result.id;
       CompanyDocuments.centralSelect(activeCompany);
-      if(activeCompany)await readDocuments({companyId:activeCompany});
+      if(activeCompany&&CompanyDocuments.canAction('files',activeCompany))await readDocuments({companyId:activeCompany});
       await load(false);
       const companyGrid=RegisterStore.get('companies',['arabicName','englishName','tradeLicenseNumber','emirate','expiryDate','licenseStatus','status']);const visible=await companyGrid.refresh(result.id);
       if(!visible)throw Error('verificationUnavailable');
@@ -826,7 +826,7 @@
           await load();
         } else if (cd === "profile") {
           activeCompany = b.dataset.company;
-          await readDocuments({ companyId: activeCompany }).catch(() => []);
+          if(CompanyDocuments.canAction('files',activeCompany))await readDocuments({ companyId: activeCompany }).catch(() => []);
           CompanyDocuments.centralSelect(activeCompany);
           await load();
         } else if (um === "profile") {

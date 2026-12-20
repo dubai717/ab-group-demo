@@ -33,7 +33,7 @@ export async function employeeJob(c:any,userId:string){
 }
 export async function jobPermissionCatalog(c:any,m:any):Promise<string[]>{
     const registered=new Set((await c.query('select id from ab.permissions')).rows.map((r:any)=>r.id));
-    return m.policy.actions.filter((action:string)=>registered.has(action)&&/^(customer_|vehicle_|ledger_|marketing_|contracting_|finance_|bank_|hr_|task_)/.test(action));
+    return m.policy.actions.filter((action:string)=>registered.has(action)&&(m.policy.companyActions.includes(action)||/^(customer_|vehicle_|ledger_|marketing_|contracting_|finance_|bank_|hr_|task_)/.test(action)));
 }
 export function enrollmentSummary(store:Store,userId:string,job:string){
     const entry=store.employees[userId]||blank();
