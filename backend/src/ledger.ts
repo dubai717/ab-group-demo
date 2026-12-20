@@ -1,4 +1,4 @@
-import {customerFinanceScope} from './finance.js';
+import {statementDepositGuard,customerFinanceScope} from './finance.js';
 import {bankDifferences,canAttachSlip,depositOverview,slipStatus,syncDeposits} from './deposit-control.js';
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
 import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
@@ -2462,6 +2462,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     async function settleStatementDeposits(c:any,m:any,s:any,st:any,bank:any){
         const lines=(await c.query('select *,effective_on::text as day from ab.finance_statement_lines where statement_id=$1 order by line_no for update',[st.id])).rows;
         const open=lines.filter((l:any)=>!l.entry_id);
+        const independent=await statementDepositGuard(c,s,st,true);
         if(!open.length)return [];
         requireOk(st.created_by!==s.user_id&&financeRight(m,'ledger_deposit_verify',st.company_id)&&
             financeRight(m,'finance_sensitive',st.company_id),409,'unresolvedDifference');
@@ -2481,7 +2482,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             requireOk(ref&&lines.filter((x:any)=>reference(x.reference)===ref).length===1&&matched.length===1,
                 409,'unresolvedDifference');
             const r=matched[0];
-            requireOk(![s.user_id,st.created_by].includes(r.holder_id)&&![s.user_id,st.created_by].includes(r.created_by)&&
+            requireOk(independent?.(r)&&
                 r.currency===bank.currency&&r.day===l.day&&L.units(l.amount)===L.units(r.amount)&&
                 cipher.open(r.payload_cipher).receiptReviewPolicy===1,409,'unresolvedDifference');
             const other=await c.query(`select 1 from ab.finance_statement_lines l join ab.finance_statements st on st.id=l.statement_id

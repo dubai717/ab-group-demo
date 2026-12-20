@@ -13,7 +13,7 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   const upload=await f.employee(),verify=await f.employee();
   for(const person of [upload,verify]){
    const actions=person===upload?['ledger_statement_upload']:['ledger_deposit_verify','ledger_reconcile','finance_sensitive'];
-   for(const action of [...actions,'bank_view','bank_view_documents','ledger_view'])
+   for(const action of [...actions,'bank_view','bank_view_documents','bank_manage_documents','ledger_view'])
     await f.req('POST','/api/users/'+person.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
   }
   const document=async(text:string,copy?:string)=>{
@@ -27,7 +27,7 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   const slip=(ref:string,n:string)=>document('Bank: Synthetic Bank Amount: '+n+' Reference: '+ref+' '+date+' AE070331234567890123456');
   await f.bill('200');await f.collection('120');
   const first=await slip('CASH-100','100'),second=await slip('CASH-020','20');
-  const statement=await document('Bank statement CASH-100 and CASH-020');
+
   const data={companyId:co,bankAccountId:bank.id,currency:'AED',amount:'100',effectiveOn:date,documentVersionId:first.id,reference:'CASH-100'};
   const post=(d:any,status=200)=>f.req('POST',url+'deposits',{...data,...d},status);
   const book=()=>f.req('GET',url+'workbench?companyId='+co);
@@ -50,6 +50,8 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   assert.equal((await notices()).length,1);
   await f.login(upload.username,upload.password);
   assert.equal((await tasks()).length,0);
+  const statement=await document('Bank statement CASH-100 and CASH-020');
+  assert.equal((await f.admin.query('select created_by from ab.document_versions where id=$1',[statement.id])).rows[0].created_by,upload.id);
   const st=await f.req('POST',url+'bank-statements',{companyId:co,bankAccountId:bank.id,periodFrom:date,periodTo:date,
    openingBalance:'0',closingBalance:'120',documentVersionId:statement.id,csv:'date,amount,reference\n'+date+',100,CASH-100\n'+date+',20,CASH-020'});
   const approve=url+'bank-statements/'+st.id+'/approve';
@@ -76,8 +78,8 @@ test('AB-022 independent statement settlement, unique slips, no posting from OCR
   await f.collection('40');
   const wrongBankAmount=await post({amount:'20',reference:'CASH-DIFF',documentVersionId:(await slip('CASH-DIFF','20')).id});
   const rollback=await post({amount:'10',reference:'CASH-ROLL',documentVersionId:(await slip('CASH-ROLL','10')).id});
-  const wrongStatement=await document('Statement for CASH-ROLL and CASH-DIFF');
   await f.login(upload.username,upload.password);
+  const wrongStatement=await document('Statement for CASH-ROLL and CASH-DIFF');
   const unbalanced=await f.req('POST',url+'bank-statements',{companyId:co,bankAccountId:bank.id,periodFrom:date,periodTo:date,
    openingBalance:'0',closingBalance:'29',documentVersionId:wrongStatement.id,csv:'date,amount,reference\n'+date+',10,CASH-ROLL\n'+date+',19,CASH-DIFF'});
   await f.login(verify.username,verify.password);
@@ -156,5 +158,41 @@ test('AB-022 original cash age survives holidays, unrelated receipts and custody
   await f.req('POST',api+'deposits/'+saved.id+'/confirm',{effectiveOn:today(),confirmedAmount:'6',bankConfirmation:'Independent exception',accountAndDateVerified:true});
   const remainder=(await age(today())).find((r:any)=>r.holder_id===receiver.id);
   assert.deepEqual([remainder.remaining,remainder.dueOn,remainder.overdue],['4.000','2026-01-08',true]);
+ }finally{await f.close();}
+});
+
+test('AB-022 a different CSV importer cannot conceal the depositor or approver as statement file uploader',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  const co=f.co1,bank=await f.bank(),importer=await f.employee(),reviewer=await f.employee();
+  for(const person of [importer,reviewer])for(const action of ['ledger_view','bank_view','bank_view_documents','bank_manage_documents',
+    'ledger_statement_upload','ledger_deposit_verify','ledger_reconcile','finance_sensitive'])
+   await f.req('POST','/api/users/'+person.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  const file=async()=>{
+   const d=await f.req('POST','/api/documents',{bankAccountId:bank.id,category:'other',title:'Bank',date:f.date,
+    description:'Synthetic evidence',name:'statement.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 '+crypto.randomUUID()).toString('base64')});
+   await f.admin.query("update ab.document_versions set scan_status='clean' where id=$1",[d.versionId]);
+   return d.versionId;
+  };
+  await f.bill('70');await f.collection('70');
+  for(const byHolder of [true,false]){
+   await f.login();
+   const ref=byHolder?'HOLDER-FILE':'REVIEWER-FILE';
+   const dep=await f.req('POST','/api/ledger/deposits',{companyId:co,bankAccountId:bank.id,currency:'AED',
+    amount:'30',effectiveOn:f.date,documentVersionId:await file(),reference:ref});
+   if(!byHolder)await f.login(reviewer.username,reviewer.password);
+   const version=await file();
+   await f.login(importer.username,importer.password);
+   const st=await f.req('POST','/api/ledger/bank-statements',{companyId:co,bankAccountId:bank.id,periodFrom:f.date,periodTo:f.date,
+    openingBalance:'0',closingBalance:'30',documentVersionId:version,csv:'date,amount,reference\n'+f.date+',30,'+ref});
+   const approve='/api/ledger/bank-statements/'+st.id+'/approve';
+   await f.req('POST',approve,{},403);
+   await f.login(reviewer.username,reviewer.password);
+   await f.req('POST',approve,{},byHolder?409:403);
+   assert.deepEqual((await f.admin.query('select status,operation_id from ab.finance_deposits where id=$1',[dep.id])).rows,
+    [{status:'Review',operation_id:null}]);
+   assert.equal((await f.admin.query('select entry_id from ab.finance_statement_lines where statement_id=$1',[st.id])).rows[0].entry_id,null);
+  }
+  assert.equal((await f.admin.query('select sum(amount)::text held from ab.finance_custody_moves where company_id=$1',[co])).rows[0].held,'70.000');
  }finally{await f.close();}
 });
