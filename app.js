@@ -857,17 +857,13 @@ function renderCompanies(user) {
                 <option value="Suspended">${localeText('suspended')}</option>
               </select>
             </div>
-            ${CompanyDocuments.licenseFields({},true)}
 
             <div class="full split-title">${localeText('legalLicense')}</div>
             <div>
               <label>${localeText('tradeLicenseNumber')}</label>
               <input class="input" name="tradeLicenseNumber" required />
             </div>
-            <div>
-              <label>${localeText('issuingAuthority')}</label>
-              <input class="input" name="issuingAuthority" />
-            </div>
+            ${CompanyDocuments.licenseFields({},true)}
             <div>
               <label>${localeText('issueDate')}</label>
               <input class="input" type="date" name="issueDate" />
@@ -886,19 +882,7 @@ function renderCompanies(user) {
             </div>
 
             <div class="full split-title">${localeText('contactDetails')}</div>
-            <div>
-              <label>${localeText('companyAddress')}</label>
-              <input class="input" name="address" />
-            </div>
-            <div>
-              <label for="company-emirate">${localeText('emirate')}</label>
-              <select class="input" id="company-emirate" name="emirate">${AreaReference.emirateOptions()}</select>
-            </div>
-            ${AreaReference.renderFields()}
-            <div>
-              <label>${localeText('street')}</label>
-              <input class="input" name="street" />
-            </div>
+            ${CompanyDocuments.locationFields({},true,true)}
             <div>
               <label>${localeText('phone')}</label>
               <input class="input" name="phone" />
@@ -952,7 +936,7 @@ function renderCompanies(user) {
           <thead>
             <tr>
 
-              ${grid.columns.map(key=>`<th>${RegisterTools.head(key,columnTitles[key],grid.facets[key]||[],grid.grid,v=>v,key==='expiryDate'?'date':'text')}</th>`).join('')}
+              ${grid.columns.map(key=>`<th>${RegisterTools.head(key,columnTitles[key],grid.facets[key]||[],grid.grid,v=>CompanyDocuments.category(key,v),key==='expiryDate'?'date':'text')}</th>`).join('')}
               <th>${localeText('companyTableActions')}</th>
             </tr>
           </thead>
@@ -963,10 +947,10 @@ function renderCompanies(user) {
                 <td>${CompanyDocuments.escape(company.arabicName)}</td>
                 <td>${CompanyDocuments.escape(company.englishName)}</td>
                 <td>${CompanyDocuments.escape(company.tradeLicenseNumber)}</td>
-                <td>${CompanyDocuments.escape(company.emirate)}</td>
+                <td>${CompanyDocuments.escape(CompanyDocuments.category('emirate',company.emirate))}</td>
                 <td>${CompanyDocuments.escape(company.expiryDate || '-')}</td>
-                <td>${CompanyDocuments.escape(company.licenseStatus||'Active')}</td>
-                <td><span class="badge ${company.status === 'Active' ? 'active' : company.status === 'Inactive' ? 'pending' : 'disabled'}">${CompanyDocuments.escape(company.status)}</span></td>
+                <td>${CompanyDocuments.escape(CompanyDocuments.category('licenseStatus',company.licenseStatus||'Active'))}</td>
+                <td><span class="badge ${company.status === 'Active' ? 'active' : company.status === 'Inactive' ? 'pending' : 'disabled'}">${CompanyDocuments.escape(CompanyDocuments.category('status',company.status))}</span></td>
                 <td>
                   <div class="row-actions">
                     ${CompanyDocuments.profileButton(company.id)}
