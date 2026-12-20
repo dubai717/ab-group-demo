@@ -35,10 +35,61 @@ export async function customerFinanceScope(c:any,m:any,table:string,alias=table)
  const direct=` and not ${hidden("("+alias+".integration_refs->>'clientReference')")}`;
  if(table==='finance_receipts')return direct+' and not '+hidden(alias+'.customer_id');
  const key=table==='finance_cheques'?'cheque_id':'operation_id';
- return direct+['finance_receipt_batches','finance_vouchers'].map((source,i)=>
+ const receipts=` and not exists(select 1 from ab.finance_receipts rc where rc.company_id=${alias}.company_id
+   and (${hidden('rc.customer_id')} or ${hidden("(rc.integration_refs->>'clientReference')")})
+   and (rc.id::text=${alias}.integration_refs->>'receiptId' or ${table==='finance_cheques'?'rc.cheque_id='+alias+'.id':`
+     rc.deposit_operation_id=${alias}.id or exists(select 1 from ab.finance_deposits dep
+     join ab.finance_custody_moves mv on mv.company_id=dep.company_id and starts_with(mv.source_key,'deposit:'||dep.id::text||':out:')
+     where mv.receipt_id=rc.id and (dep.operation_id=${alias}.id or dep.id::text=${alias}.integration_refs->>'depositId'))`}))`;
+ return direct+receipts+['finance_receipt_batches','finance_vouchers'].map((source,i)=>
   ` and not exists(select 1 from ab.${source} src where src.company_id=${alias}.company_id
     and (src.${key}=${alias}.id or src.id::text=${alias}.integration_refs->>'${i?'voucherId':'receiptBatch'}')
     and ${hidden('src.customer_id')})`).join('');
+}
+// Resolve indirect references before displaying source keys, filtering, or exporting.
+// Reversals inherit the original journal's scope, even when outside the report period.
+export async function hiddenFinancialSources(c:any,m:any,companies:string[],cipher:any){
+ const denied=new Set<string>();
+ const receiptScope=await customerFinanceScope(c,m,'finance_receipts','r');
+ if(!receiptScope||!companies.length)return denied;
+ const {customerCan}=await import('./customers.js');
+ const allowed=m.state.companies.filter((x:any)=>customerCan(m,'view',x.id)).map((x:any)=>x.id);
+ const operationScope=await customerFinanceScope(c,m,'finance_operations','o');
+ const result=await c.query(`with recursive visible as (
+    select id from ab.customers where company_id=any($2::uuid[])
+ ), receipts as (
+    select r.id from ab.finance_receipts r where r.company_id=any($1::uuid[]) and not (true ${receiptScope})
+ ), invoices as (
+    select id from ab.vehicle_invoices where company_id=any($1::uuid[]) and customer_id is not null and customer_id not in (select id from visible)
+ ), splits as (
+    select id,charge_id from ab.finance_card_splits where (company_id=any($1::uuid[]) or charge_id in
+      (select id from ab.finance_card_charges where company_id=any($1::uuid[]))) and customer_id is not null and customer_id not in (select id from visible)
+ ), sources(id) as (
+    select id from invoices union select id from receipts union select id from splits union select charge_id from splits
+    union select id from ab.vehicle_invoice_adjustments where invoice_id in (select id from invoices)
+    union select id from ab.finance_credit_applications where source_receipt_id in (select id from receipts) or application_receipt_id in (select id from receipts)
+    union select id from ab.finance_receipt_batches where company_id=any($1::uuid[]) and customer_id not in (select id from visible)
+    union select id from ab.finance_vouchers where company_id=any($1::uuid[]) and customer_id is not null and customer_id not in (select id from visible)
+    union select o.id from ab.finance_operations o where o.company_id=any($1::uuid[]) and not (true ${operationScope})
+    union select split_part(source_key,':',2)::uuid from ab.finance_custody_moves where receipt_id in (select id from receipts)
+       and source_key ~ '^(deposit|handover):[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:'
+ ), journals(id) as (
+    select j.id from ab.finance_journals j join sources s on split_part(j.source_key,':',2)=s.id::text where j.company_id=any($1::uuid[])
+    union select j.id from ab.finance_journals j join journals parent on parent.id=j.reversal_of
+ ) select id from sources union select id from journals`,[companies,allowed]);
+ for(const row of result.rows)denied.add(row.id);
+ // Pending requests do not have a posted custody movement yet.
+ if(denied.size){
+    const pending=await c.query(`select id,payload_cipher from ab.finance_deposits
+       where company_id=any($1::uuid[]) and status='Review'
+       union all select id,payload_cipher from ab.finance_custody_transfers
+       where company_id=any($1::uuid[]) and status='Pending'`,[companies]);
+    for(const row of pending.rows){
+       const data=cipher.open(row.payload_cipher);
+       if(denied.has(data.receiptId)||(data.receipts||data.receiptAllocations||[]).some((r:any)=>denied.has(r.receiptId||r.id)))denied.add(row.id);
+    }
+ }
+ return denied;
 }
 export function bankForDisplay(m:any,bank:any){
  if(financeRight(m,'finance_sensitive',bank.companyId))return bank;
@@ -156,7 +207,7 @@ export function registerFinance(app:any,call:any,cipher:any){
  app.post('/api/finance/handovers/:id/receive',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({accept:z.boolean(),reason:z.string().trim().max(2000).default('')}).strict().parse(req.body);const h=(await c.query('select * from ab.finance_handovers where id=$1 for update',[id.parse(req.params.id)])).rows[0];requireOk(h,404,'notFound');need(m,'finance_receive_custody',h.company_id);requireOk(h.receiver_id===s.user_id,403,'receiverOnly');requireOk(h.status==='Pending',409,'invalidTransition');requireOk(d.accept||!!d.reason,422,'reasonRequired');const receipts=(await c.query('select r.* from ab.finance_receipts r join ab.finance_handover_items i on i.receipt_id=r.id where i.handover_id=$1 for update of r',[h.id])).rows;requireOk(receipts.every((r:any)=>r.holder_id===h.sender_id&&!r.deposit_operation_id),409,'custodyChanged');if(d.accept)await c.query('update ab.finance_receipts set holder_id=$1 where id=any($2::uuid[])',[s.user_id,receipts.map((r:any)=>r.id)]);const status=d.accept?'Accepted':'Rejected';await c.query('update ab.finance_handovers set status=$2,reason=$3,received_at=now() where id=$1',[h.id,status,d.reason]);await event(c,m,s,cipher,h.company_id,'finance_handover',h.id,'received',h,{status,reason:d.reason,receiptIds:receipts.map((r:any)=>r.id)});return {id:h.id,status};}));
  app.post('/api/finance/receipts/deposit',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({operationId:id,receiptIds:z.array(id).min(1).max(100)}).strict().parse(req.body);const o=(await c.query('select * from ab.finance_operations where id=$1 for update',[d.operationId])).rows[0];requireOk(o,404,'notFound');need(m,'finance_custody',o.company_id);requireOk(o.status==='Draft'&&o.kind==='receipt'&&!o.cheque_id,422,'invalidReference');const r=(await c.query('select * from ab.finance_receipts where id=any($1::uuid[]) for update',[[...new Set(d.receiptIds)]])).rows;requireOk(r.length===new Set(d.receiptIds).size&&r.every((x:any)=>!x.item_id&&x.kind==='cash'&&x.holder_id===s.user_id&&x.company_id===o.company_id&&x.currency===o.currency&&!x.deposit_operation_id),422,'invalidReference');requireOk(r.reduce((n:bigint,x:any)=>n+P.units(x.amount),0n)===P.units(o.amount),422,'amountMismatch');for(const row of r)requireOk(!(await c.query("select 1 from ab.finance_handover_items i join ab.finance_handovers h on h.id=i.handover_id where i.receipt_id=$1 and h.status='Pending'",[row.id])).rowCount,409,'handoverPending');await c.query('update ab.finance_receipts set deposit_operation_id=$1 where id=any($2::uuid[])',[o.id,r.map((x:any)=>x.id)]);await event(c,m,s,cipher,o.company_id,'finance_operation',o.id,'deposit_requested',null,d);return {id:o.id,status:'Draft'};}));
  app.post('/api/finance/statements',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({bankAccountId:id,periodFrom:date,periodTo:date,openingBalance:z.string(),closingBalance:z.string(),csv:z.string().max(2e6),documentVersionId:id}).strict().parse(req.body);const b=bank(m,d.bankAccountId,false);need(m,'finance_reconcile',b.companyId);requireOk(d.periodTo>=d.periodFrom,422,'invalidDate');await proof(c,m,d.documentVersionId,b);const lines=P.parseCsv(d.csv);requireOk(lines.length>0&&lines.every((l:any)=>l.date>=d.periodFrom&&l.date<=d.periodTo),422,'invalidStatement');requireOk(P.units(d.openingBalance)+lines.reduce((n:bigint,l:any)=>n+P.units(l.amount),0n)===P.units(d.closingBalance),422,'statementBalanceMismatch');const digest=sha(d.csv.replace(/\r\n/g,'\n'));const previous=(await c.query('select id,period_from::text,period_to::text,opening_balance::text,closing_balance::text,document_version_id from ab.finance_statements where bank_account_id=$1 and source_hash=$2',[b.id,digest])).rows[0];if(previous){requireOk(previous.period_from===d.periodFrom&&previous.period_to===d.periodTo&&P.units(previous.opening_balance)===P.units(d.openingBalance)&&P.units(previous.closing_balance)===P.units(d.closingBalance)&&previous.document_version_id===d.documentVersionId,409,'duplicate');return {id:previous.id,existing:true};}const next=randomUUID();await c.query('insert into ab.finance_statements(id,tenant_id,company_id,bank_account_id,period_from,period_to,opening_balance,closing_balance,source_hash,document_version_id,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[next,s.tenant_id,b.companyId,b.id,d.periodFrom,d.periodTo,d.openingBalance,d.closingBalance,digest,d.documentVersionId,s.user_id]);for(const l of lines)await c.query('insert into ab.finance_statement_lines(id,tenant_id,statement_id,line_no,effective_on,amount,reference)values($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),s.tenant_id,next,l.line_no,l.date,l.amount,l.reference]);await event(c,m,s,cipher,b.companyId,'finance_statement',next,'imported',null,{count:lines.length,sourceHash:digest});return {id:next};}));
- app.get('/api/finance/statements/:id',route(async(c:any,m:any,s:any,req:any)=>{const row=(await c.query('select * from ab.finance_statements where id=$1',[id.parse(req.params.id)])).rows[0];requireOk(row,404,'notFound');need(m,'finance_reconcile',row.company_id);need(m,'finance_sensitive',row.company_id);bank(m,row.bank_account_id,false);return {statement:row,lines:(await c.query('select * from ab.finance_statement_lines where statement_id=$1 order by line_no',[row.id])).rows,entries:(await c.query("select e.*,o.reference,o.effective_on from ab.finance_entries e join ab.finance_operations o on o.id=e.operation_id where e.bank_account_id=$1 and o.status='Approved' and o.effective_on between $2 and $3 order by o.effective_on",[row.bank_account_id,row.period_from,row.period_to])).rows};}));
+ app.get('/api/finance/statements/:id',route(async(c:any,m:any,s:any,req:any)=>{const row=(await c.query('select * from ab.finance_statements where id=$1',[id.parse(req.params.id)])).rows[0];requireOk(row,404,'notFound');need(m,'finance_reconcile',row.company_id);need(m,'finance_sensitive',row.company_id);bank(m,row.bank_account_id,false);const hidden=await hiddenFinancialSources(c,m,[row.company_id],cipher);const data={statement:row,lines:(await c.query('select * from ab.finance_statement_lines where statement_id=$1 order by line_no',[row.id])).rows,entries:(await c.query("select e.*,o.reference,o.effective_on from ab.finance_entries e join ab.finance_operations o on o.id=e.operation_id where e.bank_account_id=$1 and o.status='Approved' and o.effective_on between $2 and $3 order by o.effective_on",[row.bank_account_id,row.period_from,row.period_to])).rows};requireOk(!data.entries.some((e:any)=>hidden.has(e.operation_id)),403,'denied');return data;}));
  app.post('/api/finance/statement-lines/:id/match',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({entryId:optionalId,explanation:z.string().trim().max(2000).default('')}).strict().parse(req.body);const row=(await c.query('select l.*,s.company_id,s.bank_account_id,s.status from ab.finance_statement_lines l join ab.finance_statements s on s.id=l.statement_id where l.id=$1 for update of l,s',[id.parse(req.params.id)])).rows[0];requireOk(row,404,'notFound');need(m,'finance_reconcile',row.company_id);requireOk(row.status==='Review',409,'invalidTransition');if(d.entryId){const e=(await c.query("select e.*,o.status,o.effective_on from ab.finance_entries e join ab.finance_operations o on o.id=e.operation_id where e.id=$1",[d.entryId])).rows[0];requireOk(e&&e.status==='Approved'&&e.bank_account_id===row.bank_account_id&&P.units(e.debit)-P.units(e.credit)===P.units(row.amount),422,'amountMismatch');}else requireOk(d.explanation,422,'reasonRequired');await c.query('update ab.finance_statement_lines set entry_id=$2,explanation=$3 where id=$1',[row.id,d.entryId,d.explanation]);await event(c,m,s,cipher,row.company_id,'finance_statement_line',row.id,'reviewed',{entryId:row.entry_id},d);return {id:row.id};}));
  app.post('/api/finance/statements/:id/approve',route(async(c:any,m:any,s:any,req:any)=>{const row=(await c.query('select * from ab.finance_statements where id=$1 for update',[id.parse(req.params.id)])).rows[0];requireOk(row,404,'notFound');need(m,'finance_reconcile',row.company_id);need(m,'finance_approve',row.company_id);independentReview(m,s,row);requireOk(row.status==='Review',409,'invalidTransition');const b=bank(m,row.bank_account_id,false);await proof(c,m,row.document_version_id,b,true);await statementDepositGuard(c,s,row);requireOk(!(await c.query('select 1 from ab.finance_statement_lines where statement_id=$1 and entry_id is null',[row.id])).rowCount,422,'unresolvedDifference');requireOk(!(await c.query("select 1 from ab.finance_entries e join ab.finance_operations o on o.id=e.operation_id where e.bank_account_id=$1 and o.status='Approved' and o.effective_on between $2 and $3 and not exists(select 1 from ab.finance_statement_lines l where l.statement_id=$4 and l.entry_id=e.id)",[b.id,row.period_from,row.period_to,row.id])).rowCount,422,'unresolvedDifference');
  const beforePeriod=(await c.query("select coalesce(sum(e.debit-e.credit),0)::text delta from ab.finance_entries e join ab.finance_operations o on o.id=e.operation_id where e.bank_account_id=$1 and o.status='Approved' and o.effective_on<$2",[b.id,row.period_from])).rows[0].delta;

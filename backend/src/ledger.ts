@@ -1,4 +1,4 @@
-import {statementDepositGuard,customerFinanceScope} from './finance.js';
+import {hiddenFinancialSources,statementDepositGuard,customerFinanceScope} from './finance.js';
 import {bankDifferences,canAttachSlip,depositOverview,slipStatus,syncDeposits} from './deposit-control.js';
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
 import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
@@ -196,6 +196,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         const itemCharts=await itemAccountCharts(c,co),accountDefinitions=await itemAccountDefinitions(c);
         const mappings=new Map((await c.query("select key,value from ab.settings where key like 'ledger-item-mapping:%:'||$1",[co])).rows
             .map((row:any)=>[row.key,cipher.open(row.value.cipher)]));
+        const hidden=await hiddenFinancialSources(c,m,[co],cipher);
         for (const tab of tables) {
             if(!canReadRegister(m,co,tab)){out[tab]=[];continue;}
             const filter=tab==='finance_accounts'? ` where exists(select 1 from ab.finance_chart local
@@ -206,6 +207,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 :tab==='finance_items'?'':' where company_id=$1';
             let rows = (await c.query('select * from ab.' + tab + filter + ' order by created_at desc limit 20001', filter ? [co] : [])).rows;
             requireOk(rows.length<=20000,422,'registerTooLarge');
+            if(hidden.size)rows=rows.filter((r:any)=>!hidden.has(r.id)&&!hidden.has(r.source_key?.split(':')[1]));
             if(tab==='finance_vouchers')rows=await visibleCustomerRows(c,m,rows);
             if (tab === 'finance_items') {
                 const definitions=new Map<string,any>();
@@ -1316,6 +1318,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const has=ledgerRights(m,h.company_id);
         requireOk(L.canOpen('custody',has));
         requireOk(h.sender_id===s.user_id||h.receiver_id===s.user_id||financeRight(m,'ledger_audit',h.company_id),403,'denied');
+        requireOk(!(await hiddenFinancialSources(c,m,[h.company_id],cipher)).has(h.id),403,'denied');
         const links=await handoverLinks(c,[h.id]);
         return {...handoverResult(h),links:has('view')?links:links.map((row:any)=>({...row,invoices:[]}))};
     }));
@@ -2167,7 +2170,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return result;
     }));
     app.get('/api/ledger/invoice-imports/:id/source', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_invoice_imports where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'invoice_import', r.company_id); const d = cipher.open(r.payload_cipher); await event(c, cipher, s, r.company_id, r.id, 'invoice_import_source_read', null, { sourceHash: r.source_hash }); return { name: d.name, base64: d.originalBase64 }; }));
-    app.get('/api/ledger/statements/:id', route(async (c: any, m: any, s: any, req: any) => { const st = (await c.query('select * from ab.finance_statements where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(st, 404, 'notFound'); need(m, 'reconcile', st.company_id); requireOk(financeRight(m,'finance_sensitive',st.company_id)); const lines = (await c.query('select * from ab.finance_statement_lines where statement_id=$1 order by line_no', [st.id])).rows; const charges = st.card_id ? (await c.query('select ch.* from ab.finance_card_charges ch where ch.card_id=$1 and ch.paid_on between $2 and $3', [st.card_id, st.period_from, st.period_to])).rows : []; const matches = st.card_id ? (await c.query('select line_id,charge_id,voucher_id from ab.finance_card_matches where statement_id=$1', [st.id])).rows : []; const entries = st.bank_account_id ? (await c.query("select e.*,coalesce(o.effective_on,j.effective_on)effective_on from ab.finance_entries e left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.bank_account_id=$1 and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)between $2 and $3", [st.bank_account_id, st.period_from, st.period_to])).rows : []; const paymentVouchers = st.card_id ? (await c.query("select v.id,v.company_id,v.amount,o.effective_on from ab.finance_vouchers v join ab.finance_card_settlements x on x.voucher_id=v.id join ab.finance_operations o on o.id=v.operation_id where x.card_id=$1 and v.status='Paid'and o.effective_on between $2 and $3", [st.card_id, st.period_from, st.period_to])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)) : []; return { statement: st, lines, entries, paymentVouchers, charges: charges.map((x: any) => ({ ...x, payload_cipher: undefined })), matches, ocr: false, manualReviewAvailable: true }; }));
+    app.get('/api/ledger/statements/:id', route(async (c: any, m: any, s: any, req: any) => { const st = (await c.query('select * from ab.finance_statements where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(st, 404, 'notFound'); need(m, 'reconcile', st.company_id); requireOk(financeRight(m,'finance_sensitive',st.company_id)); const lines = (await c.query('select * from ab.finance_statement_lines where statement_id=$1 order by line_no', [st.id])).rows; const charges = st.card_id ? (await c.query('select ch.* from ab.finance_card_charges ch where ch.card_id=$1 and ch.paid_on between $2 and $3', [st.card_id, st.period_from, st.period_to])).rows : []; const matches = st.card_id ? (await c.query('select line_id,charge_id,voucher_id from ab.finance_card_matches where statement_id=$1', [st.id])).rows : []; const entries = st.bank_account_id ? (await c.query("select e.*,coalesce(o.effective_on,j.effective_on)effective_on from ab.finance_entries e left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.bank_account_id=$1 and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)between $2 and $3", [st.bank_account_id, st.period_from, st.period_to])).rows : []; const paymentVouchers = st.card_id ? (await c.query("select v.id,v.company_id,v.amount,o.effective_on from ab.finance_vouchers v join ab.finance_card_settlements x on x.voucher_id=v.id join ab.finance_operations o on o.id=v.operation_id where x.card_id=$1 and v.status='Paid'and o.effective_on between $2 and $3", [st.card_id, st.period_from, st.period_to])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)) : []; const hidden=await hiddenFinancialSources(c,m,[st.company_id],cipher);requireOk(![...entries,...charges,...paymentVouchers].some((r:any)=>[r.id,r.operation_id,r.journal_id].some(id=>hidden.has(id))),403,'denied');return { statement: st, lines, entries, paymentVouchers, charges: charges.map((x: any) => ({ ...x, payload_cipher: undefined })), matches, ocr: false, manualReviewAvailable: true }; }));
     async function closeReview(c: any, co: string, month: string) {
         const end = new Date(month + 'T00:00:00Z');
         end.setUTCMonth(end.getUTCMonth() + 1);
@@ -2387,6 +2390,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         else {
             const tables: any = { vouchers: 'finance_vouchers', cards: 'finance_card_charges', kpi: 'finance_kpi_facts' };
             rows = (await c.query('select * from ab.' + tables[q.kind] + ' where company_id=any($1::uuid[])and created_at::date between $2 and $3 order by created_at,id', [selected, q.from, q.to])).rows.map((r: any) => ({ ...r, payload_cipher: undefined }));
+        }
+        if(['ledger','journal','cashflow','vat','kpi','deposits','handover-trace','cards'].includes(q.kind)){
+            const hidden=await hiddenFinancialSources(c,m,selected,cipher);
+            requireOk(!rows.some(r=>[r.id,r.journal_id,r.operation_id,r.request_id,r.source_key?.split(':')[1],
+                r.journal_source?.split(':')[1]].some(id=>hidden.has(id))),403,'denied');
         }
         // Never present partial financial totals as a complete report.
         if(q.kind==='adjustments'&&rows.length){

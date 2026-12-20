@@ -146,3 +146,37 @@ test('Customer isolation covers installment and adjustment reports before render
    await f.req('GET',url+kind+'&format='+format,undefined,403);
  }finally{await f.close();}
 });
+
+test('AB-016 detailed financial sources are denied before search, paging and every export format',async()=>{
+ const f=await ledgerFixture();
+ try{
+  const co=f.co1,staff=await f.employee(),bank=await f.bank(),api='/api/ledger/';
+  const tax=await f.req('POST',api+'accounts',{code:'scope-tax',nameAr:'حساب اختبار',nameEn:'Test liability',kind:'liability',companyIds:[co],currency:'AED'});
+  const item=await f.req('POST',api+'items',{code:'scope-sale',nameAr:'بند اختبار',nameEn:'Test sales',category:'vat',priority:100,
+   companyIds:[co],invoice:true,receipt:true,payment:false,methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.income.id,taxRate:'5',taxAccountId:tax.id});
+  const invoice=await f.bill('105',item.id);
+  await f.bill('80');const receipt=(await f.collection('40')).receipts[0];
+  const dep=await f.req('POST',api+'deposits',{companyId:co,bankAccountId:bank.id,currency:'AED',amount:'20',effectiveOn:f.date,documentVersionId:await f.proof(),reference:'SCOPE-AB016'});
+  await f.req('POST',api+'deposits/'+dep.id+'/confirm',{confirmedAmount:'20',effectiveOn:f.date,bankConfirmation:'Synthetic',accountAndDateVerified:true});
+  const url=api+'reports?companies='+co+'&from=2020-01-01&to=2099-12-31&kind=';
+  const kinds=['ledger','journal','cashflow','vat','kpi','deposits'];
+  for(const kind of kinds)assert.ok((await f.req('GET',url+kind)).rows.length,kind);
+  for(const action of ['ledger_view','ledger_export','ledger_report','ledger_journal_create','ledger_audit','finance_view','finance_sensitive','bank_view','finance_export','finance_print'])
+   await f.req('POST','/api/users/'+staff.id+'/grants',{action,scope:{type:'company',id:co},delegable:false});
+  await f.login(staff.username,staff.password);
+  for(const format of ['json','print','csv','excel']){
+   for(const kind of kinds)await f.req('GET',url+kind+'&full=true&search=missing&format='+format,undefined,403);
+   const bankReport=await f.req('GET','/api/finance/report?companyId='+co+'&full=true&format='+format);
+   assert.equal(bankReport.rows.length,0);
+  }
+  const book=await f.req('GET',api+'workbench?companyId='+co);
+  assert.ok(!JSON.stringify(book.finance_journals).includes(invoice.id));
+  assert.ok(!JSON.stringify(book.finance_kpi_facts).includes(receipt.id));
+  await f.req('GET',api+'custody/details?companyId='+co+'&holderId='+f.org.user,undefined,403);
+  await f.req('GET',url.replace(co,f.co2)+'journal',undefined,403);
+  await f.login();
+  await f.req('POST','/api/users/'+staff.id+'/grants',{action:'customer_view',scope:{type:'company',id:co},delegable:false});
+  await f.login(staff.username,staff.password);
+  for(const kind of kinds)assert.ok((await f.req('GET',url+kind)).rows.length,kind);
+ }finally{await f.close();}
+});
