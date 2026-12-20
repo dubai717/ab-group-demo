@@ -112,7 +112,7 @@ export function communicationPlan(root='.'){
   return {name,path,sha256,sql,tables};
  });
 }
-export const requiresSchemaOwner=plan=>plan.some(m=>m.name===fundsName||isCommunication(m.name))||plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
+export const requiresSchemaOwner=plan=>plan.some(m=>m.name===companyPermissionsName||m.name===fundsName||isCommunication(m.name))||plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
  const body=readFileSync(root+'/'+permissionsPath,'utf8');
  need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
@@ -151,6 +151,16 @@ export function assignedCollectorPermissionMigration(root='.'){
  need(envelope,'ASSIGNED_COLLECTOR_PERMISSION_TRANSACTION_ENVELOPE');
  return {name:collectorPermissionName,path:collectorPermissionPath,sha256,tables:[],sql:envelope[1]};
 }
+const companyPermissionsPath='supabase/proposed/043_group_company_permissions.sql';
+export const companyPermissionsName=companyPermissionsPath.split('/').at(-1);
+export function companyPermissionsMigration(root='.'){
+ const sha256='2ff86abcd67934719fa72034dbf9430152a1215a56e6c339940de1f5e4258d62';
+ const body=readFileSync(root+'/'+companyPermissionsPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'COMPANY_PERMISSIONS_SQL_HASH');
+ const envelope=/^-- [^\n]+\nBEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'COMPANY_PERMISSIONS_TRANSACTION_ENVELOPE');
+ return {name:companyPermissionsName,path:companyPermissionsPath,sha256,tables:[],sql:envelope[1]};
+}
 export function businessCatalog(root='.'){
  const plan=JSON.parse(readFileSync('backend/deploy/business-centers-release-plan.json','utf8'));
  need(plan.format==='AB-REVIEWED-BUSINESS-SQL-1'&&[14,15,16].includes(plan.migrations?.length),'BUSINESS_CATALOG_FORMAT');
@@ -162,6 +172,15 @@ export function businessCatalog(root='.'){
  });
 }
 export function validateBusinessLedger(rows,base,plan=businessCatalog()){
+ if(plan.some(m=>m.name===companyPermissionsName)){
+  const trusted=companyPermissionsMigration(), prior=plan.slice(0,-1);
+  need(JSON.stringify(plan.at(-1))===JSON.stringify(trusted)&&
+       !prior.some(m=>m.name===companyPermissionsName)&&prior.at(-1)?.name===fundsName,'COMPANY_PERMISSIONS_PIN_ORDER');
+  const current=rows.filter(m=>m.name===companyPermissionsName);
+  need(validateBusinessLedger(rows.filter(m=>m.name!==companyPermissionsName),base,prior).length===0,'COMPANY_PERMISSIONS_REQUIRES_042');
+  need(current.length===0||current.length===1&&current[0].sha256===trusted.sha256,'COMPANY_PERMISSIONS_LEDGER_HASH');
+  return current.length?[]:[trusted];
+ }
  if(plan.some(m=>m.name===fundsName)){
   const trusted=fundsMigration(), prior=plan.slice(0,-1);
   need(JSON.stringify(plan.at(-1))===JSON.stringify(trusted)&&
@@ -288,6 +307,11 @@ export function verifyBusinessCandidate(){
   need(plan.some(m=>isCommunication(m.name)),'FUNDS_REQUIRES_COMMUNICATION');
   fundsMigration('candidate');
   plan.push(fundsMigration());
+ }
+ if(existsSync('candidate/'+companyPermissionsPath)){
+  need(plan.at(-1)?.name===fundsName,'COMPANY_PERMISSIONS_REQUIRES_042');
+  companyPermissionsMigration('candidate');
+  plan.push(companyPermissionsMigration());
  }
  return plan;
 }

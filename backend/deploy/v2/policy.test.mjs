@@ -129,6 +129,13 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
   put('candidate/'+path042,sql042+'-- changed');source=commit();
   await assert.rejects(preflight(env(),api,request),/FUNDS_SQL_HASH/);
   put('candidate/'+path042,sql042);
+  const path043='supabase/proposed/043_group_company_permissions.sql',sql043=readFileSync(join(original,path043),'utf8');
+  put(path043,sql043);put('candidate/'+path043,sql043);source=commit();
+  assert.equal((await preflight(env(),api,request)).requiresOwner,true);
+  assert.match(readFileSync(join(dir,'outputs'),'utf8'),/company_permissions_selected=true/);
+  put('candidate/'+path043,sql043+'-- changed');source=commit();
+  await assert.rejects(preflight(env(),api,request),/COMPANY_PERMISSIONS_SQL_HASH/);
+  put('candidate/'+path043,sql043);
   put('candidate/supabase/additive/014_fixture.sql','-- unexpected SQL');source=commit();await assert.rejects(preflight(env(),api,request),/BUSINESS_SQL_HASH/);put('candidate/supabase/additive/014_fixture.sql','-- synthetic reviewed business schema 14');
   put('candidate/supabase/migrations/001_fixture.sql','-- changed');source=commit();await assert.rejects(preflight(env(),api,request),/IMMUTABLE_APPROVED_SQL_REQUIRED/);
  }finally{process.chdir(original);rmSync(dir,{recursive:true,force:true});}
