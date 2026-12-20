@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = 89321049ce89483f7224ad33329fdc558f117e86
-          test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/review/final-review-10 --jq .object.sha)" = a015445e7a0b120b8f5a0da0b51e888d76513efe
+          test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/review/final-review-10 --jq .object.sha)" = 87a53149772e41de41336a098f17326c8b85f8e2
   verify-backup:
     needs: backup-approval
     runs-on: ubuntu-latest
@@ -55,16 +55,16 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_STAGING_SOURCE_SHA: a015445e7a0b120b8f5a0da0b51e888d76513efe
+      AB_STAGING_SOURCE_SHA: 87a53149772e41de41336a098f17326c8b85f8e2
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a015445e7a0b120b8f5a0da0b51e888d76513efe
+          ref: 87a53149772e41de41336a098f17326c8b85f8e2
           path: candidate
           fetch-depth: 0
           persist-credentials: false
@@ -103,6 +103,12 @@ jobs:
         run: |
           set -euo pipefail
           node --import tsx backend/deploy/backup-restore-drill.ts
+      - name: Rehearse only 042 on the restored copy and verify rollback
+        env:
+          AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: node --import tsx backend/deploy/funds-restore-check.ts
       - name: Remove only isolated runner copies
         if: always()
         run: |
@@ -143,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -206,7 +212,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -307,7 +313,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -352,7 +358,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -468,7 +474,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -510,7 +516,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: fb83049c5c812803d840a2e01bc988d80b49aedb
+          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -545,4 +551,4 @@ on:
           - verify-backup-216
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: fb83049c5c812803d840a2e01bc988d80b49aedb
+  AB_CONTROLLER_REF: a9dfaa300de25bc2aa8db04a74d92bae084a0545
