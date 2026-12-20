@@ -918,10 +918,10 @@ function renderCompanies(user) {
               <label>${localeText('notes')}</label>
               <textarea class="input" name="notes" rows="3"></textarea>
             </div>
-            <div class="full">
+            ${CompanyDocuments.canAction('createFiles') ? `<div class="full">
               <label>${localeText('documentsHint')}</label>
               <input class="input" type="file" name="documents" multiple />
-            </div>
+            </div>` : ''}
 
             ${CompanyDocuments.creationFields()}
             <div class="full controls-row">

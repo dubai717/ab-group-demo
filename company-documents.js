@@ -93,8 +93,12 @@ let service,selectedId=null,notice='',listNotice='',previewUrl,editing=false;
 function getService(){if(!service)service=createService({state:()=>app.state,actor:()=>getCanonicalActor(),persist:()=>saveState(),validateLocation:(data)=>AreaReference.selected({elements:{emirate:{value:data.emirate},areaId:{value:data.areaId||''}}})});return service;}
 function input(key,value='',disabled=false,prefix='profile'){return `<div><label for="cd-${prefix}-${key}">${t(key)}</label><input class="input" id="cd-${prefix}-${key}" name="${key}" type="${codeKeys.includes(key)?'text':'date'}" ${codeKeys.includes(key)?'maxlength="64"':''} value="${esc(value)}" ${disabled?'disabled':''} /></div>`;}
 function fileField(type,enabled,prefix='profile'){return `<div><label for="cd-${prefix}-file-${type}">${t(type)} — ${t('upload')}</label><input id="cd-${prefix}-file-${type}" name="cd-file-${type}" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" ${enabled?'':'disabled'} /></div>`;}
+// A scoped grant on an existing company never covers a newly allocated ID.
+function canCreateFiles(){
+ return !globalThis.ABCentral?.enabled || (getCanonicalActor()?.roleId==='owner'&&getService().canManageFiles());
+}
 function creationFields(){
- const allowUpload=!globalThis.ABCentral?.enabled||getService().canManageFiles();
+ const allowUpload=canCreateFiles();
  return `<div class="full company-document-note"><p class="company-desc">${t('demo')}</p><p>${t('optional')}</p><div class="form-grid">${allowUpload?fileField('tradeLicense',true,'new'):''}${allowUpload?fileField('establishmentCard',true,'new'):''}${input('establishmentCardExpiryDate','',false,'new')}${allowUpload?fileField('labourCard',true,'new'):''}${input('labourCardExpiryDate','',false,'new')}${codeKeys.map(k=>input(k,'',false,'new')).join('')}</div><p id="company-doc-message" role="status" aria-live="polite"></p></div>`;}
 function readFiles(form){return types.map(type=>({type:type.id,file:form.querySelector(`[name="cd-file-${type.id}"]`)?.files[0]})).filter(item=>item.file);}
 function readMeta(form){return Object.fromEntries([...types.map(t=>t.date),...codeKeys].map(k=>[k,form.elements[k]?.value||'']));}
@@ -180,6 +184,7 @@ return {canAction(action,id){
  switch(action){
   case 'view':return s.canRead(id);
   case 'create':return s.canCreate();
+  case 'createFiles':return canCreateFiles();
   case 'edit':return s.canEdit(id);
   case 'activate':return s.canActivate(id);
   case 'deactivate':return s.canDeactivate(id);

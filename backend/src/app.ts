@@ -585,7 +585,8 @@ export async function build(options: Options) {
       const accounts=await prepareGroupChart(c,s.tenant_id,id,s.user_id);
       if(accounts.length)await audit(c,s.tenant_id,s.user_id,'shared_item_accounts_configured','company',id,accounts.map((row:any)=>row.id));
       if(m.state.companies.find((co:any)=>co.id===id)?.status==='Active')await provisionActivatedCompanyCashFund(c,cipher,s,id);
-      return {id};
+      const inScope=securityRoleCompany(m,id);
+      return {id,canRead:inScope&&!!m.company.canRead(id),canManageFiles:inScope&&!!m.company.canManageFiles(id)};
     }),
   );
   app.patch(

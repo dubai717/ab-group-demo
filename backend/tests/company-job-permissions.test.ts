@@ -84,7 +84,10 @@ test('S01-006 template, overrides and revocation stay scoped to the selected gro
     await f.req('GET','/api/documents?companyId='+f.co1);
     await f.req('POST','/api/documents/'+own.versionId+'/withdraw',{reason:'Test'},403);
     const created=await f.req('POST','/api/companies',company);
+    assert.equal(created.canRead,false);
+    assert.equal(created.canManageFiles,false);
     await f.req('GET','/api/companies/'+created.id,undefined,403);
+    await f.req('POST','/api/documents',file(created.id),403);
     await f.login();
     await configure(rights);
     await f.req('PATCH',base+'/company-permissions',{revision:(await summary()).user.revision,
@@ -173,4 +176,92 @@ test('S01-006 bilingual template and scoped staff controls', {skip:!process.env.
     assert(await page.locator('#central-doc-form').isVisible());
     assert.deepEqual(errors,[]);
  }finally{await browser.close();await app.close();await f.close();}
+});
+
+test('S01-006 creation is final before uploads or refresh and never extends company scope',
+ {skip:!process.env.AB_BROWSER_EXECUTABLE},async()=>{
+ const f=await businessCentersFixture();
+ const origin='http://127.0.0.1:3530';
+ const browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE,args:['--no-sandbox']});
+ try{
+  await f.admin.query(await readFile(catalog,'utf8'));
+  const staff=await f.employee();
+  const grants='/api/users/'+staff.id+'/grants';
+  await f.req('POST',grants,{action:'create_company',scope:{type:'company',id:f.co1},delegable:false});
+  const count=async()=>Number((await f.admin.query('select count(*) n from ab.companies')).rows[0].n);
+  const run=async(mode:'restricted'|'owner'|'upload'|'refresh')=>{
+   const app=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=>'clean'});
+   try{
+   await app.listen({host:'127.0.0.1',port:3530});
+   const restricted=mode==='restricted';
+   const {username,password}=restricted?staff:f;
+   const page=await browser.newPage();
+   page.setDefaultTimeout(12000);
+   const login=await page.request.post(origin+'/api/login',{headers:{origin,'x-ab-request':'1'},data:{username,password}});
+   assert.equal(login.status(),200);
+   await page.goto(origin);
+   await page.locator('.stats-grid').waitFor();
+   await page.evaluate(lang=>(globalThis as any).setLocale(lang),restricted?'ar':'en');
+   await page.click('[data-page=companies]');
+   await page.click('[data-action=open-company-form]');
+   const form=page.locator('#company-form');
+   const before=await count();
+   console.log('Testing company creation',mode);
+   let posts=0,uploads=0;
+   page.on('request',req=>{
+    if(req.method()!=='POST')return;
+    if(req.url()===origin+'/api/companies')posts++;
+    if(req.url()===origin+'/api/documents')uploads++;
+   });
+   for(const [key,value] of Object.entries({...company,englishName:'Fixture '+mode,tradeLicenseNumber:'S01-'+mode}))
+    await form.locator('[name='+key+']').fill(value);
+   if(restricted){
+    assert.equal(await form.locator('[name=documents],[name^=cd-file-]').count(),0);
+   }else if(mode!=='refresh'){
+    const pdf={name:'test.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')};
+    await form.locator('[name=documents]').setInputFiles(pdf);
+    if(mode==='owner')await form.locator('[name=cd-file-tradeLicense]').setInputFiles({...pdf,name:'licence.pdf'});
+   }
+   if(mode==='upload'||mode==='refresh')
+    await page.route(origin+'/api/'+(mode==='upload'?'documents':'bootstrap'),route=>route.fulfill({status:503,json:{error:'unavailable'}}));
+   const response=page.waitForResponse(r=>r.url()===origin+'/api/companies'&&r.request().method()==='POST');
+   await form.evaluate(el=>{(el as HTMLFormElement).requestSubmit();(el as HTMLFormElement).requestSubmit();});
+   const res=await response;
+   assert.equal(res.status(),200);
+   const saved=await res.json();
+   assert.equal(saved.canRead,!restricted);
+   assert.equal(saved.canManageFiles,!restricted);
+   await form.waitFor({state:'detached'});
+   const notice=await page.locator('#central-notice').innerText();
+   if(restricted){
+    assert.match(notice,/تم إنشاء الشركة.*صلاحية عرضها/);
+    assert.doesNotMatch(notice,/فلاتر/);
+    assert.equal(await page.locator('[data-company-row]').count(),0);
+    assert.equal((await page.request.get(origin+'/api/companies/'+saved.id)).status(),403);
+    assert.equal((await page.request.get(origin+'/api/documents?companyId='+saved.id)).status(),403);
+   }else if(mode==='owner'){
+    assert.equal((await f.req('GET','/api/documents?companyId='+saved.id)).length,2);
+   }else assert.match(notice,mode==='upload'?/Company created.*uploads/:/Company created.*refresh/);
+   await page.unrouteAll();
+   await page.reload();
+   await page.locator('[data-page=companies]').waitFor();
+   assert.equal(posts,1);
+   assert.equal(uploads,mode==='owner'?2:mode==='upload'?1:0);
+   assert.equal(await count(),before+1);
+   await page.close();
+   return saved.id;
+   }finally{await app.close();}
+  };
+  const id=await run('restricted');
+  await f.login(staff.username,staff.password);
+  await f.req('POST','/api/documents',file(id),403);
+  await f.req('GET','/api/companies/'+id,undefined,403);
+  await f.login();
+  await f.req('POST',grants,{action:'view_company',scope:{type:'company',id},delegable:false});
+  await f.login(staff.username,staff.password);
+  await f.req('GET','/api/companies/'+id);
+  await f.req('POST','/api/documents',file(id),403);
+  await f.login();
+  for(const mode of ['owner','upload','refresh'] as const)await run(mode);
+ }finally{await browser.close();await f.close();}
 });

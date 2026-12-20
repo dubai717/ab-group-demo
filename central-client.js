@@ -502,36 +502,62 @@
       );
       form.dataset.savedId = result.id;
       if(submittedProfile){form.dataset.companyRevision=String(data.revision+1);const baseline=new Map(JSON.parse(form.dataset.original||'[]'));for(const [key,value]of submittedProfile)if(form.elements.namedItem(key)?.type!=='file')baseline.set(key,value);form.dataset.original=JSON.stringify([...baseline]);}
-      await load(false); // committed metadata survives an attachment failure; do not create it twice on retry
-      for (const category of [
-        "tradeLicense",
-        "establishmentCard",
-        "labourCard",
-      ]) {
-        const file = fd.get("cd-file-" + category);
-        if (file?.name)
-          await upload(
-            { companyId: result.id },
-            file,
-            { category },
-            idempotency(form, "file" + category),
-          );
+      const created=kind==='company-form';
+      // The POST is committed. Never leave a creation form available for a follow-up retry.
+      if(created){
+        app.state.companyFormOpen=false;
+        activeCompany=null;
+        CompanyDocuments.centralSelect(null);
+        form.inert=true;
       }
-      for (const [i, file] of fd.getAll("documents").entries())
-        if (file.name)
-          await upload(
-            { companyId: result.id },
-            file,
-            {},
-            idempotency(form, "genericFile" + i),
-          );
-      app.state.companyFormOpen=false;activeCompany = kind==='company-form'?null:result.id;
-      CompanyDocuments.centralSelect(activeCompany);
-      if(activeCompany&&CompanyDocuments.canAction('files',activeCompany))await readDocuments({companyId:activeCompany});
-      await load(false);
-      const companyGrid=RegisterStore.get('companies',['arabicName','englishName','tradeLicenseNumber','emirate','expiryDate','licenseStatus','status']);const visible=await companyGrid.refresh(result.id);
-      if(!visible)throw Error('verificationUnavailable');
-      if(!visible.match)savedMessage=text('حُفظت الشركة على الخادم؛ السجل خارج البحث أو الفلاتر الحالية.','Company saved on the server; it is outside the current search or filters.');
+      let uploadFailed=false;
+      try {
+        if(!created)await load(false);
+        if(!created || (result.canManageFiles && CompanyDocuments.canAction('createFiles'))){
+          for (const category of [
+            "tradeLicense",
+            "establishmentCard",
+            "labourCard",
+          ]) {
+            const file = fd.get("cd-file-" + category);
+            if (file?.name)
+              await upload(
+                { companyId: result.id },
+                file,
+                { category },
+                idempotency(form, "file" + category),
+              );
+          }
+          for (const [i, file] of fd.getAll("documents").entries())
+            if (file.name)
+              await upload(
+                { companyId: result.id },
+                file,
+                {},
+                idempotency(form, "genericFile" + i),
+              );
+        }
+      } catch(err) {
+        if(!created)throw err;
+        uploadFailed=true;
+      }
+      try {
+        if(!created){
+          activeCompany=result.id;
+          CompanyDocuments.centralSelect(activeCompany);
+          if(CompanyDocuments.canAction('files',activeCompany))await readDocuments({companyId:activeCompany});
+        }
+        await load(false);
+        const companyGrid=RegisterStore.get('companies',['arabicName','englishName','tradeLicenseNumber','emirate','expiryDate','licenseStatus','status']);
+        const visible=await companyGrid.refresh(created && !result.canRead ? undefined : result.id);
+        if(!visible)throw Error('verificationUnavailable');
+        if(!visible.match)savedMessage=text('حُفظت الشركة على الخادم؛ السجل خارج البحث أو الفلاتر الحالية.','Company saved on the server; it is outside the current search or filters.');
+      } catch(err) {
+        if(!created)throw err;
+        savedMessage=text('تم إنشاء الشركة. تعذر تحديث السجل. حدّث الصفحة دون إعادة الإنشاء.','Company created. The register could not refresh. Reload without creating it again.');
+      }
+      if(created && !result.canRead)savedMessage=text('تم إنشاء الشركة بنجاح. لن تظهر في سجلك حتى تُمنح صلاحية عرضها.','Company created successfully. It will appear in your register once you are granted access to view it.');
+      if(uploadFailed)savedMessage=text('تم إنشاء الشركة. تعذر تأكيد رفع جميع المرفقات. راجع مستندات الشركة قبل رفع الملفات الناقصة. لا تُعد إنشاء الشركة.','Company created. Some uploads could not be confirmed. Check the company documents before uploading missing files. Do not create the company again.');
       render();
     } else if (kind === "bk-account-form") {
       const data = values(form),
@@ -708,7 +734,7 @@
       event.stopImmediatePropagation();
       const form = event.target,
         button = form.querySelector("[type=submit]");
-      if (form.dataset.centralBusy) return;
+      if (form.dataset.centralBusy || (form.id==='company-form' && form.dataset.savedId)) return;
       C.notice='';document.getElementById('central-notice')?.remove();
       if(globalThis.FormValidation && !FormValidation.validate(form))return;
       form.dataset.centralBusy = "1";
