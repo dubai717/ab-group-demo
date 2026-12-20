@@ -12,7 +12,7 @@ import {applyBusinessCenters} from '../deploy/business-centers-release.js';
 import {principalSettlementMigration,cashRefundMigration,cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
-import {communicationPlan,requiresSchemaOwner} from '../deploy/business-centers-catalog.mjs';
+import {fundsMigration,communicationPlan,requiresSchemaOwner} from '../deploy/business-centers-catalog.mjs';
 import {manifest} from '../deploy/backup-restore-drill.js';
 import {localTestContainer,localTestPort} from './setup.js';
 
@@ -334,8 +334,24 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             await target.query('alter table ab.wa_jobs disable row level security');
             await assert.rejects(readyJoint,/WA_RLS_OR_ACCESS/);
             await target.query('alter table ab.wa_jobs enable row level security');
+            const funds=fundsMigration(),plan042=[...combined,funds];
+            const ready042=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true,true,true,true);
+            assert.ok(requiresSchemaOwner([funds]));
+            assert.throws(()=>validateBusinessLedger(prior,base,plan042),/FUNDS_REQUIRES/);
+            assert.throws(()=>validateBusinessLedger(joint,base,[...combined,{...funds,sql:funds.sql+' '}]),/FUNDS_PIN/);
+            assert.throws(()=>validateBusinessLedger([...joint,{...funds,sha256:'bad'}],base,plan042),/FUNDS_LEDGER/);
+            assert.equal((await ready042()).pending,1);
+            assert.equal((await applyBusinessCenters(target,await context(),{dryRun:true,plan:plan042})).applied,1);
+            assert.equal((await ready042()).pending,1);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan042})).applied,1);
+            assert.equal((await ready042()).pending,0);
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan042})).applied,0);
+            await target.query('alter table ab.finance_funds alter column threshold set default 0');
+            await assert.rejects(ready042,/FUNDS_COLUMN_DRIFT/);
+            await target.query('alter table ab.finance_funds alter column threshold drop default');
             await target.query('alter table ab.investor_cash_refunds disable trigger check_posting');
-            await assert.rejects(readyJoint,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
+            await assert.rejects(ready042,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
             return;
         }
         if(testLater){
@@ -396,4 +412,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–041 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–042 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));

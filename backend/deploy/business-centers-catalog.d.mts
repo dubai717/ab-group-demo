@@ -20,6 +20,8 @@ export function investorAmendmentMigration(root?:string):BusinessMigration;
 export function vehiclePinMigration(root?:string):BusinessMigration;
 export function cashReceiptMigration(root?:string):BusinessMigration;
 export function cashRefundMigration(root?:string):BusinessMigration;
+export const fundsName:string;
+export function fundsMigration(root?:string):BusinessMigration;
 export function principalSettlementMigration(root?:string):BusinessMigration;
 
 export function communicationPlan(root?:string):BusinessMigration[];

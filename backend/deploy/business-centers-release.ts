@@ -7,9 +7,17 @@ import {manifest} from './backup-restore-drill.js';
 import {preserveSnapshot,assertPreserved} from './preserved-staging-release.js';
 import {approvedCatalog} from './safe-staging-additives.js';
 import {checkCommunication,reconcileCommunication} from './communication-guards.js';
-import {isCommunication,businessCatalog,collectionAccountFollowupsMigration,validateBusinessLedger,type BusinessMigration} from './business-centers-catalog.mjs';
+import {fundsName,isCommunication,businessCatalog,collectionAccountFollowupsMigration,validateBusinessLedger,type BusinessMigration} from './business-centers-catalog.mjs';
 const qi=(s:string)=>'"'+s.replaceAll('"','""')+'"';
 function need(ok:unknown,label:string):asserts ok{if(!ok)throw Error(label);}
+export async function assertFundLimits(c:PoolClient,applied:boolean){
+ const {rows}=await c.query(`select column_name,is_nullable,column_default,data_type,numeric_precision,numeric_scale
+ from information_schema.columns where table_schema='ab' and table_name='finance_funds'
+ and column_name in ('ceiling','threshold')`);
+ need(rows.length===2&&rows.every(r=>r.data_type==='numeric'&&r.numeric_precision===21&&r.numeric_scale===3&&
+   (applied?r.is_nullable==='YES'&&r.column_default===null:
+    r.is_nullable==='NO'&&r.column_default===(r.column_name==='ceiling'?'1000':'200'))),'FUNDS_COLUMN_DRIFT');
+}
 async function integrity(c:PoolClient){
  need(!(await c.query("select 1 from pg_constraint where connamespace='ab'::regnamespace and not convalidated limit 1")).rowCount,'BUSINESS_UNVALIDATED_CONSTRAINT');
  need(!(await c.query("select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ab'and c.relkind in('r','p')and c.relname=any($1::text[])and not c.relrowsecurity limit 1",[businessCatalog().flatMap(m=>m.tables)])).rowCount,'BUSINESS_RLS_DISABLED');
@@ -25,7 +33,11 @@ async function guardSnapshot(c:PoolClient){
 async function checkGuard(c:PoolClient,before:Awaited<ReturnType<typeof guardSnapshot>>,pending:string[]){
  const after=await guardSnapshot(c),columnMap=new Map(after.columns.map(x=>[x.s+'.'+x.t+'.'+x.n,x])),aclSet=new Set(after.columnAcl.map(x=>JSON.stringify(x)));
  for(const key of ['roles','members','schemaAcl']as const)need(JSON.stringify(before[key])===JSON.stringify(after[key]),'BUSINESS_EXISTING_SECURITY_CHANGED');
- for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');const relaxed=pending.includes('communication')&&old.t==='communication_messages'&&old.n==='sender_id'||pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id'||pending.includes('034')&&['investor_agreements','investor_agreement_series'].includes(old.t)&&old.n==='company_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
+ for(const old of before.columns){const actual=columnMap.get(old.s+'.'+old.t+'.'+old.n);need(actual,'BUSINESS_COLUMN_LOST');if(pending.includes('042')&&old.s==='ab'&&old.t==='finance_funds'&&['ceiling','threshold'].includes(old.n)){
+   need(JSON.stringify(actual)===JSON.stringify({...old,required:false,def:null}),'FUNDS_COLUMN_CHANGED');
+   continue;
+  }
+  const relaxed=pending.includes('communication')&&old.t==='communication_messages'&&old.n==='sender_id'||pending.includes('023')&&['vehicle_invoices','finance_receipt_batches'].includes(old.t)&&old.n==='customer_id'||pending.includes('025')&&old.t==='marketing_contracts'&&old.n==='prospect_id'||pending.includes('026')&&old.t==='investor_profiles'&&old.n==='user_id'||pending.includes('034')&&['investor_agreements','investor_agreement_series'].includes(old.t)&&old.n==='company_id';need(JSON.stringify(actual)===JSON.stringify(relaxed?{...old,required:false}:old),'BUSINESS_COLUMN_CHANGED');}
  for(const old of before.columnAcl)need(aclSet.has(JSON.stringify(old)),'BUSINESS_COLUMN_GRANT_LOST');
  const oldColumns=new Set(before.columns.map(x=>x.t+'.'+x.n));const newAgreementColumnGrant=(x:any)=>x.table_name==='investor_agreement_versions'&&x.column_name==='document_version_id'&&x.grantee==='ab_runtime'&&x.privilege_type==='UPDATE'&&x.is_grantable==='NO';
  const amendment=pending.includes('037');
@@ -180,6 +192,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const communication=pending.some(m=>isCommunication(m.name)&&m.name!==review);
  const guards=pending.map(m=>m.name===review?'communication-review':isCommunication(m.name)?'communication':m.name.slice(0,3));
  if(plan.some(m=>isCommunication(m.name)))await checkCommunication(c,!communication,ledger.some(r=>r.name===review));
+ if(plan.some(m=>m.name===fundsName))await assertFundLimits(c,ledger.some(r=>r.name===fundsName));
  if(!pending.length){
   if(ledger.some(r=>r.name==='041_investor_principal_settlement.sql'))await assertPrincipalSettlementGuard(c,true);
   if(ledger.some(r=>r.name==='040_investor_cash_refunds.sql'))await assertInvestorRefundSchema(c);
@@ -196,6 +209,7 @@ export async function applyBusinessCenters(pool:Pool,backupContext:any,options:{
  const settlementChanged=pending.some(m=>m.name==='041_investor_principal_settlement.sql');
  if(settlementChanged)await assertPrincipalSettlementGuard(c,false);
  for(const m of pending){phase='APPLY_'+m.name.slice(0,3);await c.query(m.sql);await c.query('insert into public.ab_schema_migrations(name,sha256)values($1,$2)',[m.name,m.sha256]);}
+ if(guards.includes('042'))await assertFundLimits(c,true);
  phase='VERIFY_MIGRATED_STATE';if([...pending,...ledger].some(r=>r.name==='033_assigned_collection_followup_permission.sql'))await assertAssignedCollectorPermission(c);await c.query('SET CONSTRAINTS ALL IMMEDIATE');const catalogueChanged=pending.some(m=>m.name==='030_accounting_item_catalogue.sql');if(catalogueChanged||ledger.some(r=>r.name==='030_accounting_item_catalogue.sql'))await assertCatalogueGuard(c);if([...pending,...ledger].some(r=>r.name==='031_ledger_scoped_read_permissions.sql'))await assertScopedLedgerPermissions(c);if([...pending,...ledger].some(r=>r.name==='032_collection_account_followups.sql')){
   const expected=await assertCollectionFollowups(c);
   if(followupsChanged){

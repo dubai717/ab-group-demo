@@ -73,6 +73,15 @@ export function principalSettlementMigration(root='.'){
  return {name:settlementName,path:settlementPath,sha256,tables:['investor_custody'],sql};
 }
 // Deployed investor entries already use the same numeric prefixes. Match full identities.
+export const fundsName='042_optional_fund_limits.sql';
+const fundsPath='backend/review/optional-fund-limits.sql';
+export function fundsMigration(root='.'){
+ const sha256='cd0df8e3441c5961c5184067771030aacd438cc22adb754811e390c973f40488';
+ const sql=readFileSync(root+'/'+fundsPath,'utf8');
+ need(createHash('sha256').update(sql).digest('hex')===sha256,'FUNDS_SQL_HASH');
+ return {name:fundsName,path:fundsPath,sha256,tables:['finance_funds'],sql};
+}
+
 const communicationPins = [
   [
     "034_group_agent_research_jobs.sql",
@@ -103,7 +112,7 @@ export function communicationPlan(root='.'){
   return {name,path,sha256,sql,tables};
  });
 }
-export const requiresSchemaOwner=plan=>plan.some(m=>isCommunication(m.name))||plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
+export const requiresSchemaOwner=plan=>plan.some(m=>m.name===fundsName||isCommunication(m.name))||plan.some(m=>[catalogueName,permissionsName,followupsName,collectorPermissionName,groupInvestorName,investorDraftName,manualInvestorName,investorAmendmentName,vehiclePinName,cashName,refundName,settlementName].includes(m.name));
 export function scopedLedgerPermissionsMigration(root='.'){
  const body=readFileSync(root+'/'+permissionsPath,'utf8');
  need(createHash('sha256').update(body).digest('hex')===permissionsHash,'SCOPED_LEDGER_PERMISSIONS_SQL_HASH');
@@ -153,6 +162,15 @@ export function businessCatalog(root='.'){
  });
 }
 export function validateBusinessLedger(rows,base,plan=businessCatalog()){
+ if(plan.some(m=>m.name===fundsName)){
+  const trusted=fundsMigration(), prior=plan.slice(0,-1);
+  need(JSON.stringify(plan.at(-1))===JSON.stringify(trusted)&&
+       !prior.some(m=>m.name===fundsName)&&prior.some(m=>isCommunication(m.name)),'FUNDS_PIN_ORDER');
+  const current=rows.filter(m=>m.name===fundsName);
+  need(validateBusinessLedger(rows.filter(m=>m.name!==fundsName),base,prior).length===0,'FUNDS_REQUIRES_COMPLETE_COMMUNICATION');
+  need(current.length===0||current.length===1&&current[0].sha256===trusted.sha256,'FUNDS_LEDGER_HASH');
+  return current.length?[]:[trusted];
+ }
  if(plan.some(m=>isCommunication(m.name))){
   const expected=communicationPlan(), prior=plan.filter(m=>!isCommunication(m.name));
   need(JSON.stringify(plan)===JSON.stringify([...prior,...expected]),'COMMUNICATION_PIN_ORDER');
@@ -265,6 +283,11 @@ export function verifyBusinessCandidate(){
   need(plan.some(m=>m.name===settlementName),'COMMUNICATION_REQUIRES_041');
   communicationPlan('candidate');
   plan.push(...communicationPlan());
+ }
+ if(existsSync('candidate/'+fundsPath)){
+  need(plan.some(m=>isCommunication(m.name)),'FUNDS_REQUIRES_COMMUNICATION');
+  fundsMigration('candidate');
+  plan.push(fundsMigration());
  }
  return plan;
 }

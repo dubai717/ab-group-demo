@@ -122,6 +122,13 @@ test('isolated complete preflight: ordinary auto, unknown owner gate, failed che
    await assert.rejects(preflight(env(),api,request),/COMMUNICATION_SQL_HASH/);
    put('candidate/'+path,sql);
   }
+  const path042='backend/review/optional-fund-limits.sql',sql042=readFileSync(join(original,path042),'utf8');
+  put(path042,sql042);put('candidate/'+path042,sql042);source=commit();
+  assert.equal((await preflight(env(),api,request)).requiresOwner,true);
+  assert.match(readFileSync(join(dir,'outputs'),'utf8'),/funds_selected=true/);
+  put('candidate/'+path042,sql042+'-- changed');source=commit();
+  await assert.rejects(preflight(env(),api,request),/FUNDS_SQL_HASH/);
+  put('candidate/'+path042,sql042);
   put('candidate/supabase/additive/014_fixture.sql','-- unexpected SQL');source=commit();await assert.rejects(preflight(env(),api,request),/BUSINESS_SQL_HASH/);put('candidate/supabase/additive/014_fixture.sql','-- synthetic reviewed business schema 14');
   put('candidate/supabase/migrations/001_fixture.sql','-- changed');source=commit();await assert.rejects(preflight(env(),api,request),/IMMUTABLE_APPROVED_SQL_REQUIRED/);
  }finally{process.chdir(original);rmSync(dir,{recursive:true,force:true});}
