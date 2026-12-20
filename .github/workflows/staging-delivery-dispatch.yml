@@ -31,17 +31,26 @@ jobs:
           }catch{console.log('RESULT: NO_MATCHING_SUCCESSFUL_CURRENT_SOURCE_CHECKS; NO_DEPLOYMENT');process.exitCode=1;}})();
           NODE
   backup-approval:
-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-backup-216'
+    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219')
     runs-on: ubuntu-latest
     environment: staging-owner-approval
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - name: Require the exact pre-release staging revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "${{ inputs.mode == 'verify-backup-219' }}" == true ]]; then
+            repo=repos/dubai717/ab-group-demo
+            staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
+            test "$(gh api "$repo/pulls/218" --jq 'select(.merged and .head.sha=="6e488fbf362f95f28948132629e04473d29795a5" and .base.ref=="staging/ab-group-test") | .merge_commit_sha')" = "$staging"
+            test "$(gh api "$repo/git/commits/$staging" --jq .tree.sha)" = f2c2b1eb403ea2f40ca18922a0c31d0207a5ff42
+            test "$(gh api "$repo/pulls/219" --jq 'select(.state=="open" and (.draft|not)) | .head.sha')" = dec880ef3b73beb11f62a3c783b981a40995dfd5
+            exit 0
+          fi
           test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = 89321049ce89483f7224ad33329fdc558f117e86
           test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/review/final-review-10 --jq .object.sha)" = 87a53149772e41de41336a098f17326c8b85f8e2
   verify-backup:
@@ -55,16 +64,17 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_STAGING_SOURCE_SHA: 87a53149772e41de41336a098f17326c8b85f8e2
+      AB_CONTROLLER_REF: ${{ inputs.mode == 'verify-backup-219' && 'e42872ffe4634490e34de8a4223d62294b6b5ed8' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
+      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'verify-backup-219' && 'dec880ef3b73beb11f62a3c783b981a40995dfd5' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: ${{ env.AB_CONTROLLER_REF }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 87a53149772e41de41336a098f17326c8b85f8e2
+          ref: ${{ env.AB_STAGING_SOURCE_SHA }}
           path: candidate
           fetch-depth: 0
           persist-credentials: false
@@ -104,11 +114,19 @@ jobs:
           set -euo pipefail
           node --import tsx backend/deploy/backup-restore-drill.ts
       - name: Rehearse only 042 on the restored copy and verify rollback
+        if: inputs.mode == 'verify-backup-216'
         env:
           AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
           AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
         run: node --import tsx backend/deploy/funds-restore-check.ts
+      - name: Rehearse only 043 on the restored copy and verify rollback
+        if: inputs.mode == 'verify-backup-219'
+        env:
+          AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: node --import tsx backend/deploy/company-permissions-restore-check.ts
       - name: Remove only isolated runner copies
         if: always()
         run: |
@@ -144,12 +162,13 @@ jobs:
       cash_receipts_selected: ${{ steps.policy.outputs.cash_receipts_selected }}
       cash_refunds_selected: ${{ steps.policy.outputs.cash_refunds_selected }}
       funds_selected: ${{ steps.policy.outputs.funds_selected }}
+      company_permissions_selected: ${{ steps.policy.outputs.company_permissions_selected }}
       communication_selected: ${{ steps.policy.outputs.communication_selected }}
       principal_settlement_selected: ${{ steps.policy.outputs.principal_settlement_selected }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -212,7 +231,7 @@ jobs:
           NODE
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -246,6 +265,7 @@ jobs:
           AB_CASH_RECEIPTS_SELECTED: ${{ needs.policy.outputs.cash_receipts_selected }}
           AB_CASH_REFUNDS_SELECTED: ${{ needs.policy.outputs.cash_refunds_selected }}
           AB_FUNDS_SELECTED: ${{ needs.policy.outputs.funds_selected }}
+          AB_COMPANY_PERMISSIONS_SELECTED: ${{ needs.policy.outputs.company_permissions_selected }}
           AB_COMMUNICATION_SELECTED: ${{ needs.policy.outputs.communication_selected }}
           AB_PRINCIPAL_SETTLEMENT_SELECTED: ${{ needs.policy.outputs.principal_settlement_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
@@ -290,7 +310,7 @@ jobs:
         run: |
           docker rm --force --volumes ab-backup-drill-postgres > /dev/null 2>&1 || true
           rm -rf -- work/backups
-    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true' && needs.policy.outputs.principal_settlement_selected != 'true' && needs.policy.outputs.funds_selected != 'true' && needs.policy.outputs.communication_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
+    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true' && needs.policy.outputs.principal_settlement_selected != 'true' && needs.policy.outputs.funds_selected != 'true' && needs.policy.outputs.company_permissions_selected != 'true' && needs.policy.outputs.communication_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
     env:
       AB_STAGING_SOURCE_SHA: ${{ needs.source.outputs.sha }}
       AB_SOURCE_RUN_ID: ${{ needs.source.outputs.run }}
@@ -313,7 +333,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           fetch-depth: 0
           persist-credentials: false
       - id: trigger
@@ -358,7 +378,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -474,7 +494,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
@@ -496,6 +516,7 @@ jobs:
           AB_CASH_RECEIPTS_SELECTED: ${{ needs.policy.outputs.cash_receipts_selected }}
           AB_CASH_REFUNDS_SELECTED: ${{ needs.policy.outputs.cash_refunds_selected }}
           AB_FUNDS_SELECTED: ${{ needs.policy.outputs.funds_selected }}
+          AB_COMPANY_PERMISSIONS_SELECTED: ${{ needs.policy.outputs.company_permissions_selected }}
           AB_COMMUNICATION_SELECTED: ${{ needs.policy.outputs.communication_selected }}
           AB_PRINCIPAL_SETTLEMENT_SELECTED: ${{ needs.policy.outputs.principal_settlement_selected }}
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
@@ -516,7 +537,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+          ref: e42872ffe4634490e34de8a4223d62294b6b5ed8
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -541,7 +562,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-216: gated read-only source restore drill"
+        description: "deploy: checked staging release; approval-test: owner gate only; verify-backup-216 and verify-backup-219: gated read-only source restore drill"
         required: true
         default: deploy
         type: choice
@@ -549,6 +570,7 @@ on:
           - deploy
           - approval-test
           - verify-backup-216
+          - verify-backup-219
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
-  AB_CONTROLLER_REF: a9dfaa300de25bc2aa8db04a74d92bae084a0545
+  AB_CONTROLLER_REF: e42872ffe4634490e34de8a4223d62294b6b5ed8
