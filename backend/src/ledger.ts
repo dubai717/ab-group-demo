@@ -1449,38 +1449,61 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {rows,pending:m.actor.roleId==='owner'?pending.filter((r:any)=>!cipher.open(r.payload_cipher).siteDeposit)
             .map(({payload_cipher,...rest}:any)=>rest):[]};
     }));
-    async function reservedDepositReceipts(c:any,co:string,holder:string,cur:string,asOf:string,except?:string){
-        const waiting=(await c.query(`select payload_cipher from ab.finance_deposits
+    async function reservedDepositReceipts(c:any,co:string,holder:string,cur:string,asOf:string,except?:string,includeFloating=true){
+        const waiting=(await c.query(`select payload_cipher,amount,effective_on::text as day from ab.finance_deposits
             where company_id=$1 and holder_id=$2 and currency=$3 and status='Review'
-              and ($4::uuid is null or id<>$4)`,[co,holder,cur,except||null])).rows;
-        const reserved=new Map<string,bigint>();
+              and ($4::uuid is null or id<>$4) order by effective_on,created_at,id`,[co,holder,cur,except||null])).rows;
+        const fixed=[],floating=[];
         for(const row of waiting){
-            for(const allocation of cipher.open(row.payload_cipher).receiptAllocations||[])
-                reserved.set(allocation.id,(reserved.get(allocation.id)||0n)+L.units(allocation.amount));
+            const lines=cipher.open(row.payload_cipher).receiptAllocations;
+            if(!lines?.length)floating.push(row);
+            else for(const line of lines)fixed.push({receipt_id:line.id,day:row.day,amount:line.amount});
         }
-        // A backdated debit must leave every subsequent daily balance nonnegative.
-        // Collapse earlier moves into the opening balance on the requested date.
-        const limits=await c.query(`with daily as (
-            select receipt_id,greatest(effective_on,$4::date) as day,sum(amount) delta
-            from ab.finance_custody_moves where company_id=$1 and holder_id=$2 and currency=$3
-            group by receipt_id,greatest(effective_on,$4::date)
+        // Treat each pinned reservation as a debit on its own day. A receipt can
+        // supply only the minimum balance remaining from that day onward.
+        const limits=await c.query(`with events as (
+            select receipt_id,effective_on as day,amount from ab.finance_custody_moves
+              where company_id=$1 and holder_id=$2 and currency=$3
+            union all select receipt_id,day,-amount from jsonb_to_recordset($4::jsonb)
+              as pending(receipt_id uuid,day date,amount numeric)
         ), balances as (
-            select receipt_id,day,sum(delta) over(partition by receipt_id order by day) balance from daily
-        ) select b.receipt_id, greatest(0,min(balance))::text amount from balances b
-            join ab.finance_receipts r on r.id=b.receipt_id and r.company_id=$1
-            where r.received_on<=$4 group by b.receipt_id having min(day)=$4`,[co,holder,cur,asOf]);
-        const dated=new Map<string,bigint>(limits.rows.map((r:any)=>[r.receipt_id,L.units(r.amount)]));
-        for(const r of await siteBalances(c,cipher,co,holder)){
-            if(r.currency!==cur)continue;
-            const unavailable=L.units(r.amount)-(r.depositable?(dated.get(r.id)||0n):0n);
-            if(unavailable>(reserved.get(r.id)||0n))reserved.set(r.id,unavailable);
+            select receipt_id,day,sum(sum(amount)) over(partition by receipt_id order by day) balance
+            from events group by receipt_id,day
+        ) select receipt_id,greatest(day,r.received_on)::text as available_on,
+            min(balance) over(partition by receipt_id order by day rows between current row and unbounded following)::text amount
+            from balances join ab.finance_receipts r on r.id=receipt_id and r.company_id=$1
+            order by receipt_id,day desc`,[co,holder,cur,JSON.stringify(fixed)]);
+        const timeline=new Map<string,{day:string,amount:bigint}[]>();
+        for(const row of limits.rows){
+            const list=timeline.get(row.receipt_id)||[];
+            list.push({day:row.available_on,amount:L.units(row.amount)});
+            timeline.set(row.receipt_id,list);
         }
-        return reserved;
+        const held=(await siteBalances(c,cipher,co,holder)).filter((r:any)=>r.currency===cur);
+        const used=new Map<string,bigint>();
+        function free(r:any,date:string){
+            if(!r.depositable)return 0n;
+            const limit=timeline.get(r.id)?.find(point=>point.day<=date)?.amount||0n;
+            const remaining=limit-(used.get(r.id)||0n);
+            return remaining>0n?remaining:0n;
+        }
+        // Unpinned legacy FIFO must fit in date order after explicit imports.
+        if(includeFloating)for(const row of floating){
+            let left=L.units(row.amount);
+            for(const r of held){
+                const available=free(r,row.day),take=available<left?available:left;
+                used.set(r.id,(used.get(r.id)||0n)+take);
+                left-=take;
+                if(!left)break;
+            }
+            requireOk(!left,409,'insufficientReceiptCustody');
+        }
+        return new Map<string,bigint>(held.map((r:any)=>[r.id,L.units(r.amount)-free(r,asOf)]));
     }
     async function depositReceiptAllocations(c:any,s:any,d:{companyId:string;currency:string;amount:string;effectiveOn:string},receiptIds:string[]){
         if(!receiptIds.length)return undefined;
         const available=await custody(c,d.companyId,s.user_id,d.currency);
-        const reserved=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn);
+        const reserved=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn,undefined,false);
         const receipts=(await c.query(`select id from ab.finance_receipts where company_id=$1 and currency=$2 and kind='cash'
             and received_on<=$3 and id=any($4::uuid[])`,[d.companyId,d.currency,d.effectiveOn,receiptIds])).rows;
         requireOk(receipts.length===receiptIds.length,422,'unmatchedReceipt');
@@ -1545,7 +1568,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const available=held.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n);
         requireOk(available-reserved>=L.units(d.amount),409,'insufficientCustody');
         // Pin mixed/site FIFO. Pure legacy FIFO must still yield to later explicit import reservations.
-        const locked=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn);
+        const locked=await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn,undefined,!receiptIds.length);
         const free=held.map((r:any)=>({...r,amount:L.money(L.units(r.amount)-(locked.get(r.id)||0n))}))
             .filter((r:any)=>L.units(r.amount)>0n);
         requireOk(free.reduce((n:bigint,r:any)=>n+L.units(r.amount),0n)>=L.units(d.amount),409,'insufficientReceiptCustody');
@@ -1559,6 +1582,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             return [x.reference,x.receiptReview?.facts?.reference].some(v=>v&&[ref,extracted].includes(v.normalize('NFKC').trim().toLowerCase()));
         }),409,'duplicate');
         const key = randomUUID(); await c.query('insert into ab.finance_deposits(id,tenant_id,company_id,holder_id,bank_account_id,currency,amount,effective_on,document_version_id,payload_cipher,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [key, s.tenant_id, d.companyId, s.user_id, d.bankAccountId, d.currency, d.amount, d.effectiveOn, d.documentVersionId, cipher.seal({...d,siteDeposit,fifoAllocation:!receiptIds.length,receiptReviewPolicy:1,receiptReview,receiptAllocations}), s.user_id]); await event(c, cipher, s, d.companyId, key, 'deposit_review_requested', null, d);await recordFinancialDocument(c,cipher,s,d.companyId,key,'Deposit');
+        if(receiptIds.length)await reservedDepositReceipts(c,d.companyId,s.user_id,d.currency,d.effectiveOn);
         await syncDeposits(c,cipher,m,s,d.companyId);
         return { id: key, status: 'Review', slipStatus:slipStatus(receiptReview),bankVerified:false,ocr:receiptReview?.extraction==='localImageOcr', custodyClosed: '0.000' };
     }

@@ -149,3 +149,27 @@ test('AB-019 mixed FIFO freezes eligible lines only, retired company and expired
   assert.equal((await f.admin.query('select count(*) from ab.finance_custody_moves where company_id=$1',[f.co2])).rows[0].count,'0');
  }finally{await f.close();}
 });
+
+test('AB-019 concurrent historical deposits cannot borrow from tomorrow or reuse a pending reservation',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  const co=f.co1,bank=await f.bank(),path='/api/ledger/deposits';
+  await f.bill('200');
+  await f.collection('50');
+  await f.collection('100',{receivedOn:'2026-01-06'});
+  const request=async(reference:string)=>({companyId:co,bankAccountId:bank.id,currency:'AED',amount:'40',
+   effectiveOn:f.date,documentVersionId:await f.proof(),reference});
+  const a=await request('HISTORY-A'),b=await request('HISTORY-B');
+  const totals=async()=> (await f.admin.query(`select count(*) entries,sum(debit-credit)::text net,
+    (select sum(amount)::text from ab.finance_custody_moves where company_id=$1) held
+    from ab.finance_entries where company_id=$1`,[co])).rows;
+  const before=await totals();
+  const results=await Promise.allSettled([f.req('POST',path,a),f.req('POST',path,b)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.match(String(results.find(r=>r.status==='rejected')?.reason),/insufficientReceiptCustody/);
+  assert.equal((await f.admin.query("select * from ab.finance_deposits where status='Review'")).rowCount,1);
+  await f.req('POST',path,{...await request('HISTORY-REST'),amount:'10'});
+  await f.req('POST',path,{...await request('HISTORY-LATER'),effectiveOn:'2026-01-06',amount:'100'});
+  assert.deepEqual(await totals(),before);
+ }finally{await f.close();}
+});
