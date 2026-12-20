@@ -16,7 +16,7 @@ import {hrRight} from './personnel-domain.js';
 import {registerMyWork} from './my-work.js';
 import {investorProfileLock,investorRegistryDocumentRead} from './investor-registry.js';
 import {registerPermissionAdmin} from './permission-admin.js';
-import {jobPermissionStore,syncAccountJobGrants} from './job-permissions.js';
+import {jobPermissionCatalog,jobPermissionStore,syncAccountJobGrants} from './job-permissions.js';
 import {registerSecurityRoles} from './security-roles.js';
 import {investorEvidenceRead,investorEvidenceUpload,recordInvestorEvidence,registerInvestorEvidence} from './investor-evidence.js';
 import {registerRecordLinks} from './record-links.js';
@@ -463,22 +463,27 @@ export async function build(options: Options) {
         }
         users.push(u);
       }
-      const canCompany = m.company.canRead();
-      const companies = canCompany
-        ? m.state.companies.filter((co:any)=>securityRoleCompany(m,co.id))
-        : m.state.companies.map((co: any) => ({
-            id: co.id,
-            englishName: co.englishName,
-            arabicName: co.arabicName,
-            licenseId: co.licenseId,
-            ...(m.bank.can("create",co.id)?{status:co.status}:{}),
-          }));
+      // Other modules need company selectors, not unrestricted company profiles.
+      const referenceIds = new Set(m.actor.companyIds);
+      for (const g of m.grants) {
+        if (g.user_id===s.user_id && g.scope_type==='company') referenceIds.add(g.company_id);
+      }
+      const companies = m.state.companies.flatMap((co:any)=>{
+        if(!securityRoleCompany(m,co.id))return [];
+        if(m.company.canRead(co.id))return [co];
+        const bankCreate=m.bank.can("create",co.id);
+        if(!referenceIds.has(co.id)&&!bankCreate&&!m.bank.can("view",co.id))return [];
+        return [{
+          id:co.id, englishName:co.englishName, arabicName:co.arabicName,
+          licenseId:co.licenseId, ...(bankCreate?{status:co.status}:{})
+        }];
+      });
       const ownAudit = (
         await c.query(
           "select * from ab.audit_events where ($1::boolean or actor_id=$2) order by created_at desc limit 500",
           [m.actor.roleId === "owner", s.user_id],
         )
-      ).rows.map((raw) => {const r=companyAuditView(cipher,raw,canCompany&&(securityRoleCompany(m,raw.entity_id)));return ({
+      ).rows.map((raw) => {const r=companyAuditView(cipher,raw,m.company.canRead(raw.entity_id)&&securityRoleCompany(m,raw.entity_id));return ({
         entityType:r.entity_type,companyChange:r.companyChange,
         id: r.id,
         at: r.created_at.toISOString(),
@@ -580,7 +585,8 @@ export async function build(options: Options) {
       const accounts=await prepareGroupChart(c,s.tenant_id,id,s.user_id);
       if(accounts.length)await audit(c,s.tenant_id,s.user_id,'shared_item_accounts_configured','company',id,accounts.map((row:any)=>row.id));
       if(m.state.companies.find((co:any)=>co.id===id)?.status==='Active')await provisionActivatedCompanyCashFund(c,cipher,s,id);
-      return {id};
+      const inScope=securityRoleCompany(m,id);
+      return {id,canRead:inScope&&!!m.company.canRead(id),canManageFiles:inScope&&!!m.company.canManageFiles(id)};
     }),
   );
   app.patch(
@@ -598,7 +604,7 @@ export async function build(options: Options) {
   );
   app.get(
     "/api/companies/:id",
-    call(async (c, m, s, req) => {const companyId=uuid(req.params.id);requireOk(securityRoleCompany(m,companyId),403,'companyScopeDenied');return m.company.get(companyId);}),
+    call(async (c, m, s, req) => {const companyId=uuid(req.params.id);requireOk(securityRoleCompany(m,companyId)&&m.company.canRead(companyId),403,'companyScopeDenied');return m.company.get(companyId);}),
   );
   const saveBank=async(c:any,m:any,s:any,req:any,bankId?:string)=>{
     const prior=bankId?m.bank.get(bankId):null;
@@ -882,7 +888,10 @@ export async function build(options: Options) {
     call(async (c, m, s, req) => {
       requireOk(m.actor.roleId==='owner',403,'ownerOnly');
       const target = uuid(req.params.id);
-      m.policy.grant(s.user_id, target, bounded(req.body));
+      const grant=bounded(req.body);
+      if(m.policy.companyActions.includes(grant.action))
+        requireOk((await jobPermissionCatalog(c,m)).includes(grant.action),422,'invalidJobPermission');
+      m.policy.grant(s.user_id, target, grant);
       const next = m.getNextGrants() || [];
       for (const row of next) {
         if (!z.uuid().safeParse(row.entry.id).success) {

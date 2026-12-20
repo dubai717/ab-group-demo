@@ -120,10 +120,15 @@ export async function model(c: PoolClient, actorId: string, cipher: Cipher) {
   });
   const user = policy.actor(actorId);
   requireOk(user?.status === "Active", 401, "loginRequired");
+  const securityManaged = roles.find((r:any)=>r.id===user.roleId)?.securityManaged===true;
   const actor = {
     ...user,
     permissions:
       roles.find((r: any) => r.id === user.roleId)?.permissions || [],
+    // Derived from active grants for this request only. Never persisted in user data.
+    companyGrants: policy.companyGrants(user.id).filter((grant:any)=>
+      (!securityManaged || user.companyIds.includes(grant.companyId)) &&
+      (grant.action!=='create_company'||companies.some(co=>co.id===grant.companyId&&co.status==='Active'))),
     companyBankPermissions: companies.map((co: any) => ({
       companyId: co.id,
       permissions: policy.bankPermissions(user.id, co.id),
@@ -152,7 +157,7 @@ export async function model(c: PoolClient, actorId: string, cipher: Cipher) {
     id: () => randomUUID(),
   });
   const company = CompanyPolicy.createService({
-    state: () => roles.find((r:any)=>r.id===actor.roleId)?.securityManaged===true?{...state,companies:state.companies.filter((co:any)=>actor.companyIds.includes(co.id))}:state,
+    state: () => securityManaged?{...state,companies:state.companies.filter((co:any)=>actor.companyIds.includes(co.id))}:state,
     actor: () => actor,
     persist: () => true,
     validateLocation: (data: any) => location(state, data),
@@ -230,8 +235,8 @@ export async function persistCompany(
   const data = bounded(input, 1024 * 1024);
   const isNew = !id;
   const statusOnly=id&&Object.keys(data).every(k=>['revision','status'].includes(k))&&Object.hasOwn(data,'status');
-  requireOk(!id||m.company.canRead());
-  requireOk(id?(statusOnly?(data.status==='Active'?m.company.canActivate():m.company.canDeactivate()):m.company.canEdit()):m.company.canCreate());
+  requireOk(!id||m.company.canRead(id));
+  requireOk(id?(statusOnly?(data.status==='Active'?m.company.canActivate(id):m.company.canDeactivate(id)):m.company.canEdit(id)):m.company.canCreate());
   const fieldErrors:Record<string,string>={};for(const key of ['arabicName','englishName','tradeLicenseNumber'])if((!id||Object.hasOwn(data,key))&&(typeof data[key]!=='string'||!data[key].trim()))fieldErrors[key]='required';
   if(data.email&&!/^[^\s@]+@[^\s@]+$/.test(data.email))fieldErrors.email='invalidEmail';
   for(const key of ['issueDate','expiryDate','establishmentDate'])if(data[key]&&!CompanyPolicy.validDate(data[key]))fieldErrors[key]='invalidDates';
@@ -263,7 +268,7 @@ export async function persistCompany(
     // Creation is already authorized above. Preserve its existing initial-field policy independently of edit/status overrides.
     CompanyPolicy.createService({
       state: () => m.state,
-      actor: () => ({ ...m.actor, companyPermissions:undefined, permissions: ["edit_company"] }),
+      actor: () => ({ ...m.actor, companyPermissions:undefined, companyIds:[id], companyGrants:[], permissions: ["edit_company"] }),
       persist: () => true,
       validateLocation: (d: any) => location(m.state, d),
     }).update(id, data);

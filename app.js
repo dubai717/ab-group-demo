@@ -462,7 +462,8 @@ function getSidebarItems(user) {
     { id: 'tasks', label: localeText('tasks'), permission: 'view_tasks' },
     { id: 'reports', label: localeText('reports'), permission: 'view_reports' },
     { id: 'notifications', label: localeText('notifications'), permission: 'manage_notifications' }
-  ].filter(item => (item.id!=='bankAccounts'||BankAccounts.canEnter())&&
+  ].filter(item => (item.id!=='companies'||!central||CompanyDocuments.canAction('view')||CompanyDocuments.canAction('create'))&&
+    (item.id!=='bankAccounts'||BankAccounts.canEnter())&&
     (!central||((item.id!=='roles'||owner)&&(item.id!=='users'||directory))));
 
   if (!user) return [];
@@ -472,14 +473,14 @@ function getSidebarItems(user) {
   }
 
   if (user.roleId === 'regional_manager' || user.roleId === 'employee') {
-    return allItems.filter(item => item.id === 'bankAccounts' || ['dashboard', 'users', 'tasks', 'notifications'].includes(item.id));
+    return allItems.filter(item => (central&&item.id==='companies')||item.id === 'bankAccounts' || ['dashboard', 'users', 'tasks', 'notifications'].includes(item.id));
   }
 
   if (user.roleId === 'investor' || user.roleId === 'marketing_company') {
     return allItems.filter(item => item.id === 'bankAccounts' || ['dashboard', 'users', 'reports'].includes(item.id));
   }
 
-  return allItems.filter(item => ['bankAccounts', 'users'].includes(item.id) || isUserAllowed(user, item.permission));
+  return allItems.filter(item => (central&&item.id==='companies')||['bankAccounts', 'users'].includes(item.id) || isUserAllowed(user, item.permission));
 }
 
 const sidebarIcons = {
@@ -819,7 +820,7 @@ function renderDepartments() {
 
 function renderCompanies(user) {
 
-  const canManage = user.roleId === 'owner' || isUserAllowed(user, 'create_company') || isUserAllowed(user, 'edit_company');
+  const canManage = CompanyDocuments.canAction('create');
   const grid=RegisterStore.get('companies',['arabicName','englishName','tradeLicenseNumber','emirate','expiryDate','licenseStatus','status'],{grid:{version:2}});if(!app.state.companyFormOpen)grid.ensure();
   const companyRows=grid.rows;
   const columnTitles={arabicName:localeText('companyTableArabic'),englishName:localeText('companyTableEnglish'),tradeLicenseNumber:localeText('companyTableLicense'),emirate:localeText('companyTableEmirate'),expiryDate:localeText('companyTableExpiry'),licenseStatus:getLocale()==='ar'?'حالة الرخصة':'Licence status',status:localeText('companyTableStatus')};grid.labels=columnTitles;
@@ -857,17 +858,13 @@ function renderCompanies(user) {
                 <option value="Suspended">${localeText('suspended')}</option>
               </select>
             </div>
-            ${CompanyDocuments.licenseFields({},true)}
 
             <div class="full split-title">${localeText('legalLicense')}</div>
             <div>
               <label>${localeText('tradeLicenseNumber')}</label>
               <input class="input" name="tradeLicenseNumber" required />
             </div>
-            <div>
-              <label>${localeText('issuingAuthority')}</label>
-              <input class="input" name="issuingAuthority" />
-            </div>
+            ${CompanyDocuments.licenseFields({},true)}
             <div>
               <label>${localeText('issueDate')}</label>
               <input class="input" type="date" name="issueDate" />
@@ -886,19 +883,7 @@ function renderCompanies(user) {
             </div>
 
             <div class="full split-title">${localeText('contactDetails')}</div>
-            <div>
-              <label>${localeText('companyAddress')}</label>
-              <input class="input" name="address" />
-            </div>
-            <div>
-              <label for="company-emirate">${localeText('emirate')}</label>
-              <select class="input" id="company-emirate" name="emirate">${AreaReference.emirateOptions()}</select>
-            </div>
-            ${AreaReference.renderFields()}
-            <div>
-              <label>${localeText('street')}</label>
-              <input class="input" name="street" />
-            </div>
+            ${CompanyDocuments.locationFields({},true,true)}
             <div>
               <label>${localeText('phone')}</label>
               <input class="input" name="phone" />
@@ -933,10 +918,10 @@ function renderCompanies(user) {
               <label>${localeText('notes')}</label>
               <textarea class="input" name="notes" rows="3"></textarea>
             </div>
-            <div class="full">
+            ${CompanyDocuments.canAction('createFiles') ? `<div class="full">
               <label>${localeText('documentsHint')}</label>
               <input class="input" type="file" name="documents" multiple />
-            </div>
+            </div>` : ''}
 
             ${CompanyDocuments.creationFields()}
             <div class="full controls-row">
@@ -952,7 +937,7 @@ function renderCompanies(user) {
           <thead>
             <tr>
 
-              ${grid.columns.map(key=>`<th>${RegisterTools.head(key,columnTitles[key],grid.facets[key]||[],grid.grid,v=>v,key==='expiryDate'?'date':'text')}</th>`).join('')}
+              ${grid.columns.map(key=>`<th>${RegisterTools.head(key,columnTitles[key],grid.facets[key]||[],grid.grid,v=>CompanyDocuments.category(key,v),key==='expiryDate'?'date':'text')}</th>`).join('')}
               <th>${localeText('companyTableActions')}</th>
             </tr>
           </thead>
@@ -963,14 +948,14 @@ function renderCompanies(user) {
                 <td>${CompanyDocuments.escape(company.arabicName)}</td>
                 <td>${CompanyDocuments.escape(company.englishName)}</td>
                 <td>${CompanyDocuments.escape(company.tradeLicenseNumber)}</td>
-                <td>${CompanyDocuments.escape(company.emirate)}</td>
+                <td>${CompanyDocuments.escape(CompanyDocuments.category('emirate',company.emirate))}</td>
                 <td>${CompanyDocuments.escape(company.expiryDate || '-')}</td>
-                <td>${CompanyDocuments.escape(company.licenseStatus||'Active')}</td>
-                <td><span class="badge ${company.status === 'Active' ? 'active' : company.status === 'Inactive' ? 'pending' : 'disabled'}">${CompanyDocuments.escape(company.status)}</span></td>
+                <td>${CompanyDocuments.escape(CompanyDocuments.category('licenseStatus',company.licenseStatus||'Active'))}</td>
+                <td><span class="badge ${company.status === 'Active' ? 'active' : company.status === 'Inactive' ? 'pending' : 'disabled'}">${CompanyDocuments.escape(CompanyDocuments.category('status',company.status))}</span></td>
                 <td>
                   <div class="row-actions">
                     ${CompanyDocuments.profileButton(company.id)}
-                    ${CompanyDocuments.canAction(company.status==='Active'?'deactivate':'activate')?`<button type="button" class="ghost-btn" data-action="toggle-company-status" data-company-id="${company.id}" data-next-status="${company.status==='Active'?'Inactive':'Active'}">${company.status === 'Active' ? localeText('disable') : localeText('enable')}</button>`:''}
+                    ${CompanyDocuments.canAction(company.status==='Active'?'deactivate':'activate',company.id)?`<button type="button" class="ghost-btn" data-action="toggle-company-status" data-company-id="${company.id}" data-next-status="${company.status==='Active'?'Inactive':'Active'}">${company.status === 'Active' ? localeText('disable') : localeText('enable')}</button>`:''}
                   </div>
                 </td>
               </tr>

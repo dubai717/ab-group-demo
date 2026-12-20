@@ -1394,7 +1394,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     async function narrowDepositAccess(c:any,m:any,co:string,currency:string,bankId:string,documentId:string,holder:string,preview=false){
         if(m.bank.list().some((bank:any)=>bank.id===bankId)&&
-            (m.company.canFiles()||m.bank.can('view_documents',co)))return null;
+            (m.company.canFiles(co)||m.bank.can('view_documents',co)))return null;
         if(holder===m.actor.id&&financeRight(m,'ledger_deposit',co)&&await canAttachSlip(c,cipher,m,bankId)){
             const own=await c.query(`select 1 from ab.documents doc join ab.document_versions v on doc.id=v.document_id
                where v.id=$1 and v.created_by=$2 and doc.created_by=$2 and doc.bank_account_id=$3 and doc.title='Deposit slip'`,[documentId,holder,bankId]);
@@ -1578,7 +1578,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const receiptAllocations=await depositReceiptAllocations(c,s,d,receiptIds)??
             (held.some((r:any)=>r.siteId)?selectCash(free,d.amount).map(({receiptId,amount})=>({id:receiptId,amount})):undefined);
         const siteDeposit=!!receiptAllocations?.some(line=>held.some((r:any)=>r.id===line.id&&r.siteId));
-        const receiptReview=doc.scan_status==='clean'&&(version.bank_account_id||m.company.canFiles())?await reviewDepositReceipt(c,m,cipher,options.objects,d):null;
+        const receiptReview=doc.scan_status==='clean'&&(version.bank_account_id||m.company.canFiles(d.companyId))?await reviewDepositReceipt(c,m,cipher,options.objects,d):null;
         const extracted=receiptReview?.facts?.reference?.normalize('NFKC').trim().toLowerCase();
         requireOk(!prior.some((row:any)=>{
             const x=cipher.open(row.payload_cipher);

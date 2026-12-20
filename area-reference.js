@@ -57,6 +57,10 @@ function bind(formId='company-form',prefix=''){const form=document.getElementByI
  options(select.dataset.initialArea||'');history();
 }
 function referenceForCompany(company){const s=getStore(),eid=s.emirateId(company.emirateId||company.emirate);if(!eid)return '';const byId=company.areaId?s.getArea(company.areaId):null;return byId?.emirateId===eid?byId.id:s.find(eid,company.region||'')?.id||'';}
+function companyAreaName(company){
+ const id=referenceForCompany(company);
+ return (id && label(getStore().getArea(id))) || company.region || '';
+}
 function selected(form){return getStore().selection(form.elements.emirate.value,form.elements.areaId.value);}
-return {KEY,normalize,createStore,emirates:clone(seed.emirates),emirateOptions,renderFields,bind,selected,referenceForCompany};
+return {KEY,normalize,createStore,emirates:clone(seed.emirates),emirateOptions,renderFields,bind,selected,companyAreaName,referenceForCompany};
 });

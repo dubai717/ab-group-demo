@@ -13,3 +13,6 @@ export function assignedCollectorPermissionMigration(root?:string):BusinessMigra
 export function groupAgentResearchJobsMigration(root?:string):BusinessMigration;
 
 export function communicationReviewMigration(root?:string):BusinessMigration;
+
+export const companyPermissionsName:string;
+export function companyPermissionsMigration(root?:string):BusinessMigration;
