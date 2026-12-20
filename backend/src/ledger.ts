@@ -1671,39 +1671,220 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.post('/api/ledger/vouchers/:id/delivery',route((c:any,m:any,s:any,req:any)=>recordDelivery(c,cipher,m,s,
         id.parse(req.params.id),z.object({reference:text}).strict().parse(req.body).reference)));
     app.post('/api/ledger/vouchers',route(async(c:any,m:any,s:any,req:any)=>{const d=voucherSchema.parse(req.body),result=await voucher(c,m,s,d);if(d.sourceKey.startsWith('manual-pv:'))await registerManualVoucher(c,cipher,s,d.companyId,result.id);return result;}));
-    app.post('/api/ledger/vouchers/:id/prepare', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ bankAccountId: id, chequeNumber: text, issuedOn: day, dueOn: day, documentVersionId: id }).strict().parse(req.body), r = (await c.query('select * from ab.finance_vouchers where id=$1 for update', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'voucher_create', r.company_id); need(m, 'cheques', r.company_id); await checkRefund(c,cipher,m,r,'prepare'); await assertServiceRequestVoucher(c,cipher,m,s,{...r,bank_account_id:d.bankAccountId}); requireOk(r.status === 'Pending' && !r.cheque_id, 409, 'invalidTransition'); requireOk(d.dueOn >= d.issuedOn && d.issuedOn >= r.issued_on.toISOString().slice(0, 10), 422, 'invalidDate'); const b = m.bank.list().find((b: any) => b.id === d.bankAccountId && b.companyId === r.company_id && b.currency === r.currency && b.status === 'Active'); requireOk(b, 422, 'inactiveBank'); await evidence(c, m, r.company_id, d.documentVersionId, false); const ch = randomUUID(), details = cipher.open(r.payload_cipher); await c.query("insert into ab.finance_cheques(id,tenant_id,company_id,bank_account_id,direction,number,beneficiary,amount,currency,issued_on,due_on,status,integration_refs,document_version_id,created_by)values($1,$2,$3,$4,'outgoing',$5,$6,$7,$8,$9,$10,'Issued',$11,$12,$13)", [ch, s.tenant_id, r.company_id, b.id, d.chequeNumber, details.beneficiary, r.amount, r.currency, d.issuedOn, d.dueOn, { voucherId: r.id }, d.documentVersionId, s.user_id]); await c.query('update ab.finance_vouchers set bank_account_id=$2,cheque_id=$3,revision=revision+1 where id=$1', [r.id, b.id, ch]); await event(c, cipher, s, r.company_id, r.id, 'voucher_cheque_prepared', null, { ...d, chequeId: ch }); return { id: r.id, chequeId: ch }; }));
-    app.post('/api/ledger/vouchers/approval-preview', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ ids: z.array(id).min(1).max(100), signedEvidence: z.literal(true) }).strict().parse(req.body), unique = [...new Set(d.ids)], rows = (await c.query('select * from ab.finance_vouchers where id=any($1::uuid[])order by id', [unique])).rows;
-        requireOk(rows.length === unique.length, 422, 'invalidReference');
-        const totals: any = {};
-        for (const r of rows) {
-            need(m, 'voucher_approve', r.company_id);independentReview(m,s,r);await checkRefund(c,cipher,m,r,'approve');
-            if (rows.length > 1)
-                need(m, 'voucher_batch', r.company_id);
-            requireOk(r.status === 'Pending' && r.cheque_id, 409, 'voucherNotReady');
-            const ch = (await c.query('select * from ab.finance_cheques where id=$1', [r.cheque_id])).rows[0];
-            await evidence(c, m, r.company_id, ch.document_version_id);
-            const k = r.company_id + ':' + r.currency;
-            totals[k] = L.money(L.units(totals[k] || '0') + L.units(r.amount));
+    const chequeFields=z.object({bankAccountId:id,chequeNumber:z.string().trim().min(1).max(120),
+        issuedOn:day,dueOn:day,documentVersionId:id}).strict();
+    const manualFields=voucherSchema.omit({sourceKey:true}).strict();
+    const owner=(m:any)=>requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+    async function lockVoucher(c:any,m:any,key:string){
+        const row=(await c.query('select * from ab.finance_vouchers where id=$1 for update',[key])).rows[0];
+        requireOk(row,404,'notFound');
+        need(m,'view',row.company_id);
+        requireOk((await visibleCustomerRows(c,m,[row])).length,403,'denied');
+        return row;
+    }
+    // Rejection is an administrative decision. Keep the original Pending liability
+    // reserved and the paper cheque tracked until a documented resubmission.
+    async function rejections(c:any,ids:string[]){
+        const rows=(await c.query(`select entity_id,payload_cipher from ab.finance_events
+          where entity_id=any($1::uuid[]) and action='voucher_returned'`,[ids])).rows;
+        return new Map<string,string>(rows.map((row:any)=>{
+            const data=cipher.open(row.payload_cipher).after;
+            return [row.entity_id+':'+data.revision,data.reason];
+        }));
+    }
+    const versionOf=(r:any)=>r.id+':'+r.revision;
+    async function writeCheque(c:any,m:any,s:any,r:any,d:z.infer<typeof chequeFields>,old?:any,stop=false){
+        need(m,'voucher_create',r.company_id);need(m,'cheques',r.company_id);
+        await checkRefund(c,cipher,m,r,'prepare');
+        await assertServiceRequestVoucher(c,cipher,m,s,{...r,bank_account_id:d.bankAccountId});
+        requireOk(r.status==='Pending'&&!r.operation_id,409,'invalidTransition');
+        requireOk(d.dueOn>=d.issuedOn&&d.issuedOn>=r.issued_on.toISOString().slice(0,10),422,'invalidDate');
+        const bank=m.bank.list().find((b:any)=>b.id===d.bankAccountId&&b.companyId===r.company_id&&b.currency===r.currency&&b.status==='Active');
+        requireOk(bank,422,'inactiveBank');
+        await evidence(c,m,r.company_id,d.documentVersionId,false);
+        const doc=(await c.query('select d.bank_account_id from ab.documents d join ab.document_versions v on v.document_id=d.id where v.id=$1',[d.documentVersionId])).rows[0];
+        requireOk(!doc.bank_account_id||doc.bank_account_id===bank.id,422,'receiptAccountMismatch');
+        const details=cipher.open(r.payload_cipher);
+        const same=old&&old.bank_account_id===bank.id&&old.number===d.chequeNumber;
+        if(old){
+            requireOk(old.status==='Issued'&&old.direction==='outgoing'&&old.company_id===r.company_id,409,'invalidTransition');
+            if(!same){
+                requireOk(stop,409,'bankStopRequired');
+                await c.query("update ab.finance_cheques set status='Cancelled',revision=revision+1 where id=$1",[old.id]);
+            }
         }
-        const key = randomUUID(), snapshot = rows.map((r: any) => ({ id: r.id, revision: r.revision, companyId: r.company_id, amount: r.amount, currency: r.currency, number: String(r.number), beneficiary: cipher.open(r.payload_cipher).beneficiary })), digest = sha(JSON.stringify(snapshot));
-        await c.query("insert into ab.finance_approval_batches(id,tenant_id,actor_id,digest,payload_cipher,expires_at,created_by)values($1,$2,$3,$4,$5,now()+interval '10 minutes',$3)", [key, s.tenant_id, s.user_id, digest, cipher.seal(snapshot)]);
-        return { id: key, count: rows.length, totals, vouchers: snapshot, digest };
+        const key=same?old.id:randomUUID();
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[bank.id+':outgoing:'+d.chequeNumber.toUpperCase()]);
+        requireOk(!(await c.query(`select 1 from ab.finance_cheques where bank_account_id=$1 and direction='outgoing'
+            and upper(trim(number))=upper($2) and id<>$3`,[bank.id,d.chequeNumber,key])).rowCount,409,'duplicateCheque');
+        if(same)await c.query(`update ab.finance_cheques set beneficiary=$2,amount=$3,issued_on=$4,due_on=$5,
+            document_version_id=$6,integration_refs=$7,revision=revision+1 where id=$1`,
+            [key,details.beneficiary,r.amount,d.issuedOn,d.dueOn,d.documentVersionId,{...old.integration_refs,voucherId:r.id}]);
+        else await c.query(`insert into ab.finance_cheques(id,tenant_id,company_id,bank_account_id,direction,number,beneficiary,amount,currency,issued_on,due_on,status,integration_refs,document_version_id,created_by)
+            values($1,$2,$3,$4,'outgoing',$5,$6,$7,$8,$9,$10,'Issued',$11,$12,$13)`,
+            [key,s.tenant_id,r.company_id,bank.id,d.chequeNumber,details.beneficiary,r.amount,r.currency,d.issuedOn,d.dueOn,{voucherId:r.id},d.documentVersionId,s.user_id]);
+        await c.query('update ab.finance_vouchers set bank_account_id=$2,cheque_id=$3,revision=revision+1 where id=$1',[r.id,bank.id,key]);
+        await event(c,cipher,s,r.company_id,r.id,'voucher_cheque_prepared',old||null,{...d,chequeId:key,bankStopConfirmed:stop});
+        return {id:r.id,number:String(r.number),chequeId:key,revision:r.revision+1};
+    }
+    // Compatibility for pending historic and imported vouchers.
+    app.post('/api/ledger/vouchers/:id/prepare',route(async(c:any,m:any,s:any,req:any)=>{
+        const r=await lockVoucher(c,m,id.parse(req.params.id));
+        requireOk(!r.cheque_id,409,'invalidTransition');
+        return writeCheque(c,m,s,r,chequeFields.parse(req.body));
+    }));
+    app.post('/api/ledger/vouchers/save',route(async(c:any,m:any,s:any,req:any)=>{
+        const d=z.object({cheque:chequeFields,manual:manualFields.optional(),
+            refund:z.object({companyId:id,receiptId:id,issuedOn:day,amount:positive}).strict().optional(),
+            existing:z.object({id,revision:z.number().int().positive(),bankStopConfirmed:z.boolean().default(false)}).strict().optional()}).strict().parse(req.body);
+        let old,previous,r;
+        if(d.existing){
+            requireOk(!d.refund,422,'invalidReference');
+            previous=r=await lockVoucher(c,m,d.existing.id);
+            requireOk(r.status==='Pending'&&r.revision===d.existing.revision,409,'revisionConflict');
+            const rejected=(await rejections(c,[r.id])).has(versionOf(r));
+            if(r.cheque_id&&!rejected)owner(m);
+            if(r.cheque_id){
+                old=(await c.query('select * from ab.finance_cheques where id=$1 for update',[r.cheque_id])).rows[0];
+                requireOk(old?.integration_refs?.voucherId===r.id,409,'linkedVoucherProtected');
+            }
+            if(d.manual){
+                requireOk(r.source_key.startsWith('manual-pv:')&&r.company_id===d.manual.companyId&&r.currency===d.manual.currency&&
+                    (d.manual.customerId||null)===r.customer_id,409,'linkedVoucherProtected');
+                const data=cipher.open(r.payload_cipher);
+                requireOk((!r.customer_id||d.manual.beneficiary===data.beneficiary)&&!data.alreadyAccrued&&!data.receiptBatchId&&!data.customerRequestId&&!r.operation_id,409,'linkedVoucherProtected');
+                if(data.itemId!==d.manual.itemId||L.units(r.amount)!==L.units(d.manual.amount)||data.issuedOn!==d.manual.issuedOn||
+                    data.beneficiary!==d.manual.beneficiary||data.reason!==d.manual.reason){
+                    await open(c,r.company_id,r.issued_on.toISOString().slice(0,10));
+                    requireOk(!(await c.query("select 1 from ab.finance_journals where company_id=$1 and source_key=$2",[r.company_id,'voucher:'+r.id])).rowCount,409,'postedDocumentCorrectionRequired');
+                    // 012 makes voucher identity immutable. Supersede atomically without touching its original amount.
+                    await c.query("update ab.finance_vouchers set status='Cancelled',cheque_id=null,revision=revision+1 where id=$1",[r.id]);
+                    r=null;
+                }
+            }
+        }else requireOk(!!d.manual!==!!d.refund,422,'invalidReference');
+        if(!r){
+            const created=d.manual?await voucher(c,m,s,voucherSchema.parse(d.manual),previous?{replaces:previous.id}:{}):
+                await refundVoucher(c,cipher,m,s,d.refund!);
+            if(d.manual){
+                await open(c,d.manual.companyId,d.manual.issuedOn);
+                await registerManualVoucher(c,cipher,s,d.manual.companyId,created.id);
+            }
+            r=await lockVoucher(c,m,created.id);
+        }
+        const result=await writeCheque(c,m,s,r,d.cheque,old,d.existing?.bankStopConfirmed);
+        if(previous)await event(c,cipher,s,r.company_id,previous.id,previous.id===r.id?'voucher_resubmitted':'voucher_superseded',
+            {id:previous.id,revision:previous.revision,details:cipher.open(previous.payload_cipher),chequeId:previous.cheque_id},
+            {...result,details:cipher.open(r.payload_cipher)});
+        return result;
+    }));
+    app.post('/api/ledger/vouchers/:id/reject',route(async(c:any,m:any,s:any,req:any)=>{
+        owner(m);
+        const d=z.object({revision:z.number().int().positive(),reason:z.string().trim().max(2000).default('')}).strict().parse(req.body);
+        const r=await lockVoucher(c,m,id.parse(req.params.id));
+        need(m,'voucher_approve',r.company_id);
+        requireOk(r.status==='Pending'&&r.revision===d.revision&&!(await rejections(c,[r.id])).has(versionOf(r)),409,'revisionConflict');
+        await c.query('update ab.finance_vouchers set revision=revision+1 where id=$1',[r.id]);
+        await event(c,cipher,s,r.company_id,r.id,'voucher_returned',{revision:r.revision},{revision:r.revision+1,reason:d.reason});
+        return {id:r.id,status:'Rejected',revision:r.revision+1};
+    }));
+    const voucherColumns=['number','company','type','beneficiary','amount','currency','bank','chequeNumber','dueOn','status'];
+    app.get('/api/ledger/vouchers/register',route(async(c:any,m:any,s:any,req:any)=>{
+        const q=z.object({companyId:z.string().optional(),columns:z.string().optional(),source:z.literal('vouchers').optional(),
+            page:z.coerce.number().int().nonnegative().default(0),...registerArgs,format:z.enum(['json','csv','excel','print']).default('json')}).strict().parse(req.query);
+        const companies=m.state.companies.filter((co:any)=>financeRight(m,'ledger_view',co.id)&&canReadRegister(m,co.id,'finance_vouchers'))
+            .map((co:any)=>({id:co.id,name:co.englishName||co.arabicName,nameAr:co.arabicName,nameEn:co.englishName,
+                export:financeRight(m,'ledger_report',co.id)&&financeRight(m,'ledger_export',co.id),
+                print:financeRight(m,'ledger_report',co.id)&&financeRight(m,'ledger_print',co.id)}));
+        const scope=q.companyId?q.companyId.split(',').map(x=>id.parse(x)):companies.map((x:any)=>x.id);
+        requireOk(scope.length&&scope.every((key:string)=>companies.some((co:any)=>co.id===key)),403,'denied');
+        if(q.format!=='json')for(const key of scope){need(m,'report',key);need(m,q.format==='print'?'print':'export',key);}
+        const raw=(await c.query(`select v.*,ch.number cheque_number,ch.due_on::text due,ch.issued_on::text written,
+            ch.document_version_id,ch.status cheque_status,
+            exists(select 1 from ab.finance_events e where e.entity_id=v.id and e.action='refund_cheque_delivered') delivered
+            from ab.finance_vouchers v left join ab.finance_cheques ch on ch.id=v.cheque_id and ch.company_id=v.company_id
+            where v.company_id=any($1::uuid[]) order by v.created_at desc,v.number desc limit 20001`,[scope])).rows;
+        requireOk(raw.length<=20000,422,'registerTooLarge');
+        const visible=await visibleCustomerRows(c,m,raw),rejected=await rejections(c,visible.map(r=>r.id));
+        const banks=m.bank.list();
+        const rows=visible.map(r=>{
+            const data=cipher.open(r.payload_cipher),company=companies.find((x:any)=>x.id===r.company_id);
+            const bank=banks.find((x:any)=>x.id===r.bank_account_id&&x.companyId===r.company_id);
+            const status=r.status==='Cancelled'||r.status==='Pending'&&rejected.has(versionOf(r))?'Rejected':r.status==='Pending'?'Pending':'Approved';
+            const editable=r.status==='Pending'&&financeRight(m,'ledger_voucher_create',r.company_id)&&financeRight(m,'ledger_cheques',r.company_id)&&
+                (!r.cheque_id||status==='Rejected'||m.actor.roleId==='owner');
+            return {id:r.id,revision:r.revision,number:String(r.number),companyId:r.company_id,company:company.name,
+                type:data.receiptBatchId?'Refund':r.source_key.startsWith('manual-pv:')?'Manual':'Linked',
+                beneficiary:data.beneficiary,amount:r.amount,currency:r.currency,bank:bank?.accountName||bank?.name||bank?.bankId||'',
+                chequeNumber:r.cheque_number,dueOn:r.due,status,reason:rejected.get(versionOf(r)),editable,
+                rejectable:r.status==='Pending'&&status==='Pending'&&m.actor.roleId==='owner',
+                excluded:status!=='Pending'?'invalidTransition':!r.cheque_id?'voucherNotReady':r.cheque_status!=='Issued'?'invalidTransition':null,
+                ...(editable?{itemId:r.item_id,customerId:r.customer_id,issuedOn:r.issued_on.toISOString().slice(0,10),
+                    written:r.written,bankAccountId:bank?.id,documentVersionId:r.document_version_id,memo:data.reason}:{}),
+                cancelRefund:!!data.receiptBatchId&&(r.status==='Pending'&&financeRight(m,'ledger_voucher_create',r.company_id)||
+                    r.status==='Approved'&&financeRight(m,'ledger_voucher_cancel',r.company_id)),
+                delivery:r.status==='Approved'&&!!data.receiptBatchId&&!r.delivered&&financeRight(m,'ledger_cheques',r.company_id),
+                settle:r.status==='Approved'&&(!data.receiptBatchId||r.delivered)&&financeRight(m,'ledger_settle',r.company_id)};
+        });
+        if(!q.source)return {rows,companies};
+        const fields=(q.columns||'').split(',');
+        requireOk(fields.every(k=>voucherColumns.includes(k)),422,'invalidRegisterColumn');
+        return registerResponse(rows,q,fields,'vouchers');
+    }));
+    async function approvalRow(c:any,m:any,r:any){
+        need(m,'voucher_approve',r.company_id);
+        requireOk(r.status==='Pending'&&r.cheque_id&&!(await rejections(c,[r.id])).has(versionOf(r)),409,'voucherNotReady');
+        await checkRefund(c,cipher,m,r,'approve');
+        await assertInvestorPayoutEligible(c,cipher,r.id);
+        const ch=(await c.query('select * from ab.finance_cheques where id=$1 for update',[r.cheque_id])).rows[0];
+        const bank=m.bank.list().find((b:any)=>b.id===r.bank_account_id&&b.status==='Active'&&b.companyId===r.company_id&&b.currency===r.currency);
+        requireOk(bank,422,'inactiveBank');
+        const details=cipher.open(r.payload_cipher);
+        requireOk(ch&&ch.company_id===r.company_id&&ch.direction==='outgoing'&&ch.status==='Issued'&&ch.bank_account_id===bank.id&&
+            ch.integration_refs.voucherId===r.id&&ch.amount===r.amount&&ch.currency===r.currency&&ch.beneficiary===details.beneficiary,409,'voucherNotReady');
+        await evidence(c,m,r.company_id,ch.document_version_id);
+        return {id:r.id,revision:r.revision,companyId:r.company_id,amount:r.amount,currency:r.currency,number:String(r.number),
+            beneficiary:details.beneficiary,bankAccountId:bank.id,bank:bank.accountName||bank.name||bank.bankId,
+            chequeId:ch.id,chequeNumber:ch.number,chequeRevision:ch.revision,dueOn:ch.due_on.toISOString().slice(0,10),documentVersionId:ch.document_version_id};
+    }
+    app.post('/api/ledger/vouchers/approval-preview',route(async(c:any,m:any,s:any,req:any)=>{
+        owner(m);
+        const d=z.object({ids:z.array(id).min(1).max(100),signedEvidence:z.literal(true).optional(),explain:z.boolean().default(false)}).strict().parse(req.body);
+        const totals:Record<string,string>={},snapshot=[],excluded=[];
+        requireOk(new Set(d.ids.map(x=>x.toLowerCase())).size===d.ids.length,409,'duplicateVoucher');
+        for(const key of [...d.ids].sort()){
+            const r=await lockVoucher(c,m,key);
+            if(d.ids.length>1)need(m,'voucher_batch',r.company_id);
+            try{
+                const row=await approvalRow(c,m,r);
+                await assertServiceRequestVoucher(c,cipher,m,s,r);
+                const k=[row.companyId,row.bankAccountId,row.currency].join(':');
+                totals[k]=L.money(L.units(totals[k]||'0')+L.units(row.amount));
+                snapshot.push(row);
+            }catch(error){
+                if(!d.explain||!(error instanceof ApiError)||error.status===403)throw error;
+                excluded.push({id:r.id,number:String(r.number),code:error.code});
+            }
+        }
+        const key=randomUUID(),digest=sha(JSON.stringify(snapshot));
+        if(snapshot.length)await c.query("insert into ab.finance_approval_batches(id,tenant_id,actor_id,digest,payload_cipher,expires_at,created_by)values($1,$2,$3,$4,$5,now()+interval '10 minutes',$3)",
+            [key,s.tenant_id,s.user_id,digest,cipher.seal({rows:snapshot,signed:d.signedEvidence===true})]);
+        return {id:key,count:snapshot.length,totals,vouchers:snapshot,digest,excluded};
     }));
     app.post('/api/ledger/vouchers/approval-confirm', route(async (c: any, m: any, s: any, req: any) => {
-        const d = z.object({ batchId: id, digest: z.string().length(64), confirm: z.literal(true) }).strict().parse(req.body), b = (await c.query('select * from ab.finance_approval_batches where id=$1 for update', [d.batchId])).rows[0];
+        owner(m);
+        const d = z.object({ batchId: id, digest: z.string().length(64), confirm: z.literal(true), signedEvidence:z.literal(true).optional() }).strict().parse(req.body), b = (await c.query('select * from ab.finance_approval_batches where id=$1 for update', [d.batchId])).rows[0];
         requireOk(b && b.actor_id === s.user_id && !b.used_at && b.expires_at > new Date() && b.digest === d.digest, 409, 'approvalExpired');
-        const snapshot = cipher.open(b.payload_cipher);
+        const plan=cipher.open(b.payload_cipher),snapshot=plan.rows;
+        requireOk(snapshot?.length&&sha(JSON.stringify(snapshot))===b.digest,409,'approvalExpired');
+        requireOk(plan.signed===true||d.signedEvidence===true,422,'signedRequired');
         for (const expected of snapshot) {
-            const r = (await c.query('select * from ab.finance_vouchers where id=$1 for update', [expected.id])).rows[0];
-            need(m, 'voucher_approve', r.company_id);independentReview(m,s,r);await checkRefund(c,cipher,m,r,'approve');
-            if (snapshot.length > 1)
-                need(m, 'voucher_batch', r.company_id);
-            requireOk(r.status === 'Pending' && r.revision === expected.revision, 409, 'revisionConflict');
-            await assertInvestorPayoutEligible(c,cipher,r.id);
+            const r=await lockVoucher(c,m,expected.id);
+            if(snapshot.length>1)need(m,'voucher_batch',r.company_id);
+            requireOk(r.status==='Pending'&&r.revision===expected.revision,409,'revisionConflict');
+            const actual=await approvalRow(c,m,r);
+            requireOk(sha(JSON.stringify(actual))===sha(JSON.stringify(expected)),409,'revisionConflict');
             await assertServiceRequestVoucher(c,cipher,m,s,r);
-            const ch = (await c.query('select * from ab.finance_cheques where id=$1', [r.cheque_id])).rows[0];
-            await evidence(c, m, r.company_id, ch.document_version_id);
             const it = await item(c, cipher, m, r.item_id, r.company_id, true), details = cipher.open(r.payload_cipher), payable = details.payableOverrideId ? await chart(c, r.company_id, r.currency, details.payableOverrideId) : await resolve(c, r.company_id, r.currency, it.data.payableId);
             if (!details.alreadyAccrued) {
                 const expense = details.expenseOverrideId ? await chart(c, r.company_id, r.currency, details.expenseOverrideId) : await resolve(c, r.company_id, r.currency, it.data.expenseId);
@@ -1743,6 +1924,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const d = z.object({ reason: text, effectiveOn: day, bankStopConfirmed: z.boolean().default(false) }).strict().parse(req.body), r = (await c.query('select * from ab.finance_vouchers where id=$1 for update', [id.parse(req.params.id)])).rows[0];
         requireOk(r, 404, 'notFound');
         need(m, r.status === 'Pending' ? 'voucher_create' : 'voucher_cancel', r.company_id);
+        requireOk((await visibleCustomerRows(c,m,[r])).length,403,'denied');
         requireOk(['Pending', 'Approved'].includes(r.status), 409, 'paidVoucherNeedsSeparateReversal');
         if (r.cheque_id) {
             const ch = (await c.query('select * from ab.finance_cheques where id=$1', [r.cheque_id])).rows[0];

@@ -89,7 +89,7 @@ const fs=require('node:fs');
 
         await tab('receivables');
         const receivables=page.locator('[data-receivables]');
-        await receivables.getByRole('cell',{name:'100.00',exact:true}).first().waitFor();
+        await receivables.getByRole('cell',{name:'100.000',exact:true}).first().waitFor();
         await shot(receivables,'receivables');
         await receivables.locator('[data-rb-row]').first().click();
         await receivables.locator('[data-rb=statement]').click();
@@ -104,15 +104,15 @@ const fs=require('node:fs');
         const voucher=await upload('voucher','sourceKey,beneficiary,customerNumber,itemCode,amount,currency,issuedOn,reason',
             ['REVIEW-PV','Synthetic approval supplier','','expense','25','AED',date,'Synthetic diagnostics']);
         await tab('vouchers');
-        await page.locator('[data-ld=prepare][data-id="'+voucher.ids[0]+'"]').click();
+        await page.locator('[data-ld=pv-edit][data-id="'+voucher.ids[0]+'"]').click();
         await nativeDialog().locator('[name=bankAccountId]').selectOption(f.bankId);
         await nativeDialog().locator('[name=chequeNumber]').fill('REVIEW-SYNTHETIC-CHEQUE');
         await nativeDialog().locator('[name=documentVersionId]').selectOption(f.proofId);
-        await request('/api/ledger/vouchers/'+voucher.ids[0]+'/prepare',()=>nativeDialog().locator('[type=submit]').click());
+        await request('/api/ledger/vouchers/save',()=>nativeDialog().locator('[type=submit]').click());
         const approval=page.locator('[data-ld-form=approval]');
         await approval.locator('[name=voucherId][value="'+voucher.ids[0]+'"]').check();
-        await approval.locator('[name=signedEvidence]').check();
         await request('/api/ledger/vouchers/approval-preview',()=>approval.locator('button.primary-btn').click());
+        await page.locator('#pv-review [name=signedEvidence]').check();
         await request('/api/ledger/vouchers/approval-confirm',()=>page.locator('[data-ld=approval-confirm]').click());
 
         await tab('documents');
