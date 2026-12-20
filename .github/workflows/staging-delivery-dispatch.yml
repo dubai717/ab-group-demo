@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/staging/ab-group-test --jq .object.sha)" = 89321049ce89483f7224ad33329fdc558f117e86
-          test "$(gh api repos/dubai717/ab-group-demo/pulls/216 --jq .head.sha)" = a015445e7a0b120b8f5a0da0b51e888d76513efe
+          test "$(gh api repos/dubai717/ab-group-demo/git/ref/heads/review/final-review-10 --jq .object.sha)" = a015445e7a0b120b8f5a0da0b51e888d76513efe
   verify-backup:
     needs: backup-approval
     runs-on: ubuntu-latest
