@@ -1,3 +1,4 @@
+import {rehearseCompanyPermissions} from "../deploy/company-permissions-restore-check.js";
 import {rehearseFunds} from "../deploy/funds-restore-check.js";
 import {preserveSnapshot as aclSnapshot,assertPreserved as verifyAcl} from '../deploy/preserved-staging-release.js';
 import {test} from 'node:test';
@@ -13,7 +14,7 @@ import {applyBusinessCenters} from '../deploy/business-centers-release.js';
 import {principalSettlementMigration,cashRefundMigration,cashReceiptMigration,vehiclePinMigration,investorAmendmentMigration,manualInvestorMigration,investorDraftMigration,groupInvestorMigration,assignedCollectorPermissionMigration,businessCatalog,catalogueMigration,collectionAccountFollowupsMigration,scopedLedgerPermissionsMigration,validateBusinessLedger,type BusinessMigration} from '../deploy/business-centers-catalog.mjs';
 import {approvedCatalog} from '../deploy/safe-staging-additives.js';
 import {schemaReadiness} from '../deploy/schema-readiness.js';
-import {fundsMigration,communicationPlan,requiresSchemaOwner} from '../deploy/business-centers-catalog.mjs';
+import {companyPermissionsMigration,fundsMigration,communicationPlan,requiresSchemaOwner} from '../deploy/business-centers-catalog.mjs';
 import {manifest} from '../deploy/backup-restore-drill.js';
 import {localTestContainer,localTestPort} from './setup.js';
 
@@ -356,6 +357,25 @@ async function rehearsal(testLater:boolean,testPermissions=false){
             await target.query('alter table ab.finance_funds alter column threshold drop default');
             await target.query('alter table ab.investor_cash_refunds disable trigger check_posting');
             await assert.rejects(ready042,/INVESTOR_CASH_REFUND_SCHEMA_NOT_READY/);
+            await target.query('alter table ab.investor_cash_refunds enable trigger check_posting');
+            const rights=companyPermissionsMigration(),plan043=[...plan042,rights],prior043=await ledger(),ids042=await permissions(target);
+            const ready043=()=>schemaReadiness(target!,runtime!,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);
+            assert.ok(requiresSchemaOwner([rights]));
+            assert.throws(()=>validateBusinessLedger(joint,base,plan043),/COMPANY_PERMISSIONS_REQUIRES_042/);
+            assert.throws(()=>validateBusinessLedger(prior043,base,[...combined,rights]),/COMPANY_PERMISSIONS_PIN_ORDER/);
+            assert.throws(()=>validateBusinessLedger([...prior043,{...rights,sha256:'bad'}],base,plan043),/COMPANY_PERMISSIONS_LEDGER_HASH/);
+            assert.equal((await ready043()).pending,1);
+            await rehearseCompanyPermissions(target,await context(),plan043);
+            assert.deepEqual(await permissions(target),ids042);
+            assert.deepEqual(await ledger(),prior043);
+            assert.equal((await ready043()).pending,1);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan043})).applied,1);
+            assert.equal((await ready043()).pending,0);
+            assert.deepEqual(await permissions(target),[...ids042,'activate_company','deactivate_company','manage_company_documents'].sort());
+            assert.deepEqual(await snapshot(target),before);
+            assert.equal((await applyBusinessCenters(target,await context(),{rehearsed:true,plan:plan043})).applied,0);
+            await target.query("delete from ab.permissions where id='activate_company'");
+            await assert.rejects(ready043,/COMPANY_PERMISSIONS_DRIFT/);
             return;
         }
         if(testLater){
@@ -416,4 +436,4 @@ test('028 then 029 after 030 on a separate restored copy preserve balances and e
     skip:!process.env.AB_CATALOGUE_028_SQL||!process.env.AB_CATALOGUE_029_SQL,
 },()=>rehearsal(true));
 
-test('031–042 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
+test('031–043 plus agent and WhatsApp 034–037 on an isolated restore preserve grants, balances and exact ledger fingerprints',()=>rehearsal(false,true));
