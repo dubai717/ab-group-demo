@@ -66,6 +66,15 @@
         wholeChequeCustodyRequired:['يجب تسليم عهدة الشيكات كاملة.','Cheque custody must be handed over in full.'],
         handoverPending:['يوجد طلب تسليم بانتظار الاستلام.','A handover is already awaiting receipt.']});
     errors.chooseSlip=words.chooseSlip;
+    Object.assign(errors,{
+        selectVouchers:['حدد سنداً واحداً على الأقل','Select at least one voucher'],
+        signedRequired:['أكد مطابقة الشيكات الورقية الموقعة','Confirm the signed paper cheques match'],
+        duplicateCheque:['رقم الشيك مستخدم في هذا الحساب','Cheque number already used for this account'],
+        duplicateVoucher:['السند مكرر في الاختيار','Duplicate voucher selection'],
+        voucherNotReady:['بيانات الشيك غير مكتملة أو غير صالحة','Missing or ineligible cheque'],
+        bankStopRequired:['أكد إيقاف الشيك السابق قبل استبداله','Confirm the old cheque was stopped before replacement'],
+        linkedVoucherProtected:['بيانات السند مرتبطة بالمصدر','Voucher details are bound to the source']
+    });
     const message = x => errors[x] ? t(...errors[x]) : t('تعذر الحفظ. راجع البيانات والصلاحيات؛ بقيت المدخلات في النموذج.', 'Save failed. Check fields and permissions; input remains in this form.') + ' (' + x + ')';
     const api = async (path, method = 'GET', data, key, options) => {
         const n = epoch, who = ABCentral.actor?.id, r = await ABCentral.api('ledger/' + path, method, data, key, options);
@@ -145,6 +154,7 @@
                     tab=navigationGroups.flatMap(group=>group.tabs).find(key=>canOpen(key,right=>nextBook.rights.includes('ledger_'+right)));
                     report=null;
                 }
+                if(tab==='vouchers')nextBook.pv=await api('vouchers/register');
                 if(tab==='funds'&&ABCentral.actor.roleId==='owner')nextBook.groupCashFunds=await api('funds/group-defaults');
                 if(fullView)await references();
                 if (fullView&&(context || tab === 'invoices'))
@@ -167,7 +177,7 @@
             }
         }
     }
-    function reset() { handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
+    function reset() { pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
     function depositValues(heads,rows){
         return rows.map(row=>'<dl class="deposit-values">'+row.map((value,i)=>
@@ -244,7 +254,7 @@
         if (tab === 'deposits')
             return depositSummary()+depositForm()+collectionRegister('deposits')+table(registerState('deposits').companyIds?.length&&!registerState('deposits').companyIds.includes(co)?[]:book.finance_deposits, ['reference','amount','confirmed','currency','slipStatus','bankStatus'], r => r.status === 'Review' && (r.holder_id!==ABCentral.actor.id||(ABCentral.actor.roleId==='owner'&&!r.details?.siteDeposit)) && allowed('deposit_verify') ? btn('deposit-confirm', t('مراجعة يدوية وتأكيد مبلغ', 'Manual review / confirm amount'), r.id) : '');
         if (tab === 'vouchers')
-            return refundPanel()+form('voucher', t('سند صرف — يبقى معلقاً حتى الاعتماد', 'Payment voucher — pending approval'), [...itemFields(), f('customerId', 'العميل إن انطبق', 'Customer if applicable', 'select', '', customers, false), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('issuedOn', 'تاريخ السند', 'Voucher date', 'date', now()), f('beneficiary', 'المستفيد', 'Beneficiary'), f('reason', 'السبب', 'Reason')], undefined, 'voucher_create') + `<form data-ld-form="approval">${FinancialTables.table(registerScope(),['✓',label('number'),label('amount'),label('status'),t('الإجراء','Action')],book.finance_vouchers.map(r=>[allowed('voucher_approve')&&(!r.details.receiptBatchId||ABCentral.actor.roleId==='owner')?`<input type="checkbox" name="voucherId" value="${e(r.id)}" ${r.status!=='Pending'||!r.cheque_id?'disabled':''}/>`:'',`<span data-ld-voucher-number>${e(r.number)}</span>${r.details.beneficiary?' — '+e(r.details.beneficiary):''}`,`${e(WorkspaceUI.formatNumber(r.amount))} ${e(r.currency)}`,label(r.status),(r.status==='Pending'&&!r.cheque_id&&allowed('voucher_create')&&allowed('cheques')?btn('prepare',t('تجهيز الشيك','Prepare cheque'),r.id):r.status==='Approved'&&r.details.receiptBatchId&&!r.delivered?btn('delivery',t('توثيق تسليم الشيك','Record cheque delivery'),r.id):r.status==='Approved'&&allowed('settle')?btn('settle',t('تأكيد صرف البنك','Confirm bank clearing'),r.id):'')+(r.details.receiptBatchId&&(r.status==='Pending'&&allowed('voucher_create')||r.status==='Approved'&&allowed('voucher_cancel'))?btn('cancel-voucher',t('إلغاء موثّق','Cancel voucher'),r.id):'')]),{key:'vouchers',columns:[null,'number','amount','status',null],rawRows:book.finance_vouchers,source:'finance_vouchers',endpoint:'ledger/register-view',companyId:co,canExport:allowed('report')&&allowed('export'),canPrint:allowed('report')&&allowed('print'),display:(k,v)=>k==='status'?label(v):v})}${allowed('voucher_approve')?`<label><input type="checkbox" name="signedEvidence" required/>${t('تحققت من التوقيع والمستند', 'I verified signature/evidence')}</label><button class="primary-btn">${t('اعتماد المحدد — معاينة', 'Approve selected — preview')}</button>`:''}</form>${preview && allowed('voucher_approve') ? `<section class="ld-confirm"><h3>${t('تأكيد الاعتماد النهائي', 'Final approval confirmation')}</h3><p>${preview.count} — ${Object.entries(preview.totals).map(([k, v]) => e(k) + ': ' + e(v)).join(' | ')}</p>${table(preview.vouchers, ['number', 'beneficiary', 'amount', 'currency'])}${btn('approval-confirm', t('تأكيد الاعتماد النهائي', 'Confirm final approval'))}</section>` : ''}`;
+            return voucherPage();
         if (tab === 'funds')
             return (ABCentral.actor?.roleId==='owner'?btn('funding-balances',t('أرصدة التمويل','Funding balances')):'')+
                 groupCashFundSetup()+form('fund', t('إنشاء صندوق دون افتتاحي مفترض', 'Create fund with explicit opening balance'), [f('name', 'اسم الصندوق', 'Fund name'), f('kind', 'النوع', 'Type', 'select', 'petty', choice(['cash', 'petty'])), f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('chartId', 'حساب الصندوق', 'Fund ledger account', 'select', '', accounts), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...fundLimitFields({}), f('openingBalance', 'افتتاحي فعلي', 'Actual opening balance', 'text', '0'), f('openingEquityId', 'حساب مقابل الافتتاحي', 'Opening equity account', 'select', '', accounts, false), f('effectiveOn', 'التاريخ', 'Date', 'date', now())], undefined, 'fund_manage') + table(book.finance_funds, ['name', 'kind', 'balance', 'refill', 'currency'], r => centralCashFundActions(r) + btn('fund-spend', t('صرف', 'Spend'), r.id) + (r.ceiling==null?'':btn('fund-refill', t('تغذية', 'Refill'), r.id)) + btn('fund-count', t('جرد فعلي', 'Physical count'), r.id) + btn('fund-count-settle', t('تسوية جرد معتمدة', 'Approve count adjustment'), r.id));
@@ -593,29 +603,33 @@
             await refresh();
             return;
         }
-        if (key === 'voucher') {
-            endpoint = 'vouchers';
-            payload = { ...d, companyId: co };
+        if(['voucher','refund','pv-edit'].includes(key)){
+            endpoint='vouchers/save';
+            const {bankAccountId,chequeNumber,written,dueOn,documentVersionId,bankStopConfirmed,...manual}=d;
+            payload={cheque:{bankAccountId,chequeNumber,issuedOn:written,dueOn,documentVersionId}};
+            if(key==='voucher')payload.manual={...manual,companyId:co};
+            else if(key==='refund'){
+                const row=book.refunds.find(r=>r.id===selected);
+                payload.refund={companyId:co,receiptId:row.id,amount:row.amount,issuedOn:d.issuedOn};
+            }else{
+                const row=book.pv.rows.find(r=>r.id===selected);
+                payload.existing={id:row.id,revision:row.revision,bankStopConfirmed};
+                if(row.type==='Manual')payload.manual={...manual,companyId:row.companyId,currency:row.currency,customerId:row.customerId||undefined};
+            }
+            preview=null;
+        }
+        if(key==='pv-reject'){
+            endpoint='vouchers/'+selected+'/reject';
+            payload={reason:d.reason,revision:book.pv.rows.find(r=>r.id===selected).revision};
+            preview=null;
         }
         if(key==='delivery')endpoint='vouchers/'+selected+'/delivery';
-        if(key==='refund'){
-            const row=book.refunds.find(r=>r.id===selected);
-            endpoint='vouchers/refund';
-            payload={companyId:co,receiptId:row.id,amount:row.amount,issuedOn:d.issuedOn};
-        }
-        if (key === 'prepare') {
-            endpoint = 'vouchers/' + selected + '/prepare';
-        }
-        if (key === 'approval') {
-            preview = await api('vouchers/approval-preview', 'POST', { ids: fd.getAll('voucherId'), signedEvidence: d.signedEvidence }, form._key ??= crypto.randomUUID());
-            render();
-            return;
-        }
+        if(key==='approval')return pvPreview(fd.getAll('voucherId'));
         if (key === 'settle') {
             endpoint = 'vouchers/' + selected + '/settle';
         }
         if (key === 'cancel-voucher') {
-            endpoint = 'vouchers/' + selected + '/cancel';
+            preview=null;endpoint = 'vouchers/' + selected + '/cancel';
         }
         if (key === 'fund') {
             endpoint = 'funds';
@@ -1185,15 +1199,87 @@
             }
         });
     }
+    let pvCompanies=null;
+    const pvName=x=>t(x?.nameAr||x?.name,x?.nameEn||x?.name);
+    const pvStatus=x=>({Pending:t('معلق','Pending'),Approved:t('معتمد','Approved'),Rejected:t('مرفوض','Rejected')})[x];
+    const pvType=x=>({Manual:t('يدوي','Manual'),Refund:t('مسترد','Refund'),Linked:t('مرتبط','Linked')})[x];
+    const pvBank=r=>[r.bank,r.bankAccountId?.slice(-6)].filter(Boolean).join(' · ');
+    function chequeFields(row={}){
+        const proof=proofField();
+        if(row.documentVersionId&&!docs.some(d=>d.id===row.documentVersionId))
+            proof.options=[...docs,{id:row.documentVersionId,name:t('المستند الحالي','Current evidence')}];
+        return [f('bankAccountId','الحساب البنكي','Bank account','select','',book.banks.filter(b=>b.status==='Active').map(b=>({...b,name:[b.accountName,b.accountNumber?.slice(-4)||b.id.slice(-6)].join(' · ')}))),
+            f('chequeNumber','رقم الشيك','Cheque number'),f('written','تاريخ تحرير الشيك','Cheque date','date',now()),
+            f('dueOn','تاريخ الاستحقاق','Due date','date',now()),proof,
+            ...(row.chequeNumber?[f('bankStopConfirmed','أؤكد إيقاف الشيك السابق عند استبداله','I confirm the previous cheque was stopped if replaced','checkbox',false,null,false)]:[])];
+    }
+    function pvManualFields(edit=false){
+        return [...itemFields(),...(!edit?[f('customerId','العميل إن انطبق','Customer if applicable','select','',customers,false)]:[]),
+            f('amount','المبلغ','Amount'),...(!edit?[f('currency','العملة','Currency','text','AED')]:[]),
+            f('issuedOn','تاريخ السند','Voucher date','date',now()),f('beneficiary','المستفيد','Beneficiary'),f('reason','سبب الصرف','Payment reason')];
+    }
+    function pvReview(){
+        if(!preview)return '';
+        const name=id=>pvName(book.pv.companies.find(c=>c.id===id));
+        const rows=preview.vouchers;
+        const totals=Object.entries(preview.totals).map(([key,total])=>{
+            const [company,bank,cur]=key.split(':');
+            return [e(name(company)),e(pvBank(rows.find(r=>r.bankAccountId===bank))),e(total+' '+cur)];
+        });
+        return '<section class="ld-confirm" id="pv-review"><h3>'+t('مراجعة الشيكات','Review cheques')+'</h3>'+
+            preview.excluded.map(r=>'<p role="alert">#'+e(r.number)+' · '+e(message(r.code))+'</p>').join('')+
+            (rows.length?registerTable([t('الشركة','Company'),t('الحساب','Account'),t('السند','Voucher'),t('المستفيد','Beneficiary'),t('الشيك','Cheque'),t('الاستحقاق','Due'),t('المبلغ','Amount')],
+                rows.map(r=>[e(name(r.companyId)),e(pvBank(r)),e(r.number),e(r.beneficiary),e(r.chequeNumber),e(r.dueOn),e(r.amount+' '+r.currency)]))+
+                registerTable([t('الشركة','Company'),t('الحساب البنكي','Bank account'),t('الإجمالي','Total')],totals)+
+                '<label><input type="checkbox" name="signedEvidence"> '+t('أؤكد مطابقة الشيكات الورقية الموقعة للسندات المعروضة','I confirm the signed paper cheques match the vouchers shown')+'</label>'+
+                btn('approval-confirm',t('تأكيد الاعتماد النهائي','Confirm final approval')):'')+'</section>';
+    }
+    async function pvPreview(ids){
+        if(!ids.length)throw Error('selectVouchers');
+        preview=await api('vouchers/approval-preview','POST',{ids,explain:true},crypto.randomUUID());
+        render();document.querySelector('#pv-review')?.scrollIntoView({block:'center'});
+    }
+    function voucherPage(){
+        if(!book.pv)return '';
+        const {companies,rows}=book.pv,owner=ABCentral.actor.roleId==='owner';
+        const active=companies.filter(x=>!pvCompanies||pvCompanies.has(x.id));
+        const keys=active.map(x=>x.id);
+        const filtered=rows.filter(x=>keys.includes(x.companyId));
+        const filters='<fieldset class="fw-actions"><legend>'+t('شركات السجل','Register companies')+'</legend>'+
+            '<label><input type="checkbox" data-pv-company="all" '+(active.length===companies.length?'checked':'')+'> '+t('الكل','All')+'</label>'+
+            companies.map(x=>'<label><input type="checkbox" data-pv-company="'+e(x.id)+'" '+(keys.includes(x.id)?'checked':'')+'> '+e(pvName(x))+'</label>').join('')+'</fieldset>';
+        const actions=r=>(owner&&!r.excluded?btn('pv-approve',t('اعتماد','Approve'),r.id):'')+
+            (r.editable?btn('pv-edit',r.chequeNumber?t('تعديل','Edit'):t('استكمال السند','Complete voucher'),r.id):'')+
+            (r.rejectable?btn('pv-reject',t('رفض','Reject'),r.id):'')+
+            (r.cancelRefund?btn('cancel-voucher',t('إلغاء موثّق','Documented cancellation'),r.id):'')+
+            (r.reason?'<p>'+e(r.reason)+'</p>':'')+
+            (r.status==='Pending'&&r.excluded?'<small>'+e(message(r.excluded))+'</small>':'');
+        const grid=FinancialTables.table(registerScope(),['✓',t('رقم السند','Voucher'),t('الشركة','Company'),t('النوع','Type'),t('المستفيد','Beneficiary'),
+            t('المبلغ','Amount'),t('الحساب','Account'),t('رقم الشيك','Cheque'),t('الاستحقاق','Due date'),t('الحالة','Status'),t('الإجراءات','Actions')],
+            filtered.map(r=>[owner&&!r.excluded?'<input type="checkbox" name="voucherId" aria-label="'+e(r.number)+'" value="'+e(r.id)+'">':'',
+                '<span data-ld-voucher-number>'+e(r.number)+'</span>',e(pvName(companies.find(x=>x.id===r.companyId))),e(pvType(r.type)),e(r.beneficiary),
+                e(WorkspaceUI.formatNumber(r.amount)+' '+r.currency),e(r.bank||'—'),e(r.chequeNumber||'—'),e(r.dueOn||'—'),e(pvStatus(r.status)),actions(r)]),
+            {key:'vouchers',columns:[null,'number','company','type','beneficiary','amount','bank','chequeNumber','dueOn','status',null],
+             rawRows:filtered,source:'vouchers',endpoint:'ledger/vouchers/register',companyId:keys.join(','),
+             canExport:active.length&&active.every(x=>x.export),canPrint:active.length&&active.every(x=>x.print),
+             display:(k,v)=>k==='status'?pvStatus(v):k==='type'?pvType(v):v});
+        const follow=filtered.filter(r=>r.delivery||r.settle);
+        return (allowed('cheques')?form('voucher',t('سند صرف يدوي وشيك','Manual voucher and cheque'),[...pvManualFields(),...chequeFields()],t('حفظ السند والشيك','Save voucher and cheque'),'voucher_create'):'')+
+            refundPanel()+filters+'<form data-ld-form="approval">'+grid+
+            (owner?'<button type="submit" class="primary-btn">'+t('معاينة المحدد','Preview selected')+'</button>':'')+'</form>'+pvReview()+
+            (follow.length?'<h3>'+t('إدارة الشيكات والمطابقة البنكية','Cheque management and bank reconciliation')+'</h3>'+
+              registerTable([t('الشركة','Company'),t('السند','Voucher'),t('رقم الشيك','Cheque'),t('المستفيد','Beneficiary'),t('المبلغ','Amount'),t('الإجراء','Action')],
+                follow.map(r=>[e(pvName(companies.find(x=>x.id===r.companyId))),e(r.number),e(r.chequeNumber),e(r.beneficiary),e(r.amount+" "+r.currency),r.delivery?btn('delivery',t('توثيق التسليم','Record delivery'),r.id):btn('settle',t('تأكيد صرف البنك','Confirm bank clearing'),r.id)])):'');
+    }
     function refundPanel(){
-        const rows=book.refunds||[];
+        const rows=(book.refunds||[]).filter(r=>!r.voucherId||r.available);
         if(!rows.length)return '';
         return '<h3>'+t('أموال مستردة للعميل','Refunds to customers')+'</h3>'+
             registerTable([t('العميل','Customer'),t('البند','Item'),t('سند القبض','Receipt'),t('المحصّل','Collected'),
                 t('سند الصرف','Payment voucher'),t('الحالة','Status'),t('الإجراء','Action')],
                 rows.map(r=>[e(r.customer),e(t(r.nameAr,r.nameEn)),e(r.number),e(WorkspaceUI.formatNumber(r.amount)+' '+r.currency),
                     e(r.voucherNumber||'—'),r.available?t('مستحق للإرجاع','Due for refund'):e(label(r.status||r.state)),
-                    r.available&&allowed('voucher_create')?btn('refund',t('تنظيم سند صرف','Create voucher'),r.id):'']));
+                    r.available&&allowed('voucher_create')&&allowed('cheques')?btn('refund',t('تنظيم سند صرف','Create voucher'),r.id):'']));
     }
     function refundFields(state,first,rows,policy){
         const choices=state.data.refundItems?.[first.companyId]||[];
@@ -1594,7 +1680,7 @@
                     if(!ABCentral.viewAs)await api('preferences', 'POST', { companyId: co, tab: key }, crypto.randomUUID());
                     report = null;
                     preview = null;
-                    if (['invoices', 'collect', 'funds'].includes(tab))
+                    if (['invoices', 'collect', 'funds','vouchers'].includes(tab))
                         await load();
                     else
                         render();
@@ -1624,8 +1710,11 @@
                     render();
                     return;
                 }
+                if(action==='pv-approve')return await pvPreview([key]);
                 if (action === 'approval-confirm') {
-                    await api('vouchers/approval-confirm', 'POST', { batchId: preview.id, digest: preview.digest, confirm: true }, crypto.randomUUID());
+                    if(!document.querySelector('#pv-review [name=signedEvidence]')?.checked)throw Error('signedRequired');
+                    button.disabled=true;
+                    try{await api('vouchers/approval-confirm', 'POST', { batchId: preview.id, digest: preview.digest, confirm: true, signedEvidence:true }, crypto.randomUUID());}finally{button.disabled=false;}
                     preview = null;
                     notice = t('تم الاعتماد؛ صرف الشيك منفصل.', 'Approved; bank clearing remains separate.');
                     await refresh();
@@ -1702,7 +1791,25 @@
                     document.body.classList.remove('ld-print');
                     return;
                 }
+                if(['pv-edit','pv-reject','delivery','settle','cancel-voucher'].includes(action)&&book.pv){
+                    const row=book.pv.rows.find(x=>x.id===key);
+                    if(row&&row.companyId!==co){
+                        co=row.companyId;epoch++;busy=false;drafts={};preview=null;await load(true);
+                        if(!book?.pv?.rows.some(x=>x.id===key&&x.revision===row.revision))throw Error('revisionConflict');
+                    }
+                }
                 selected = key;
+                if(action==='pv-reject'){
+                    drafts[action]={};
+                    dialog(t('إعادة السند للتعديل','Return for correction'),action,[f('reason','سبب الرفض (اختياري)','Rejection reason (optional)','textarea','',null,false)]);
+                }
+                if(action==='pv-edit'){
+                    const r=book.pv.rows.find(x=>x.id===key);
+                    drafts[action]={...r,reason:r.memo,written:r.written||now(),dueOn:r.dueOn||now()};
+                    dialog(t('تعديل السند والشيك','Edit voucher and cheque'),action,[...(r.type==='Manual'?pvManualFields(true):[]),...chequeFields(r)],
+                        '<p class="full">'+e('#'+r.number+' · '+r.beneficiary+' · '+r.amount+' '+r.currency)+'</p>'+
+                        (r.type==='Manual'?'<p class="full">'+t('تغيير بيانات السند ينشئ رقماً بديلاً مرتبطاً بالأصل. تعديل الشيك وحده يُبقي رقم السند.','Changing voucher details creates a new linked voucher number. Cheque-only edits keep the voucher number.')+'</p>':''));
+                }
                 if (action === 'intercompany-deposit')
                     dialog(t('تأكيد إيداع الشركة المستفيدة', 'Confirm beneficiary deposit'), action, [f('effectiveOn', 'تاريخ البنك', 'Bank date', 'date', now()), f('bankConfirmation', 'مرجع البنك', 'Bank confirmation'), proofField()]);
                 if (action === 'statement-open') {
@@ -1756,12 +1863,11 @@
                 if(action==='delivery')dialog(t('توثيق تسليم الشيك للعميل','Record delivery to customer'),action,
                     [f('reference','مرجع إقرار استلام العميل','Customer acknowledgment reference')]);
                 if(action==='refund'){
+                    drafts[action]={};
                     const r=book.refunds.find(r=>r.id===key);
-                    dialog(t('سند صرف للعميل','Customer payment voucher'),action,[f('issuedOn','تاريخ السند','Voucher date','date',now())],
+                    dialog(t('سند صرف للعميل','Customer payment voucher'),action,[f('issuedOn','تاريخ السند','Voucher date','date',now()),...chequeFields()],
                         '<p class="full">'+e(r.customer+' · '+r.amount+' '+r.currency+' · RV '+r.number)+'</p>');
                 }
-                if (action === 'prepare')
-                    dialog(t('تجهيز الشيك', 'Prepare cheque'), action, [f('bankAccountId', 'الحساب', 'Account', 'select', '', book.banks), f('chequeNumber', 'رقم الشيك', 'Cheque number'), ...dateFields(), proofField()]);
                 if (action === 'settle')
                     dialog(t('تأكيد الصرف المصرفي الفعلي', 'Confirm actual bank clearing'), action, [f('effectiveOn', 'تاريخ البنك', 'Bank date', 'date', now()), f('bankConfirmation', 'مرجع البنك', 'Bank confirmation')]);
                 if (action === 'cancel-voucher')
@@ -1814,6 +1920,15 @@
  function bind() {
         if (app.state.currentPage !== 'financialManagement')
             return;
+        document.querySelectorAll('[data-pv-company]').forEach(box=>box.onchange=()=>{
+            const all=book.pv.companies.map(x=>x.id);
+            if(box.dataset.pvCompany==='all')pvCompanies=box.checked?null:new Set();
+            else{
+                pvCompanies??=new Set(all);
+                if(box.checked)pvCompanies.add(box.dataset.pvCompany);else pvCompanies.delete(box.dataset.pvCompany);
+            }
+            preview=null;render();
+        });
         document.getElementById('ld-import-type')?.addEventListener('change',ev=>{
             if(!importTypes[ev.target.value])return;
             importType=ev.target.value;importJob=null;notice='';delete drafts['import-preview'];render();

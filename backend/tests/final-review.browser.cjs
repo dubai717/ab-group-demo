@@ -71,15 +71,17 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
   await p.evaluate(()=>{
    const fixture=document.createElement('section');fixture.id='guide-inventory';
    fixture.innerHTML='<button data-hr="new"></button><button data-hr="departments"></button><button data-hr="edit"></button><button data-bk="new"></button><button data-hr="new-task"></button><input type="search"><button data-cr="pay"></button><button data-ld="refund"></button><button data-ld="delivery"></button><div id="fp-priority"><button data-fp="down"></button></div>'+
-    ['invoice','deposit','handover'].map(k=>'<div data-ld-form="'+k+'"><button type="submit"></button></div>').join('');
+    '<button data-ws="vehicle" data-value="requests"></button><button data-report="build"></button><button data-received-agent-reports></button><input type="checkbox" data-pv-company="all">'+
+    ['pv-edit','pv-reject','pv-approve','approval-confirm'].map(k=>'<button data-ld="'+k+'"></button>').join('')+
+    ['invoice','deposit','handover','voucher','site','approval'].map(k=>'<div data-ld-form="'+k+'"><button type="submit"></button></div>').join('');
    document.body.append(fixture);
   });
   await p.click('[data-current-guide]');
   await p.waitForSelector('#current-guide');
-  assert.equal(await p.locator('#current-guide li button').count(),14);
+  assert.equal(await p.locator('#current-guide li button').count(),25);
   await p.keyboard.press('Escape');
   await p.evaluate(()=>document.querySelector('#guide-inventory').remove());
-  console.log('PASS AB-008 all 14 guide groups, changed grants at open and before highlight');
+  console.log('PASS AB-008 all 25 guide groups, changed grants at open and before highlight');
   const name=p.locator('#hr-form [name=nameEn]');
   await name.fill('Unsaved sample');
   await p.context().clearCookies();

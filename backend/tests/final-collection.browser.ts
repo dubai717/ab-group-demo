@@ -123,16 +123,20 @@ try{
    await refund.waitFor();await p.waitForLoadState('networkidle');
    await refund.scrollIntoViewIfNeeded();await p.screenshot({path:'work/refund-ar.png'});
    await refund.click();
-   const issued=p.waitForResponse(r=>r.url().endsWith('/vouchers/refund'));
+   const form=p.locator('[data-ld-form=refund]');
+   await form.locator('[name=bankAccountId]').selectOption(bank.id);
+   await form.locator('[name=chequeNumber]').fill('TEST1850');
+   await form.locator('[name=documentVersionId]').selectOption(proof);
+   const issued=p.waitForResponse(r=>r.url().endsWith('/vouchers/save'));
    await p.locator('[data-ld-form=refund] button[type=submit]').click();
    assert.equal((await issued).status(),200);
    await refund.waitFor({state:'detached'});
    const voucher=await (await issued).json();
    const root='/vouchers/'+voucher.id+'/';
-   await action('prepare',{bankAccountId:bank.id,chequeNumber:'TEST1850',documentVersionId:proof},root+'prepare');
+   assert.equal(await p.locator('[data-ld=prepare]').count(),0);
    await p.locator('[name=voucherId][value="'+voucher.id+'"]').check();
-   await p.locator('[name=signedEvidence]').check();
    await submit('[data-ld-form=approval] .primary-btn','/vouchers/approval-preview');
+   await p.locator('[name=signedEvidence]').check();
    await submit('[data-ld=approval-confirm]','/vouchers/approval-confirm');
    await action('delivery',{reference:'Synthetic acknowledgment'},root+'delivery');
    await p.locator('[data-ld=settle]').first().waitFor();
@@ -144,7 +148,6 @@ try{
    assert.equal(Number(record.amount),1850);
    assert.ok(record.operation_id);
    console.log('PASS AB-021 clicks through preparation, preview, approval, delivery and clearing');
-
   }
   console.log('PASS AB-020 + AB-021 en 390 / ar 1366, item, priority, grouped cheque and pending payout');
  }finally{await server.close();}
