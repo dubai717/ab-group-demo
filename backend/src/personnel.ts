@@ -4,7 +4,7 @@ import {validateVehicleTaskReassignment} from './vehicle-task-stages.js';
 import {registerPersonnelOrganization} from './personnel-organization.js';
 import {registerPersonnelPositions,personnelPositions,checkEmployeeStructure} from './personnel-structure.js';
 import {internationalPhone,validateNewPhone} from './phone.js';
-import {registerPersonnelDirectory,personnelDepartments,normalizePhone,validEmiratesId,syncEmployeeIdentity,assertEmployeeIdentity} from './personnel-directory.js';
+import {employeeUnitRoles,registerPersonnelDirectory,personnelDepartments,normalizePhone,validEmiratesId,syncEmployeeIdentity,assertEmployeeIdentity} from './personnel-directory.js';
 import { registerEOSHistory, snapshotEOS } from './personnel-eos-history.js';
 import {evaluationMode,registerPersonnelEvaluations} from './personnel-evaluations.js';
 import { registerPersonnelExport } from './personnel-export.js';
@@ -82,10 +82,11 @@ export function registerPersonnel(app: any, call: any, cipher: any, options: any
     } const cfg = await settings(c, cipher, e.company_id),visibility=await evaluationMode(c,cipher,e,e.company_id); if (hrRight(m, 'evaluation_view', e.company_id) || own && visibility !== 'hidden') {
         out.reviews = (await c.query('select * from ab.hr_reviews where employee_id=$1 order by month desc', [e.id])).rows.map((r: any) => own && !hrRight(m, 'evaluation_view', e.company_id) && visibility === 'score' ? { id: r.id, month: r.month, score: r.score } : decode(r));
     }
+    if(m.actor.roleId==='owner')out.unitRoles=await employeeUnitRoles(c,m,out);
     await markArchived(c, [out]);
     if (own || hrRight(m, 'eos_view', e.company_id))
         out.endOfService = await legalEOS(c, cipher, e); out.coaching = (await c.query('select * from ab.hr_coaching where employee_id=$1 order by session_on', [e.id])).rows.map((r: any) => hrRight(m, 'coaching', e.company_id) || own ? decode(r) : null).filter(Boolean); return out; }));
-    app.post('/api/personnel/employees/:id', route(async (c: any, m: any, s: any, req: any) => { await c.query('select id from ab.hr_employees where id=$1 for update',[id.parse(req.params.id)]);const e = await employee(c, m, id.parse(req.params.id), 'edit'), input=person.extend({revision}).parse(req.body),{identity,...d}=input; assertRevision(e.revision, d.revision);if(d.workCompanyIds===undefined)d.workCompanyIds=cipher.open(e.payload_cipher).workCompanyIds; requireOk(d.userId === e.user_id || !d.userId && !e.user_id, 422, 'identityLinkImmutable'); const linked:any={...d,_employeeId:e.id};await checkLinks(c,m,s,linked,'edit');delete linked._employeeId;Object.assign(d,linked);for(const key of ['phone','whatsapp'] as const)if(d[key]&&(d[key==='phone'?'phoneCountry':'whatsappCountry']||/^(?:\+|00)/.test(d[key])))d[key]=internationalPhone(d[key],d[key==='phone'?'phoneCountry':'whatsappCountry']); if (d.companyId !== e.company_id) {
+    app.post('/api/personnel/employees/:id', route(async (c: any, m: any, s: any, req: any) => { await c.query('select id from ab.hr_employees where id=$1 for update',[id.parse(req.params.id)]);const e = await employee(c, m, id.parse(req.params.id), 'edit'), input=person.extend({revision}).parse(req.body),{identity,...d}=input; assertRevision(e.revision, d.revision);if(d.departmentId===undefined)d.departmentId=e.department_id;if(d.workCompanyIds===undefined)d.workCompanyIds=cipher.open(e.payload_cipher).workCompanyIds; requireOk(d.userId === e.user_id || !d.userId && !e.user_id, 422, 'identityLinkImmutable'); const linked:any={...d,_employeeId:e.id};await checkLinks(c,m,s,linked,'edit');delete linked._employeeId;Object.assign(d,linked);for(const key of ['phone','whatsapp'] as const)if(d[key]&&(d[key==='phone'?'phoneCountry':'whatsappCountry']||/^(?:\+|00)/.test(d[key])))d[key]=internationalPhone(d[key],d[key==='phone'?'phoneCountry':'whatsappCountry']); if (d.companyId !== e.company_id) {
         need(m, 'create', d.companyId);
         await checkLinks(c, m, s, {...d,_employeeId:e.id});
         await c.query('insert into ab.hr_assignments(id,tenant_id,employee_id,company_id,job_title,effective_on,until_on,created_by)values($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), s.tenant_id, e.id, e.company_id, e.job_title, e.primary_since, today(), s.user_id]);
