@@ -83,7 +83,7 @@ export async function refundVoucher(c:any,cipher:any,m:any,s:any,d:any){
  return createFinancialVoucher(c,cipher,m,s,{companyId:d.companyId,itemId:r.itemId,customerId:r.customerId,
   amount:r.amount,currency:r.currency,issuedOn:d.issuedOn,beneficiary:r.customer,reason:'Customer refund RV '+r.number,
   sourceKey:'refund:'+r.batchId+':'+r.id+':'+randomUUID()},
-  {alreadyAccrued:true,work:r.work,refundReceiptId:r.id,receiptBatchId:r.batchId,invoiceIds});
+  {alreadyAccrued:true,vehicleId:r.work?.vehicleId,work:r.work,refundReceiptId:r.id,receiptBatchId:r.batchId,invoiceIds});
 }
 
 export async function checkRefund(c:any,cipher:any,m:any,v:any,stage:string){

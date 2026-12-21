@@ -3,7 +3,9 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
-import {number,today} from './vehicle-domain.js';
+import {approvedItemMapping,companyItemData,itemAccountCharts,validItemAccounts} from './item-accounting-mapping.js';
+import {financeRight} from './finance.js';
+import {number,today,vehicleRight,vehicleData} from './vehicle-domain.js';
 import {contractingParty,contractingRight} from './contracting-access.js';
 import {receivables} from './receivables.js';
 import {financialApproval,priorityPolicy,orderDues} from './financial-package.js';
@@ -14,7 +16,7 @@ const id=z.uuid(),date=z.iso.date().refine(v=>v<=today(),'futureDate');
 const amount=z.string().regex(/^\d{1,14}(\.\d{1,2})?$/).refine(v=>L.units(v)>0n);
 const ref=z.string().trim().min(1).max(100);
 const scope=z.object({companyId:id,customerId:id}).strict();
-const create=scope.extend({payerId:id,itemId:id,reference:ref,issuedOn:date,amount,
+const create=scope.extend({payerId:id,vehicleId:id,issuedOn:date,amount,
  invoiceId:id.optional(),notes:z.string().trim().max(2000).default(''),attachments:z.array(id).max(20).default([]),
  taxItemId:id.optional(),retainTax:z.boolean(),confirm:z.literal(true)});
 const receive=scope.extend({invoiceId:id,amount,receivedOn:date,reference:ref,confirmed:z.literal(true),
@@ -33,6 +35,34 @@ async function access(c:any,m:any,d:any){
  requireOk(L.canOpen('work',ledgerRights(m,d.companyId))&&contractingRight(m,'view',d.companyId),403,'denied');
  requireOk(await workAvailable(c),503,'contractingMigrationPending');
  await customer(c,m,d.customerId,d.companyId);
+}
+// Only resolve an unambiguous, approved AED liability. A company override
+// takes precedence over a shared definition. Never infer accounts by name.
+async function workItem(c:any,cipher:any,m:any,co:string){
+ const charts=await itemAccountCharts(c,co),overrides:string[]=[],local:string[]=[],shared:string[]=[];
+ const rows=await c.query("select id,payload_cipher from ab.finance_items where active and category='work_amount' order by id for share");
+ for(const row of rows.rows){
+  const definition=cipher.open(row.payload_cipher);
+  const override=await approvedItemMapping(c,cipher,row.id,co);
+  const data=companyItemData(definition,override);
+  if(!data||!override&&!data.companyIds?.includes(co)||!validItemAccounts(data,charts,'AED'))continue;
+  if(data.refundable===false||!data.receipt||!data.payment||!data.invoice||L.units(data.taxRate||'0')||
+    !data.payableId||data.payableId!==data.revenueId||data.payableId!==data.expenseId)continue;
+  (override?overrides:data.companyIds.length===1?local:shared).push(row.id);
+ }
+ const matches=overrides.length?overrides:local.length?local:shared;
+ if(matches.length!==1)return null;
+ const payload=cipher.open(rows.rows.find((r:any)=>r.id===matches[0]).payload_cipher);
+ return !payload.permission||financeRight(m,payload.permission,co)?matches[0]:null;
+}
+async function workVehicles(c:any,cipher:any,m:any,customerId:string){
+ const companies=m.state.companies.filter((x:any)=>x.status==='Active'&&vehicleRight(m,'view',x.id)
+  &&contractingRight(m,'view',x.id)&&L.canOpen('work',ledgerRights(m,x.id))).map((x:any)=>x.id);
+ const rows=await c.query('select * from ab.vehicles where customer_id=$1 and company_id=any($2::uuid[]) order by file_number',[customerId,companies]);
+ return rows.rows.map((r:any)=>{
+  const v=vehicleData(r,cipher);
+  return {id:v.id,companyId:v.companyId,fileNumber:v.fileNumber,plate:v.plate};
+ });
 }
 async function mapping(c:any,cipher:any,m:any,co:string,key:string){
  const it=await item(c,cipher,m,key,co);
@@ -60,15 +90,23 @@ async function source(c:any,cipher:any,d:any){
  const w=(await events(c,cipher,d.companyId,'work_registered')).find((r:any)=>r.invoiceId===d.invoiceId&&r.customerId===d.customerId);
  requireOk(w,404,'notFound');return w;
 }
-async function register(c:any,cipher:any,m:any,s:any,d:z.infer<typeof create>){
- const co=d.companyId;
+async function register(c:any,cipher:any,m:any,s:any,input:z.infer<typeof create>){
+ const owner=(await c.query('select company_id from ab.vehicles where id=$1 and customer_id=$2 for share',[input.vehicleId,input.customerId])).rows[0];
+ requireOk(owner&&owner.company_id===input.companyId&&vehicleRight(m,'view',owner.company_id),403,'denied');
+ const co=owner.company_id;
  need(m,'invoice_create',co);
+ const itemId=await workItem(c,cipher,m,co);
+ requireOk(itemId,409,'workMappingUnavailable');
+ const d={...input,itemId};
  await contractingParty(c,m,d.payerId,co);
  await mapping(c,cipher,m,co,d.itemId);
  await open(c,co,d.issuedOn);
  for(const version of d.attachments)await evidence(c,m,co,version);
  await lock(c,co+':work-registration');
- const key=createHash('sha256').update(d.payerId+':'+normalized(d.reference)).digest('hex');
+ // Use the selected vehicle and source document to guard retries even when
+ // the employee no longer enters an external invoice number.
+ const identity=[d.payerId,d.customerId,d.vehicleId,d.issuedOn,L.money(L.units(d.amount)),d.invoiceId||'issue'];
+ const key=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
  const cases=await events(c,cipher,co,'work_registered');
  requireOk(!cases.some((x:any)=>x.key===key||d.invoiceId&&x.invoiceId===d.invoiceId),409,'duplicate');
  // The customer item is zero-rate. Retention is a separate, explicitly
@@ -89,16 +127,22 @@ async function register(c:any,cipher:any,m:any,s:any,d:z.infer<typeof create>){
  if(invoiceId){
   await lock(c,s.tenant_id+':invoice-allocation:'+invoiceId);
   const b=(await billRows(c,d)).find((x:any)=>x.id===invoiceId);
-  requireOk(b&&b.item_id===d.itemId&&b.status==='Unpaid'&&L.units(b.amount)===L.units(d.amount)&&
+  requireOk(b&&b.vehicle_id===d.vehicleId&&b.item_id===d.itemId&&b.status==='Unpaid'&&L.units(b.amount)===L.units(d.amount)&&
    L.units(b.credited)===0n&&L.units(b.written_off)===0n&&b.issued_on.toISOString().slice(0,10)===d.issuedOn,409,'invalidTargetInvoice');
   requireOk(!(await c.query("select 1 from ab.finance_work_amounts where invoice_id=$1",[invoiceId])).rowCount,409,'duplicate');
-  const pending=await c.query("select 1 from ab.finance_receipts where customer_id=$1 and company_id=$2 and item_id=$3 and payment_state='Pending'",[d.customerId,co,d.itemId]);
+  const pending=await c.query("select 1 from ab.finance_receipts where customer_id=$1 and company_id=$2 and item_id=$3 and vehicle_id=$4 and payment_state='Pending'",[d.customerId,co,d.itemId,d.vehicleId]);
   requireOk(!pending.rowCount,409,'allocationChanged');
  }else{
-  invoiceId=(await invoice(c,cipher,m,s,{companyId:co,customerId:d.customerId,itemId:d.itemId,amount:d.amount,
+  const existing=(await billRows(c,d)).some((b:any)=>b.vehicle_id===d.vehicleId&&b.item_id===itemId&&
+   b.status==='Unpaid'&&b.issued_on.toISOString().slice(0,10)===d.issuedOn&&L.units(b.amount)===L.units(d.amount)&&
+   !cases.some((w:any)=>w.invoiceId===b.id));
+  requireOk(!existing,409,'workLinkExisting');
+  invoiceId=(await invoice(c,cipher,m,s,{companyId:co,customerId:d.customerId,vehicleId:d.vehicleId,itemId:d.itemId,amount:d.amount,
    issuedOn:d.issuedOn,dueOn:d.issuedOn,currency:'AED',sourceKey:'work-invoice:'+key,description:d.notes})).id;
  }
- const record={...d,key,invoiceId,taxChartId,taxRate:L.money(rate),taxAmount,net:L.money(L.units(d.amount)-L.units(taxAmount))};
+ const bill=(await c.query('select invoice_number::text as number from ab.vehicle_invoices where id=$1 and company_id=$2 and vehicle_id=$3',[invoiceId,co,d.vehicleId])).rows[0];
+ requireOk(bill,409,'invalidTargetInvoice');
+ const record={...d,key,invoiceId,reference:bill.number,taxChartId,taxRate:L.money(rate),taxAmount,net:L.money(L.units(d.amount)-L.units(taxAmount))};
  await event(c,cipher,s,co,invoiceId!,'work_registered',null,record);
  return record;
 }
@@ -116,7 +160,8 @@ async function receipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof receive>,co
  const sum=(k:string)=>prior.reduce((n:bigint,r:any)=>n+L.units(r[k]),0n);
  requireOk(sum('amount')+L.units(d.amount)<=L.units(w.amount)-L.units(b.credited),409,'amountExceedsDues');
  const tax=L.taxPortion(L.units(w.amount)/10n,L.units(w.taxAmount)/10n,sum('amount')/10n,sum('tax')/10n,L.units(d.amount)/10n)*10n;
- const work={invoiceId:w.invoiceId,payerId:w.payerId,tax:L.money(tax),taxChartId:w.taxChartId,reference:d.reference};
+ requireOk(!w.vehicleId||w.vehicleId===b.vehicle_id,409,'invalidTargetInvoice');
+ const work={vehicleId:b.vehicle_id,invoiceId:w.invoiceId,payerId:w.payerId,tax:L.money(tax),taxChartId:w.taxChartId,reference:d.reference};
  requireOk((d.method==='cheque')===!!d.cheque&&(d.method==='transfer')===!!d.operationId,422,'invalidReference');
  if(d.operationId){
   const bank=await c.query('select 1 from ab.finance_operations where id=$1 and company_id=$2 and reference=$3 and effective_on=$4',[d.operationId,co,d.reference,d.receivedOn]);
@@ -173,7 +218,7 @@ async function settleFromReceipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof s
  const liability=await resolve(c,co,'AED',work.data.payableId);
  const bills=await billRows(c,d);
  const settlementId=randomUUID(),documentNumber='WS-'+await number(c,s.tenant_id,'work-settlement');
- const links={settlementId,documentNumber,companyId:co,customerId:d.customerId,workInvoiceId:w.invoiceId,
+ const links={settlementId,vehicleId:w.vehicleId,documentNumber,companyId:co,customerId:d.customerId,workInvoiceId:w.invoiceId,
   sourceReceiptId:d.receiptId,effectiveOn:d.effectiveOn,method:'Work Amount Settlement',newMoneyReceived:false};
  const lines=[];
  for(const entry of d.lines){
@@ -185,7 +230,7 @@ async function settleFromReceipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof s
   const ar=await resolve(c,co,'AED',target.data.receivableId);
   requireOk(ar.kind==='asset'&&!ar.bank_account_id,422,'accountMappingRequired');
   const key=randomUUID(),n=await number(c,s.tenant_id,'receipt');
-  const detail={...links,originalReference:documentNumber,applicationReceiptId:key,targetInvoiceId:b.id,invoiceNumber:b.invoiceNumber,amount:entry.amount};
+  const detail={...links,targetVehicleId:b.vehicle_id,originalReference:documentNumber,applicationReceiptId:key,targetInvoiceId:b.id,invoiceNumber:b.invoiceNumber,amount:entry.amount};
   // Internal credit only. No batch, custody movement, KPI or bank operation.
   await c.query(`insert into ab.finance_receipts(id,tenant_id,company_id,holder_id,amount,currency,kind,reference,
    created_by,item_id,customer_id,vehicle_id,receipt_number,received_on,payment_state,payload_cipher)
@@ -236,7 +281,7 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
   const bills=(await billRows(c,d)).filter((b:any)=>allowed.has(b.item_id));
   const ledger=await receivables(c,m,cipher,{companies:co,customerId:d.customerId,level:'customer'});
   const other=ledger.rows.filter((b:any)=>(!b.itemId||b.currency!=='AED')&&(!b.itemId||allowed.has(b.itemId))&&L.units(b.outstanding)>0n)
-   .map((b:any)=>({id:b.id,number:b.invoiceNumber,nameAr:b.itemNameAr,nameEn:b.itemNameEn,currency:b.currency,
+   .map((b:any)=>({id:b.id,vehicleId:b.vehicleId,number:b.invoiceNumber,nameAr:b.itemNameAr,nameEn:b.itemNameEn,currency:b.currency,
     status:b.status,dueOn:b.dueOn,outstanding:b.outstanding,readOnly:true}));
   const cases=(await events(c,cipher,co,'work_registered')).filter((w:any)=>w.customerId===d.customerId&&allowed.has(w.itemId));
   const refunds=await refundRows(c,cipher,m,co,undefined,d.customerId);
@@ -254,7 +299,7 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
    return {...x,voided,voucherId,lines:x.lines.map((line:any)=>({...line,voucherId}))};
   });
   const client=await customer(c,m,d.customerId,co);
-  const transfers=ledgerRights(m,co)('collect')?(await c.query(`select o.id,o.reference,o.amount::text,o.bank_account_id,o.effective_on::text from ab.finance_operations o
+  const transfers=ledgerRights(m,co)('collect')?(await c.query(`select o.id,o.integration_refs->>'vehicleReference' vehicle_id,o.reference,o.amount::text,o.bank_account_id,o.effective_on::text from ab.finance_operations o
     where company_id=$1 and integration_refs->>'clientReference'=$2 and status='Approved' and kind='receipt' and currency='AED'
     and cheque_id is null and not exists(select 1 from ab.finance_receipt_batches b where b.operation_id=o.id)`,[co,d.customerId])).rows
     .filter((r:any)=>m.bank.list().some((b:any)=>b.id===r.bank_account_id)):[];
@@ -263,8 +308,11 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
    const it=await item(c,cipher,m,key,co,true);
    if(it.active&&it.data.receipt&&!it.data.refundable&&it.category!=='work_amount')eligible.add(key);
   }
-  return {customerName:cipher.open(client.payload_cipher).fullName,cases,receipts,settlements,transfers,
-   bills:other.concat(bills.map((b:any)=>({id:b.id,number:b.invoiceNumber,eligible:eligible.has(b.item_id)&&!L.units(b.written_off),nameAr:b.name_ar,nameEn:b.name_en,itemId:b.item_id,
+  return {customerNumber:String(client.file_number),vehicles:await workVehicles(c,cipher,m,d.customerId),
+   canCreatePayer:contractingRight(m,'create',co),canUpload:m.company.canManageFiles(co)&&m.company.canFiles(co),
+   workItemId:ledgerRights(m,co)('invoice_create')?await workItem(c,cipher,m,co):null,
+   customerName:cipher.open(client.payload_cipher).fullName,cases,receipts,settlements,transfers,
+   bills:other.concat(bills.map((b:any)=>({id:b.id,vehicleId:b.vehicle_id,number:b.invoiceNumber,eligible:eligible.has(b.item_id)&&!L.units(b.written_off),nameAr:b.name_ar,nameEn:b.name_en,itemId:b.item_id,
     amount:b.amount,outstanding:b.outstanding,status:b.status,issuedOn:b.issued_on.toISOString().slice(0,10),dueOn:b.dueOn})))};
  }));
  for(const [action,schema,fn] of [['invoice',create,register],['receipt',receive,receipt],['settlement',settle,settleFromReceipt],['reverse',cancel,correct]] as const){

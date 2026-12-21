@@ -12,12 +12,15 @@ const origin='http://127.0.0.1:3591';
   for(const path of ['016_marketing','022_contracting_companies'])await f.admin.query(await readFile('supabase/additive/'+path+'.sql','utf8'));
   const companyId=f.co1;
   await f.req('POST','/api/contracting-companies',{companyId,nameAr:'شركة اختبار',nameEn:'External payer',licenseNumber:'WA01',licenseAuthority:'Synthetic',contacts:[{name:'Test',phone:'+971500000000',primary:true}]});
- await f.bill("40");
+ const car=async(plate:string,companyId=f.co1)=>(await f.register((await f.request({financeType:'cash',companyId})).id,{plate})).id;
+ const first=await car('WORK-11'),second=await car('WORK-22'),another=await car('WORK-33',f.co2);
+ await f.bill('20',f.items.loan,{vehicleId:first});
+ const target=await f.bill('40',f.items.loan,{vehicleId:second});
 await f.app.close();
 const app=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=>'clean'});
 const p=await browser.newPage();
 p.setDefaultTimeout(5500);
-p.on('pageerror',err=>console.error(err.message));
+p.on('pageerror',err=>console.error(err.stack));
 try{
  await app.listen({host:'127.0.0.1',port:3591});
  await p.goto(origin);
@@ -33,9 +36,45 @@ try{
  assert.match(await button.innerText(),/مستحقات العمل/);
  await button.click();
  await p.selectOption('#wa-client',f.client!);
+ await p.locator('#wa-vehicle').waitFor();
+ assert.equal(await p.locator('#ld-company').isVisible(),false);
+ assert.match(await p.locator('#wa-client option:checked').innerText(),/\d+ — /);
+ await p.selectOption('#wa-vehicle',another);
+ await p.waitForFunction(id=>(document.querySelector('#ld-company') as HTMLSelectElement)?.value===id,f.co2);
+ assert.equal(await p.locator('#wa [data-ld=invoice-details]').count(),0);
+ await p.selectOption('#wa-vehicle',second);
+ await p.locator('#wa [data-wa=invoice]').waitFor({state:'attached'});
+ assert.equal(await p.locator('#wa [data-ld=invoice-details]').first().getAttribute('data-id'),target.id);
+ for(const locale of ['ar','en']){
+  await p.evaluate(l=>(globalThis as any).setLocale(l),locale);
+  for(const width of [1440,390]){
+   await p.setViewportSize({width,height:860});
+   await p.locator('#wa-vehicle').waitFor();
+   assert.match(await p.locator('#wa-vehicle option:checked').innerText(),/WORK-22/);
+   assert.equal(await p.locator('#wa [name=itemId],#wa [data-wa=invoice] [name=reference]').count(),0);
+   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+ }
+ await p.evaluate("setLocale('ar')");
  async function send(action:string,values:Record<string,string>){
   const form=p.locator('[data-wa='+action+']');
   await form.locator('../summary').click();
+  if(action==='invoice'){
+   await form.locator('[name=payerSearch]').fill('WA01');
+   assert.equal(await form.locator('[name=payerId] option').count(),2);
+   await form.locator('[data-add-payer]').click();
+   const add=p.locator('[data-payer]');
+   for(const [k,v] of Object.entries({nameAr:'شركة إضافية',nameEn:'Additional payer',licenseNumber:'NEW2',licenseAuthority:'Test'}))await add.locator('[name='+k+']').fill(v);
+   await add.locator('[name=licenseNumber]').fill('WA01');
+   await add.locator('[name=licenseAuthority]').fill('Synthetic');
+   await add.locator('[type=submit]').click();
+   await add.locator('[role=alert]').getByText(/مسجلة بالفعل/).waitFor();
+   await add.locator('[name=licenseNumber]').fill('NEW2');
+   await add.locator('[type=submit]').click();
+   await add.waitFor({state:'detached'});
+   assert.match(await form.locator('[name=payerId] option:checked').innerText(),/NEW2/);
+   await form.locator('[name=proof]').setInputFiles({name:'test.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Synthetic file')});
+  }
   for(const [name,value] of Object.entries(values)){
    const el=form.locator('[name="'+name+'"]');
    if(['itemId','tax','payerId','method'].includes(name))await el.selectOption(value||{index:1});
@@ -46,9 +85,11 @@ try{
   await form.locator('[type=submit]').click();
   await handle!.waitForElementState('hidden');
  }
- await send('invoice',{payerId:'',itemId:f.items.work_amount,reference:'UI-1',issuedOn:f.date,amount:'100',tax:'none'});
+ await send('invoice',{issuedOn:f.date,amount:'100',tax:'none'});
+ await p.locator('#wa a[href*=documents]').waitFor();
  await send('receipt',{method:'cash',receivedOn:f.date,reference:'UI-2',amount:'100'});
- const key=await p.locator('[data-wa=settlement] input[type=number]').getAttribute('name');
+ const key=await p.locator('[data-wa=settlement] input[type=number]').first().getAttribute('name');
+ assert.equal(key,target.id);
  await send('settlement',{reference:'UI-3',effectiveOn:f.date,[key!]:'25'});
  await p.locator('#wa').getByText(/WS-/).click();
  assert.match(await p.locator('#wa').innerText(),/75/);
