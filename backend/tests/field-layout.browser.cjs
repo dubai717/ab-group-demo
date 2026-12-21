@@ -7,7 +7,7 @@ assert.equal(await toggle().innerText(),disableLabel);let posts=0;const listener
 if(kind==='department'){
  assert.equal(response.status(),409);
  const blocked=p.locator('dialog[open]').filter({hasText:/موظف ارتباط محفوظ|Preserved directory employee/});
- await blocked.locator('button').click();
+ await blocked.getByRole('button',{name:locale==='ar'?'إغلاق':'Close',exact:true}).click();
  assert.equal(await toggle().innerText(),disableLabel);
  p.off('request',listener);
  continue;
