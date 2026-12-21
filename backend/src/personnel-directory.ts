@@ -22,38 +22,118 @@ export async function unitTypes(c:any){
  return types;
 }
 
-// Department membership can be primary, additional (encrypted), or a login membership.
-// Tasks follow the current assignee, not the original assignee after a transfer.
-async function checkDepartmentLinks(c:any,cipher:any,unit:any){
- const links:{employees:any[],accounts:any[],tasks:any[]}={employees:[],accounts:[],tasks:[]};
- const accounts=new Map<string,any>();
- for(const u of (await c.query(`select u.id,u.username from ab.users u
-   join ab.user_departments d on d.user_id=u.id and d.tenant_id=u.tenant_id
-   where d.active and d.department_id=$1`,[unit.id])).rows) accounts.set(u.id,u);
- if(unit.managerId&&!accounts.has(unit.managerId)){
-  const manager=(await c.query('select id,username from ab.users where id=$1',[unit.managerId])).rows[0];
-  if(manager)accounts.set(manager.id,manager);
+// HR assignments, login membership and unit responsibility are independent.
+// Never infer an HR assignment from a linked login, or hide a login behind it.
+function hrKinds(person:any,unit:any){
+ const kinds=[];
+ if(person.departmentId===unit.id)kinds.push('primary');
+ if(person.additionalDepartmentIds?.includes(unit.id))kinds.push('additional');
+ if(person.id===unit.managerEmployeeId)kinds.push('employeeManager');
+ return kinds;
+}
+
+function accountKinds(id:string,member:boolean,unit:any){
+ const kinds=[];
+ if(member)kinds.push('membership');
+ if(id===unit.managerId)kinds.push('loginManager');
+ return kinds;
+}
+
+export async function employeeUnitRoles(c:any,m:any,person:any){
+ requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+ const login=person.userId&&m.state.users.find((u:any)=>u.id===person.userId);
+ const units=await personnelDepartments(c,m);
+ return units.flatMap((unit:any)=>{
+  const kinds=login?accountKinds(login.id,login.departmentIds.includes(unit.id),unit):[];
+  if(person.id===unit.managerEmployeeId)kinds.push('employeeManager');
+  return kinds.map(kind=>({unitId:unit.id,kind}));
+ });
+}
+
+async function departmentLinks(c:any,cipher:any,unit:any){
+ const employees=[],accounts=[],assigned=new Set<string>();
+ const users=await c.query(`select u.id,u.username,u.revision,u.status,d.active
+   from ab.users u left join ab.user_departments d on d.user_id=u.id
+   and d.tenant_id=u.tenant_id and d.department_id=$1
+   where d.active or u.id=$2 order by u.username`,[unit.id,unit.managerId||null]);
+ for(const u of users.rows){
+  const kinds=accountKinds(u.id,u.active,unit);
+  accounts.push({id:u.id,username:u.username,revision:u.revision,status:u.status,kinds});
  }
- const assigned=new Set<string>();
- for(const row of (await c.query('select id,user_id,employee_number,department_id,payload_cipher from ab.hr_employees order by employee_number')).rows){
+ for(const row of (await c.query('select id,user_id,state,revision,employee_number,department_id,payload_cipher from ab.hr_employees order by employee_number')).rows){
   const p=cipher.open(row.payload_cipher);
-  if(row.department_id!==unit.id&&!p.additionalDepartmentIds?.includes(unit.id)&&
-     row.id!==unit.managerEmployeeId&&!accounts.has(row.user_id))continue;
+  const kinds=hrKinds({...p,id:row.id,departmentId:row.department_id},unit);
+  const login=accounts.find(u=>u.id===row.user_id);
+  if(!kinds.length&&!login)continue;
   assigned.add(row.id);
-  links.employees.push({number:String(row.employee_number),nameAr:p.nameAr,nameEn:p.nameEn,username:accounts.get(row.user_id)?.username});
-  accounts.delete(row.user_id);
+  const person={number:String(row.employee_number),nameAr:p.nameAr,nameEn:p.nameEn};
+  if(login)Object.assign(login,{employee:person});
+  if(kinds.length)employees.push({...person,id:row.id,state:row.state,revision:row.revision,kinds});
  }
- links.accounts=[...accounts.values()].map(u=>u.username);
- const tasks=await c.query(`select task_number,state,payload_cipher from ab.tasks
+ const tasks=await c.query(`select id,task_number,state,payload_cipher,
+   (source_type='department' and source_id=$2) direct from ab.tasks
    where state not in ('Completed','Closed') and
    (employee_id=any($1::uuid[]) or (source_type='department' and source_id=$2))
    order by task_number`,[[...assigned],unit.id]);
- for(const task of tasks.rows)links.tasks.push({number:String(task.task_number),title:cipher.open(task.payload_cipher).title,state:task.state});
+ return {revision:unit.revision,employees,accounts,tasks:tasks.rows.map((task:any)=>({
+   id:task.id,number:String(task.task_number),title:cipher.open(task.payload_cipher).title,
+   state:task.state,direct:!!task.direct
+ }))};
+}
+
+async function checkDepartmentLinks(c:any,cipher:any,unit:any){
+ const links=await departmentLinks(c,cipher,unit);
  if(links.employees.length||links.accounts.length||links.tasks.length)
   throw Object.assign(new ApiError(409,'departmentInUse'),{links});
 }
+
+function registerUnitUnlink(app:any,route:any,cipher:any){
+ app.post('/api/personnel/departments/:id/unlink',route(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+  const key=id.parse(req.params.id),revision=z.number().int().positive();
+  const d=z.object({kind:z.enum(['primary','additional','membership','employeeManager','loginManager']),
+   targetId:id,revision,unitRevision:revision,confirm:z.literal(true)}).strict().parse(req.body);
+  const login=d.kind==='membership'||d.kind==='loginManager';
+  // Same lock order as employee edits. Recheck both revisions and the exact edge.
+  const target=(await c.query(login
+   ?'select id,revision from ab.users where id=$1 for update'
+   :'select * from ab.hr_employees where id=$1 for update',[d.targetId])).rows[0];
+  requireOk(target&&target.revision===d.revision,409,'revisionConflict');
+  await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':department-directory']);
+  const unit=(await personnelDepartments(c,m,true)).find((r:any)=>r.id===key);
+  requireOk(unit&&unit.status==='Active'&&unit.revision===d.unitRevision,409,'revisionConflict');
+  if(d.kind==='membership'){
+   requireOk(m.policy.can(s.user_id,'assign',m.policy.actor(target.id)),403,'denied');
+   const changed=await c.query('update ab.user_departments set active=false where tenant_id=$1 and user_id=$2 and department_id=$3 and active',[s.tenant_id,target.id,key]);
+   requireOk(changed.rowCount===1,409,'revisionConflict');
+   await c.query('update ab.users set revision=revision+1,updated_at=now() where id=$1',[target.id]);
+  }else if(d.kind==='loginManager'||d.kind==='employeeManager'){
+   const field=d.kind==='loginManager'?'managerId':'managerEmployeeId';
+   requireOk(unit[field]===target.id,409,'revisionConflict');
+   const patch={revision:unit.revision+1,[field]:null};
+   if(field==='managerId')await c.query('update ab.departments set manager_id=null where id=$1',[key]);
+   await c.query(`insert into ab.settings(tenant_id,key,value)values($1,$2,$3)
+     on conflict(tenant_id,key)do update set value=ab.settings.value||excluded.value`,
+     [s.tenant_id,'department-profile:'+key,patch]);
+   Object.assign(unit,patch);
+  }else{
+   const prior=cipher.open(target.payload_cipher);
+   const primary=d.kind==='primary';
+   requireOk(hrKinds({...prior,id:target.id,departmentId:target.department_id},unit).includes(d.kind),409,'revisionConflict');
+   const before={departmentId:target.department_id,additionalDepartmentIds:prior.additionalDepartmentIds||[]};
+   const after={departmentId:primary?null:before.departmentId,
+    additionalDepartmentIds:primary?before.additionalDepartmentIds:before.additionalDepartmentIds.filter((x:string)=>x!==key)};
+   await c.query('update ab.hr_employees set department_id=$2,payload_cipher=$3,revision=revision+1 where id=$1',
+    [target.id,after.departmentId,cipher.seal({...prior,...after})]);
+   await auditHR(c,cipher,s,target,'employee_department_unlinked',before,after);
+  }
+  await audit(c,s.tenant_id,s.user_id,'department_link_removed','department',key,[d.kind,d.targetId]);
+  return {saved:true,links:await departmentLinks(c,cipher,unit)};
+ }));
+}
 export async function personnelDepartments(c:any,m:any,raw=false){const own=new Set((await c.query('select department_id from ab.hr_employees where user_id=$1',[m.actor.id])).rows.map((e:any)=>e.department_id));const rows=(await c.query("select d.*,s.value metadata from ab.departments d left join ab.settings s on s.tenant_id=d.tenant_id and s.key='department-profile:'||d.id::text where s.value->>'mergedInto' is null and s.value->>'archived' is distinct from 'true' order by d.name")).rows;return rows.filter((d:any)=>m.actor.roleId==='owner'||own.has(d.id)||(d.metadata?.scope==='group'?m.state.companies.some((co:any)=>['view','create','edit'].some(r=>hrRight(m,r,co.id))):['view','create','edit'].some(r=>hrRight(m,r,d.company_id)))).map((d:any)=>({id:d.id,companyId:d.company_id,name:d.name,legacyRelations:government({...d.metadata,name:d.name}),managerId:d.manager_id,...d.metadata,scope:d.metadata?.scope||'company',revision:d.metadata?.revision||1,nameAr:d.metadata?.nameAr||d.name,nameEn:d.metadata?.nameEn||d.name,status:d.metadata?.status||'Active'})).map((d:any)=>raw?d:{...unitDisplay(d),legacyRelations:false});}
 export function registerPersonnelDirectory(app:any,route:any,cipher:any){
+ registerUnitUnlink(app,route,cipher);
  app.get('/api/personnel/departments',route(async(c:any,m:any)=>({rows:await personnelDepartments(c,m),types:await unitTypes(c),canManage:m.actor.roleId==='owner'})));
  app.post('/api/personnel/unify-relations',route(async(c:any,m:any,s:any,req:any)=>{
   requireOk(m.actor.roleId==='owner',403,'ownerOnly');

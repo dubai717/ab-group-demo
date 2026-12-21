@@ -60,7 +60,7 @@ test('owner must resolve primary, additional, login and open task links before r
   await f.admin.query("update ab.tasks set state='Completed' where id=$1",[task.id]);
   const login=await f.employee();
   await f.admin.query('insert into ab.user_departments(tenant_id,user_id,department_id) select tenant_id,id,$2 from ab.users where id=$1',[login.id,gov.id]);
-  assert.deepEqual((await f.req('POST',url,body,409)).links.accounts,[login.username]);
+  assert.deepEqual((await f.req('POST',url,body,409)).links.accounts.map((u:any)=>u.username),[login.username]);
   await f.admin.query('update ab.user_departments set active=false where user_id=$1 and department_id=$2',[login.id,gov.id]);
   await f.admin.query('insert into ab.user_departments(tenant_id,user_id,department_id) select tenant_id,id,$2 from ab.users where id=$1',[login.id,pr.id]);
   await f.login(login.username,login.password);
@@ -86,5 +86,67 @@ test('owner must resolve primary, additional, login and open task links before r
   const audit=await f.admin.query("select a.action,d.name from ab.audit_events a join ab.departments d on a.entity_id=d.id::text where d.id=$1 and a.action in ('department_created','department_status_changed')",[gov.id]);
   assert.equal(audit.rows.length,2);
   assert(audit.rows.every(r=>r.name==='العمليات والتشغيل'));
+ }finally{await f.close();}
+});
+
+test('owner unlinks only the confirmed edge, including inactive HR records and legacy manager logins',async()=>{
+ const f=await personnelFixture();
+ try{
+  const base='/api/personnel/departments',hr='/api/personnel/employees';
+  const login=await f.employee();
+  const group=await f.req('POST',base,{companyId:f.co1,scope:'group',typeCode:'PR'});
+  const unit=await f.req('POST',base,{companyId:f.co1,typeCode:'PR'});
+  const person={companyId:f.co1,departmentId:group.id,workCompanyIds:[f.co1,f.co2],nameAr:'موظف',nameEn:'Employee',jobTitle:'QA',hiredOn:'2026-01-01'};
+  const active=await f.req('POST',hr,person);
+  await f.req('POST',hr+'/'+active.id+'/login-link',{revision:1,userId:login.id,confirm:true});
+  const inactive=await f.req('POST',hr,{...person,state:'Inactive',additionalDepartmentIds:[unit.id]});
+  const primary=await f.req('POST',hr,{...person,state:'Inactive',departmentId:unit.id,additionalDepartmentIds:[group.id]});
+  const owner=(await f.req('GET','/api/bootstrap')).actor;
+  await f.admin.query('update ab.departments set manager_id=$2 where id=$1',[unit.id,owner.id]);
+  await f.admin.query("update ab.settings set value=value||$2::jsonb where key=$1",['department-profile:'+unit.id,{managerId:owner.id,managerEmployeeId:active.id}]);
+  await f.admin.query('insert into ab.user_departments(tenant_id,user_id,department_id) select tenant_id,id,$2 from ab.users where id=$1',[login.id,unit.id]);
+  const grants=async()=> (await f.admin.query('select * from ab.permission_grants order by id')).rows;
+  const companies=async()=>(await f.admin.query('select * from ab.user_companies order by user_id,company_id')).rows;
+  const before=await grants(),coverage=await companies();
+  const status=base+'/'+unit.id+'/status',url=base+'/'+unit.id+'/unlink';
+  const stop={revision:1,confirm:true,status:'Inactive'};
+  let links=(await f.req('POST',status,stop,409)).links;
+  assert.deepEqual(links.employees.find((r:any)=>r.id===active.id).kinds,['employeeManager']);
+  assert.deepEqual(links.accounts.find((r:any)=>r.id===login.id).employee.number,String(active.number));
+  const edge=(kind:string,targetId:string)=>({kind,targetId,confirm:true,unitRevision:links.revision,
+   revision:[...links.employees,...links.accounts].find(r=>r.id===targetId).revision});
+  const roles=(await f.req('GET',hr+'/'+active.id)).unitRoles;
+  assert.deepEqual(roles.filter((r:any)=>r.unitId===unit.id).map((r:any)=>r.kind).sort(),['employeeManager','membership']);
+  const extra=edge('additional',inactive.id);
+  await f.login(login.username,login.password);await f.req('POST',url,extra,403);await f.login();
+  await f.req('POST',url,{...extra,confirm:false},422);
+  await f.req('POST',url,{...extra,kind:'primary'},409);
+  await f.req('POST',url,{...extra,unitRevision:99},409);
+  links=(await f.req('POST',url,extra)).links;
+  await f.req('POST',url,extra,409);
+  const current=await f.req('GET',hr+'/'+inactive.id);
+  assert.equal(current.state,'Inactive');assert.equal(current.departmentId,group.id);
+  assert.deepEqual(current.additionalDepartmentIds,[]);assert.deepEqual(current.workCompanyIds,person.workCompanyIds);
+  links=(await f.req('POST',url,edge('primary',primary.id))).links;
+  const detached=await f.req('GET',hr+'/'+primary.id);
+  assert.equal(detached.departmentId,null);
+  assert.deepEqual(detached.additionalDepartmentIds,[group.id]);
+  assert.equal(detached.state,'Inactive');
+  links=(await f.req('POST',url,edge('employeeManager',active.id))).links;
+  assert.equal(links.employees.length,0);
+  assert.equal(links.accounts.length,2);
+  await f.admin.query("update ab.users set status='Disabled',revision=revision+1 where id=$1",[login.id]);
+  await f.req('POST',url,edge('membership',login.id),409);
+  links=(await f.req('POST',status,{...stop,revision:links.revision},409)).links;
+  links=(await f.req('POST',url,edge('membership',login.id))).links;
+  const u=(await f.admin.query('select u.status,d.active from ab.users u join ab.user_departments d on u.id=d.user_id where u.id=$1 and d.department_id=$2',[login.id,unit.id])).rows[0];
+  assert.deepEqual(u,{status:'Disabled',active:false});
+  assert.equal(links.accounts.length,1);
+  links=(await f.req('POST',url,edge('loginManager',owner.id))).links;
+  assert.equal(links.accounts.length,0);
+  assert.equal((await f.req('POST',status,{...stop,revision:links.revision})).status,'Inactive');
+  assert.equal((await f.req('GET',hr+'/'+active.id)).departmentId,group.id);
+  assert.deepEqual(await grants(),before);assert.deepEqual(await companies(),coverage);
+  assert.equal((await f.admin.query("select count(*)::int n from ab.audit_events where action='department_link_removed' and entity_id=$1",[unit.id])).rows[0].n,5);
  }finally{await f.close();}
 });
