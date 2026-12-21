@@ -12,7 +12,7 @@
     const tabRights = {
         dashboard:['audit'], invoices:['view'], receivables:['view'], collect:['view'], custody:['view','custody_view'], deposits:['view'],
         vouchers:['voucher_create','voucher_approve','voucher_cancel','cheques','settle'],
-        funds:['fund_manage','petty_spend'], cards:['cards','card_settle'], work:['collect','cheques'],
+        funds:['fund_manage','petty_spend'], cards:['cards','card_settle'], work:['collect','cheques','invoice_create','settle','voucher_create'],
         intercompany:['intercompany'], reconciliation:['reconcile','statement_upload'],
         journals:['journal_create','journal_approve'], reports:['report','collection_report_view'], documents:['view'],
         'cost-centres':['configure'], setup:['configure','account_manage','item_manage','item_create','item_edit'],

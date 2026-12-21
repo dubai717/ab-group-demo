@@ -191,9 +191,13 @@
                 document.querySelectorAll('dialog[data-directory-profile]').forEach(n=>n._directoryDraw?.());
                 draw(t('تم فك الارتباط المحدد.','Selected link removed.'));
             },kind);
-            const edges=(row,title)=>row.kinds.map(kind=>`<div class="record-action-row">${labels[kind]} ${unlink(row,title,kind)}</div>`).join('');
-            const employees=links.employees.map(r=>open(person(r),()=>PersonnelUI.openProfile(r.id))+' — '+e(staffLabel(r.state))+edges(r,person(r)));
-            const accounts=links.accounts.map(r=>open(r.username,()=>ABCentral.openUser(r.id))+(r.employee?' — '+e(person(r.employee)):'')+edges(r,r.username));
+            const loginStatus={Active:t('نشط','Active'),Disabled:t('معطّل','Disabled'),Pending:t('قيد الانتظار','Pending')};
+            const edges=(row,title,status,fn)=>row.kinds.map(kind=>`<div class="unit-edge">
+                ${open(title,fn)}<span class="unit-edge-state">${e(status)}</span>
+                <span>${labels[kind]}</span>${unlink(row,title,kind)}
+            </div>`);
+            const employees=links.employees.flatMap(r=>edges(r,person(r),staffLabel(r.state),()=>PersonnelUI.openProfile(r.id)));
+            const accounts=links.accounts.flatMap(r=>edges(r,r.username+(r.employee?' — '+person(r.employee):''),loginStatus[r.status]||r.status,()=>ABCentral.openUser(r.id)));
             const tasks=links.tasks.map(r=>open('#'+r.number+' — '+r.title,()=>PersonnelUI.openTask(r.id))+' — '+(r.direct?t('مهمة الوحدة','Unit task'):t('مهمة مسندة لموظف مرتبط','Linked employee task')));
             const blocked=employees.length||accounts.length||tasks.length;
             modal.innerHTML=`<h2>${blocked?t('تعذّر تعطيل الوحدة','Cannot deactivate unit'):t('تمت معالجة الارتباطات','Links resolved')} — ${e(name)}</h2>
