@@ -1820,3 +1820,14 @@ dialog[data-unit-links] ul { list-style: none; padding: 0; }
 .wa-grid > * { min-width:0; }
 .wa-grid .input { width:100%; display:block; margin-top:.3rem; }
 .wa-grid .full { grid-column:1/-1; }
+
+#guide-target, #guide-step { position:fixed; z-index:2147483645; box-sizing:border-box; }
+#guide-target { pointer-events:none; border:3px solid #007166; border-radius:9px; box-shadow:0 0 0 2px white,0 0 0 5px #00716638; }
+#guide-target::after { content:"↓"; position:absolute; left:50%; bottom:calc(100% + 6px); transform:translateX(-50%); background:#00665a; color:white; border-radius:50%; font:bold 24px/30px sans-serif; width:30px; text-align:center; }
+#guide-target.below::after { content:"↑"; bottom:auto; top:calc(100% + 6px); }
+#guide-step { left:50%; transform:translateX(-50%); width:min(31rem,96vw); overflow:auto; background:#fff; color:#123b36; border:2px solid #00665a; border-radius:14px; padding:12px; box-shadow:0 5px 22px #102e3840; }
+#guide-step p { margin:.4rem 0; line-height:1.55; }
+#guide-step div { display:flex; gap:6px; flex-wrap:wrap; }
+#guide-step button { min-height:40px; padding:6px 10px; }
+#guide-step button:not(.primary-btn) { color:#005e53; background:#eaf7f3; }
+#guide-step button:disabled { opacity:.55; }

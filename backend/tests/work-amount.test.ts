@@ -13,13 +13,18 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   const vehicleId=(await f.register((await f.request({financeType:'cash'})).id,{plate:'WA-001'})).id;
   const otherVehicle=(await f.register((await f.request({financeType:'cash'})).id,{plate:'WA-002'})).id;
   const payerId=(await f.req('POST','/api/contracting-companies',{companyId,nameAr:'شركة اختبار',nameEn:'External payer',licenseNumber:'WA01',licenseAuthority:'Synthetic',contacts:[{name:'Test',phone:'+971500000000',primary:true}]})).id;
-  const taxItemId=(await f.req('POST','/api/ledger/items',{code:'TAX',category:'commission',nameAr:'ضريبة اختبار',nameEn:'VAT basis',companyIds:[companyId],invoice:true,receipt:true,payment:false,methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.income.id,taxAccountId:f.accounts.payable.id,taxRate:'5'})).id;
+  const policy={definitionId:f.accounts.payable.id,companyIds:[companyId],revision:0,confirm:true};
+  const settings='/api/ledger/work-amount/tax-policy';
+  await f.req('POST',settings,{...policy,definitionId:f.accounts.work.id},422);
+  await f.req('POST',settings,{...policy,definitionId:f.accounts.income.id},422);
+  await f.req('POST',settings,policy);
+  await f.req('POST',settings,policy,409);
   const loan=await f.bill('1250',f.items.loan,{vehicleId}),plate=await f.bill('400',f.items.salik,{vehicleId:otherVehicle});
   const api='/api/ledger/work-amount',post=(kind:string,data:any,code=200,key=randomUUID())=>f.req('POST',api+'/'+kind,{...scope,...data},code,key);
   const read=()=>f.req('GET',api+'?'+new URLSearchParams(scope));
   const balances=async()=> (await f.admin.query(`select lower(split_part(c.code,':',1)) code,sum(e.debit-e.credit)::text n from ab.finance_chart c join ab.finance_entries e on e.chart_id=c.id where c.company_id=$1 group by c.code`,[companyId])).rows.reduce((a:any,r:any)=>({...a,[r.code]:Number(r.n)}),{});
   const original=await balances();
-  const data={payerId,vehicleId,amount:'10000',issuedOn:date,retainTax:true,taxItemId,confirm:true};
+  const data={payerId,vehicleId,amount:'10000',issuedOn:date,retainTax:true,confirm:true};
   const otherClient=await f.req('GET',api+'?'+new URLSearchParams({companyId,customerId:f.client2!}));
   assert.equal(otherClient.vehicles.length,0);
   await post('invoice',{...data,customerId:f.client2},403);
@@ -29,6 +34,7 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   await post('invoice',{...data,vehicleId:randomUUID()},403);
   await post('invoice',{...data,companyId:f.co2},403);
   await post('invoice',{...data,itemId:f.items.loan},422);
+  await post('invoice',{...data,taxItemId:f.items.commission},422);
   const w=await post('invoice',data);
   assert.match(w.reference,/^\d+$/);
   assert.equal((await read()).bills.find((b:any)=>b.id===w.invoiceId).vehicleId,vehicleId);
@@ -67,8 +73,9 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   const linkedBill=await f.bill('100',f.items.work_amount,{vehicleId});
   await post('invoice',{...data,amount:'100'},409);
   await post('invoice',{...data,vehicleId:otherVehicle,amount:'100',invoiceId:linkedBill.id},409);
-  const second=await post('invoice',{...data,amount:'100',invoiceId:linkedBill.id,retainTax:false,taxItemId:undefined});
+  const second=await post('invoice',{...data,amount:'100',invoiceId:linkedBill.id,retainTax:false});
   assert.equal(second.invoiceId,linkedBill.id);
+  assert.equal(second.taxAmount,'0.000');assert.equal(second.net,'100.000');
   const bank=await f.bank();
   const incoming={...receipt,invoiceId:second.invoiceId,amount:'40',reference:'R2',method:'cheque',cheque:{bankAccountId:bank.id,issuedOn:date,dueOn:date}};
   const batch=await post('receipt',incoming);
@@ -110,6 +117,7 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   assert.equal((await balances())[bankCode],beforeTransfer[bankCode]-7873.81);
   await post('reverse',{settlementId:doc.settlementId,effectiveOn:date,reason:'Already paid',confirm:true},409);
   const staff=await f.employee();await f.login(staff.username,staff.password);
+  await f.req('POST',settings,{...policy,revision:1},403);
   await post('settlement',partial,403);
  }finally{await f.close();}
 });
