@@ -31,7 +31,7 @@
     function table(key, rows, cols, actions = () => '', open) { return FinancialTables.table(ctx.scope, [...cols.map(([, title]) => title), t('الإجراءات', 'Actions')], rows.map(r => [...cols.map(([name]) => e(WorkspaceUI.dateTime(r[name]))), (open ? `<button hidden type="button" data-fp-open="${e(r.id)}" data-kind="${key}">${t('تفاصيل', 'Details')}</button>` : '') + actions(r)]), { key: 'package:' + key, columns: [...cols.map(([name]) => name), null], rawRows: rows, companyId: ctx.co }); }
     function detail(title, pairs) { const d = document.createElement('dialog'); d.className = 'record-form-dialog'; d.dataset.centerOwned = '1'; d.innerHTML = '<h2>' + e(title) + '</h2>' + RecordLayout.values(pairs) + `<button class="secondary-btn" data-close>${t('إغلاق', 'Close')}</button>`; document.body.append(d); d.querySelector('[data-close]').onclick = () => { d.close(); d.remove(); }; FloatingRecords.open(d); return d; }
     let selectedItem = null;
-    function itemMappingEditor(record) {
+    function itemMappingEditor(record,shared=false) {
         const d=record.details;
         const fields=[f('currency','العملة','Currency','text',ctx.book.config.currency||'AED')];
         const choices=[
@@ -47,10 +47,10 @@
             fields.push(f(key,ar,en,'text',d[key]||'',companyAccounts,required));
         }
         fields.push(f('taxRate','نسبة الضريبة','Tax rate','text',d.taxRate||'0'));
-        scopedForm(t('إعداد ربط خاص للشركة (اختياري)','Set a company-specific mapping (optional)'),fields,
+        scopedForm(shared?t('اعتماد ربط المجموعة للشركات الحالية والجديدة','Approve mapping for current and future companies'):t('إعداد ربط خاص للشركة (اختياري)','Set a company-specific mapping (optional)'),fields,
             async(values,key)=>safely(async()=>{
                 for(const name of Object.keys(values))if(name.endsWith('Id')&&!values[name])delete values[name];
-                await ctx.api('items/'+record.id+'/accounting-mapping','POST',{...values,companyId:ctx.co,confirm:true},key);
+                await ctx.api('items/'+record.id+'/accounting-mapping','POST',{...values,...(shared?{shared:true}:{}),companyId:ctx.co,confirm:true},key);
                 await ctx.refresh();
             }));
     }
@@ -197,6 +197,8 @@
                 [t('تصنيف المستند','Document classification'),['invoice','receipt','payment'].filter(k=>record.details[k])
                     .map(k=>({invoice:t('فاتورة','Invoice'),receipt:t('سند قبض','Receipt voucher'),payment:t('سند صرف','Payment voucher')})[k]).join(' · ')]])+
             button('item-register',t('العودة إلى سجل البنود','Back to item register'))+
+            (record.active&&record.category!=='monthly_followup'&&can('configure')&&ABCentral.actor.roleId==='owner'&&record.mappingSource==='group'
+                ?button('group-item-mapping',t('اعتماد الربط للمجموعة','Approve group mapping'),record.id):'')+
             (record.active&&record.category!=='monthly_followup'&&can('configure')
                 ?button('item-mapping',t('اعتماد الربط المحاسبي لهذه الشركة','Approve accounting mapping for this company'),record.id):'')+
             (edit?button('item-edit',t('تعديل البند','Edit item'),record.id)+button('item-remove',t('مسح أو تعطيل البند','Remove or disable item'),record.id):'')+
@@ -219,12 +221,12 @@
                 table('tax-mappings',(cfg?.mappings || []).map(r=>({...r,id:r.itemId,categoryLabel:t(...taxCategories[r.category]),ratePercent:r.rateBasisPoints==null?'—':r.rateBasisPoints/100,displayName:itemName(ctx.book.finance_items.find(x=>x.id===r.itemId)||{nameAr:'غير متاح',nameEn:'Unavailable'})})),[['displayName',t('البند','Item')],['categoryLabel',t('التصنيف المقترح','Proposed classification')],['ratePercent',t('المعدل المقترح %','Proposed rate %')],['reason',t('سبب التصنيف','Classification reason')]],()=>'',true);
         }
         if (tab === 'priorities') {
-            const items=ctx.book.finance_items.filter(r=>r.active&&r.details?.invoice&&r.details?.receipt&&r.mappingReady);
+            const items=ctx.book.finance_items.filter(r=>r.category!=='monthly_followup'&&r.active&&r.details?.invoice&&r.details?.receipt&&r.mappingReady);
             const ids=state.priority?.itemIds||[...items].sort((a,b)=>a.priority-b.priority).map(r=>r.id);
             const ordered=[...ids,...items.map(r=>r.id).filter(id=>!ids.includes(id))].map(id=>items.find(r=>r.id===id)).filter(Boolean);
             const owner=ABCentral.actor.roleId==='owner';
             return intro+`<form id="fp-priority"><label><input type="checkbox" name="enabled" ${state.priority?.requestedEnabled?'checked':''} ${owner?'':'disabled'}>
-              ${t('تفعيل أولويات توزيع التحصيلات','Enable collection priorities')}</label>
+              ${t('تفعيل أولويات المجموعة بعد الاعتماد المالي','Enable group collection priorities after financial approval')}</label>
               <p>${!state.approved.priority?t('يلزم الاعتماد المالي لتفعيل الترتيب.','Financial approval is required to activate this order.'):
                 state.priority?.enabled?t('التوزيع تلقائي داخل كل مركبة.','Automatic allocation within each vehicle.'):t('يحدد المحصل المبلغ لكل مركبة وبند.','The collector allocates by vehicle and item.')}</p>
               <table><thead><tr>${[t('الأولوية','Rank'),t('البند المالي','Item'),t('مفعّل','Active'),t('الترتيب','Move')].map(x=>'<th>'+x+'</th>').join('')}</tr></thead>
@@ -283,7 +285,7 @@
         if(Boolean(d.vatFrom)!==Boolean(d.vatTo)||Boolean(d.corporateFrom)!==Boolean(d.corporateTo))throw Error(t('أكمل بداية ونهاية الفترة معاً','Complete both period dates'));
         await saveTax(old,{trn:d.trn,notes:d.notes,vatPeriods:d.vatFrom?[{from:d.vatFrom,to:d.vatTo},...old.vatPeriods.slice(1)]:old.vatPeriods,corporatePeriods:d.corporateFrom?[{from:d.corporateFrom,to:d.corporateTo},...old.corporatePeriods.slice(1)]:old.corporatePeriods},key);
     }));}
-    function taxMappingEditor(r){const old=taxValue();if(!old.trn)throw Error(t('أدخل إعداد الشركة أولاً','Configure the company first'));return scopedForm(t('تصنيف بند — لا يغيّر الفواتير','Item classification — no invoice changes'),[f('itemId','البند','Item','text',r?.itemId||'',options()),f('category','التصنيف المقترح','Proposed classification','text',r?.category||'review',choices(taxCategories)),f('rate','المعدل المقترح % — يترك فارغاً عند عدم الحسم','Proposed rate % — blank if unresolved','text',r?.rateBasisPoints==null?'':r.rateBasisPoints/100,null,false),f('inputRecovery','استرداد المدخلات المقترح','Proposed input recovery','text',r?.inputRecovery||'review',choices({review:['مراجعة','Review'],recoverable:['قابل للاسترداد','Recoverable'],blocked:['غير قابل للاسترداد','Blocked'],partial:['جزئي — مراجعة','Partial — review']})),f('reason','سبب التصنيف','Classification reason','textarea',r?.reason||'')],async(d,key)=>safely(async()=>{if(d.rate!==''&&!/^\d{1,3}(\.\d{1,2})?$/.test(d.rate))throw Error(t('أدخل نسبة صحيحة حتى منزلتين عشريتين','Enter a rate with at most two decimals'));const value={itemId:d.itemId,category:d.category,rateBasisPoints:d.rate===''?null:Math.round(Number(d.rate)*100),inputRecovery:d.inputRecovery,reason:d.reason};await saveTax(old,{mappings:[...old.mappings.filter(x=>x.itemId!==d.itemId),value]},key);}));}
+    function taxMappingEditor(r){const old=taxValue();if(!old.trn)throw Error(t('أدخل إعداد الشركة أولاً','Configure the company first'));return scopedForm(t('تصنيف بند — لا يغيّر الفواتير','Item classification — no invoice changes'),[...(ABCentral.actor.roleId==='owner'?[f('shared','تصنيف مشترك للمجموعة دون نسخ التسجيل الضريبي','Group classification only, keep local tax registration','checkbox',true)]:[]),f('itemId','البند','Item','text',r?.itemId||'',options()),f('category','التصنيف المقترح','Proposed classification','text',r?.category||'review',choices(taxCategories)),f('rate','المعدل المقترح % — يترك فارغاً عند عدم الحسم','Proposed rate % — blank if unresolved','text',r?.rateBasisPoints==null?'':r.rateBasisPoints/100,null,false),f('inputRecovery','استرداد المدخلات المقترح','Proposed input recovery','text',r?.inputRecovery||'review',choices({review:['مراجعة','Review'],recoverable:['قابل للاسترداد','Recoverable'],blocked:['غير قابل للاسترداد','Blocked'],partial:['جزئي — مراجعة','Partial — review']})),f('reason','سبب التصنيف','Classification reason','textarea',r?.reason||'')],async(d,key)=>safely(async()=>{if(d.rate!==''&&!/^\d{1,3}(\.\d{1,2})?$/.test(d.rate))throw Error(t('أدخل نسبة صحيحة حتى منزلتين عشريتين','Enter a rate with at most two decimals'));const value={itemId:d.itemId,category:d.category,rateBasisPoints:d.rate===''?null:Math.round(Number(d.rate)*100),inputRecovery:d.inputRecovery,reason:d.reason};await saveTax(old,{...(d.shared?{sharedItemId:d.itemId}:{}),mappings:[...old.mappings.filter(x=>x.itemId!==d.itemId),value]},key);}));}
     function taxAdjustmentEditor(){const old=taxValue();if(!old.trn)throw Error(t('أدخل إعداد الشركة أولاً','Configure the company first'));return scopedForm(t('تسوية مقترحة — دون قيد أو إقرار','Proposed adjustment — no posting or filing'),[f('from','بداية الفترة','Period start','date',old.corporatePeriods[0]?.from||''),f('to','نهاية الفترة','Period end','date',old.corporatePeriods[0]?.to||''),f('direction','الأثر المقترح','Proposed effect','text','add',choices({add:['إضافة','Add'],deduct:['استبعاد','Deduct']})),f('amount','المبلغ AED','Amount AED'),f('reason','السبب','Reason','textarea'),f('evidenceVersionId','مرجع إصدار المستند إن توفر','Document version reference if available','text','',null,false)],async(d,key)=>safely(()=>saveTax(old,{adjustments:[...old.adjustments,{...d,id:crypto.randomUUID(),evidenceVersionId:d.evidenceVersionId||null}]},key)));}
     function taxBridgeEditor(){return scopedForm(t('معاينة ضريبة الشركات — دون اعتماد نهائي','Corporate tax preview — not final approval'),[f('from','من','From','date',ctx.book.package.taxPreparation?.corporatePeriods[0]?.from||date()),f('to','إلى','To','date',ctx.book.package.taxPreparation?.corporatePeriods[0]?.to||date())],async(d)=>safely(async()=>{const r=await call('tax-bridge?'+new URLSearchParams({companyId:ctx.co,...d}),'GET');detail(t('تسوية مقترحة — ليست إقراراً','Proposed reconciliation — not a filing'),[[t('الربح المحاسبي AED','Accounting profit AED'),r.accountingProfit],[t('الإضافات المقترحة','Proposed additions'),r.proposedAdditions],[t('الاستبعادات المقترحة','Proposed deductions'),r.proposedDeductions],[t('الدخل المقترح للمراجعة','Proposed income for review'),r.proposedTaxableIncome],[t('الضريبة المستحقة','Tax due'),t('غير معتمدة — لا تُحسب تلقائياً','Not approved — not calculated automatically')]]);}));}
     function feeEditor(r,baseItemId) { const fields = [f('itemId', 'البند الأصلي', 'Original item', 'text', r?.itemId || baseItemId || '', baseItemId?options().filter(o=>o.id===baseItemId):options()), f('feeItemId', 'بند الرسوم المستقل المرتبط بحساب الإيرادات', 'Separate fee item mapped to income', 'text', r?.feeItemId || '', options()), f('delayMonths', 'مدة التأخر بالأشهر', 'Delay months', 'number', r?.delayMonths || 2), f('amount', 'قيمة الرسوم بالدرهم', 'Fee AED', 'text', r?.amount || '10'), f('repeat', 'طريقة التكرار', 'Recurrence', 'text', r?.repeat || 'once', choices({ once: ['مرة واحدة', 'Once'], monthly: ['شهرياً', 'Monthly'] })), f('unit', 'وحدة الاحتساب', 'Calculation unit', 'text', r?.unit || 'customer_item', choices({ customer_item: ['إجمالي رصيد البند للعميل', 'Customer item balance'], invoice: ['كل مستحق مستقل', 'Each receivable'], vehicle_category: ['كل مركبة وفئة — أكثر من 60 يوماً، أول الشهر', 'Vehicle/category — over 60 days, month start'] })), f('effectiveOn', 'تاريخ السريان المستقبلي', 'Prospective effective date', 'date', date()), f('contractEvidenceId', 'المستند التعاقدي المعتمد', 'Approved contractual evidence', 'text', r?.contractEvidenceId || '', ctx.docs), f('notes', 'الشروط والملاحظات', 'Conditions and notes', 'textarea', r?.notes || '', null, false)]; return scopedForm(t('قاعدة رسوم — تحفظ معطلة افتراضياً', 'Fee rule — saved disabled by default'), fields, async (d, key) => safely(async () => { if (!confirmChange())
@@ -305,7 +307,7 @@
             if(action==='tax-bridge'){taxBridgeEditor();return;}
             if(action==='item-register'){selectedItem=null;render();return;}
             if(action==='setup-shared-accounts'){await ctx.api('accounts/setup-shared','POST',{companyId:ctx.co},crypto.randomUUID());await ctx.refresh();return;}
-            if(action==='item-mapping'){itemMappingEditor(ctx.book.finance_items.find(r=>r.id===key));return;}
+            if(action==='item-mapping'||action==='group-item-mapping'){itemMappingEditor(ctx.book.finance_items.find(r=>r.id===key),action==='group-item-mapping');return;}
             if(action==='item-edit'){itemEditor(ctx.book.finance_items.find(r=>r.id===key));return;}
             if(action==='item-remove'){
                 if(!confirm(t('مسح البند غير المستخدم أو تعطيل البند المستخدم مع حفظ تاريخه؟','Remove an unused item or disable a used item and keep its history?')))return;
@@ -413,7 +415,7 @@
         if (priority)
             priority.onsubmit = async (ev) => { ev.preventDefault(); if (priority.dataset.busy || !confirmChange())
                 return; priority.dataset.busy = '1'; const b = priority.querySelector('[type=submit]'); b.disabled = true; try {
-                await call('priority', 'POST', { companyId: ctx.co, enabled: priority.elements.enabled.checked, itemIds: [...priority.querySelectorAll('[data-item]')].filter(li=>li.querySelector('[name=included]').checked).map(li => li.dataset.item), revision: ctx.book.package.priority?.revision || 0, confirm: true }, crypto.randomUUID());
+                await call('priority', 'POST', { companyId: ctx.co, shared:true, enabled: priority.elements.enabled.checked, itemIds: [...priority.querySelectorAll('[data-item]')].filter(li=>li.querySelector('[name=included]').checked).map(li => li.dataset.item), revision: ctx.book.package.priority?.revision || 0, confirm: true }, crypto.randomUUID());
                 await ctx.refresh();
             }
             catch (err) {

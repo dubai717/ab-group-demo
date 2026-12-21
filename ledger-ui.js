@@ -521,7 +521,7 @@
             return voucherPage();
         if (tab === 'funds')
             return (ABCentral.actor?.roleId==='owner'?btn('funding-balances',t('أرصدة التمويل','Funding balances')):'')+
-                groupCashFundSetup()+form('fund', t('إنشاء صندوق دون افتتاحي مفترض', 'Create fund with explicit opening balance'), [f('name', 'اسم الصندوق', 'Fund name'), f('kind', 'النوع', 'Type', 'select', 'petty', choice(['cash', 'petty'])), f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('chartId', 'حساب الصندوق', 'Fund ledger account', 'select', '', accounts), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...fundLimitFields({}), f('openingBalance', 'افتتاحي فعلي', 'Actual opening balance', 'text', '0'), f('openingEquityId', 'حساب مقابل الافتتاحي', 'Opening equity account', 'select', '', accounts, false), f('effectiveOn', 'التاريخ', 'Date', 'date', now())], undefined, 'fund_manage') + table(book.finance_funds, ['name', 'kind', 'balance', 'refill', 'currency'], r => centralCashFundActions(r) + btn('fund-spend', t('صرف', 'Spend'), r.id) + (r.ceiling==null?'':btn('fund-refill', t('تغذية', 'Refill'), r.id)) + btn('fund-count', t('جرد فعلي', 'Physical count'), r.id) + btn('fund-count-settle', t('تسوية جرد معتمدة', 'Approve count adjustment'), r.id));
+                siteCashTable(book.custodyRouting?.siteFunds)+groupCashFundSetup()+form('fund', t('إنشاء صندوق دون افتتاحي مفترض', 'Create fund with explicit opening balance'), [f('name', 'اسم الصندوق', 'Fund name'), f('kind', 'النوع', 'Type', 'select', 'petty', choice(['cash', 'petty'])), f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('chartId', 'حساب الصندوق', 'Fund ledger account', 'select', '', accounts), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...fundLimitFields({}), f('openingBalance', 'افتتاحي فعلي', 'Actual opening balance', 'text', '0'), f('openingEquityId', 'حساب مقابل الافتتاحي', 'Opening equity account', 'select', '', accounts, false), f('effectiveOn', 'التاريخ', 'Date', 'date', now())], undefined, 'fund_manage') + table(book.finance_funds, ['name', 'kind', 'balance', 'refill', 'currency'], r => centralCashFundActions(r) + btn('fund-spend', t('صرف', 'Spend'), r.id) + (r.ceiling==null?'':btn('fund-refill', t('تغذية', 'Refill'), r.id)) + btn('fund-count', t('جرد فعلي', 'Physical count'), r.id) + btn('fund-count-settle', t('تسوية جرد معتمدة', 'Approve count adjustment'), r.id));
         if (tab === 'cards')
             return form('card', t('بطاقة — آخر أربعة أرقام فقط', 'Card — last four digits only'), [f('holderId', 'المسؤول', 'Responsible employee', 'select', '', users()), f('bankName', 'البنك', 'Bank'), f('lastFour', 'آخر أربعة أرقام', 'Last four'), f('name', 'اسم البطاقة', 'Card name'), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('dueDay', 'يوم الاستحقاق الفعلي', 'Actual due day', 'number', '15'), f('liabilityId', 'حساب التزام البطاقة', 'Card liability account', 'select', '', accounts)], undefined, 'cards') + table(book.finance_cards, ['name', 'last_four', 'currency'], r => btn('card-charge', t('تسجيل مصروف وتوزيعه', 'Record and allocate charge'), r.id) + btn('card-statement', t('كشف شهري', 'Monthly statement'), r.id)) + table(book.finance_card_charges, ['reference', 'amount', 'currency'], r => btn('card-details', t('التوزيع والفواتير', 'Splits and invoices'), r.id));
         if (tab === 'intercompany')
@@ -835,6 +835,7 @@
         if(key==='site'){
             endpoint='custody/sites';
             payload={...d,companyIds:fd.getAll('companyIds'),unitIds:fd.getAll('unitIds')};
+            if(payload.companyIds.length===book.custodyRouting.setup.companies.length)payload.includeFuture=true;
             if(!payload.substituteUntil)delete payload.substituteUntil;
         }
         if (key === 'route') {
@@ -991,9 +992,9 @@
                 holidays:d.holidays.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)};
             if(key==='config-group'){
                 endpoint='configuration/group';
-                payload=choices;
-                const draft=await api('configuration/group-preview?'+new URLSearchParams({companyId:co,draft:JSON.stringify(payload)}));
-                if(!confirm([t('حفظ الافتراضيات مع إبقاء استثناءات الشركات؟','Save defaults and retain company exceptions?'),
+                payload={...choices,applyToAll:true};
+                const draft=await api('configuration/group-preview?'+new URLSearchParams({companyId:co,draft:JSON.stringify(choices)}));
+                if(!confirm([t('تطبيق العهدة والتقويم على جميع الشركات الحالية والجديدة مع إبقاء بنك كل شركة؟','Apply custody and calendar settings to all current and future companies and keep each company’s bank?'),
                     differencesText(draft.differences)].filter(Boolean).join('\n\n')))return;
             }else{
                 endpoint='configuration';
@@ -1073,6 +1074,15 @@
         if(company)company.addEventListener('change',loadSites);
         if(fixedCompanyId||company?.value)void loadSites();
     }
+    function siteCashTable(funds=[]){
+        return funds.map(fund=>{
+            const money=x=>e(WorkspaceUI.formatNumber(x)+' '+fund.currency);
+            return '<h3>'+t('صندوق موقع التحصيل','Collection site till')+' · '+e(fund.name)+'</h3>'+
+                WorkspaceUI.responsiveTable([t('الشركة المالكة','Owning company'),t('في الصندوق','In till'),t('لدى المحصلين','With collectors')],
+                    fund.companies.map(row=>[e(t(row.nameAr,row.nameEn)),money(row.balance),money(row.withCollectors)]))+
+                '<p><strong>'+t('إجمالي الصندوق للشركات المصرح بها','Till total for authorized companies')+' · '+money(fund.total)+'</strong></p>';
+        }).join('');
+    }
     function siteSetup(setup){
         if(!setup)return '';
         const latest=[...new Map(setup.assignments.map(a=>[a.siteId,a])).values()];
@@ -1080,7 +1090,7 @@
             '<label><input type="checkbox" name="'+key+'" value="'+e(r.id)+'"> '+e(r.name)+'</label>').join('')+'</fieldset>';
         const person=id=>setup.people.find(x=>x.id===id)?.name||id;
         const names=a=>a.companyIds.map(id=>setup.companies.find(x=>x.id===id)?.name||id).join(' · ');
-        return form('site',t('مواقع التحصيل ومسؤولو الإيداع','Collection sites and deposit officers'),[
+        return '<p>'+t('يشمل اختيار جميع الشركات الشركات الجديدة عند توفر صلاحيات المستلم.','Selecting all companies includes new companies where the receiver is authorized.')+'</p>'+form('site',t('مواقع التحصيل ومسؤولو الإيداع','Collection sites and deposit officers'),[
             ...(latest.length?[f('previousId','تحديث موقع قائم أو اتركه فارغاً لموقع جديد','Existing site or blank for new site','select','',latest,false)]:[]),
             f('name','اسم موقع التحصيل','Collection site name'),
             f('effectiveOn','سريان التكليف','Effective date','date',setup.date),
@@ -1152,7 +1162,7 @@
             '<p>'+t('تُسوّى من ملف المركبة. لا تدخل ضمن مبالغ تحصيل العملاء.','Settle from the vehicle record. These balances are separate from customer collections.')+'</p>'+
             WorkspaceUI.responsiveTable(headers,held.map(x=>[e(t(x.receiverAr,x.receiverEn)||'—'),e(t(company?.arabicName,company?.englishName)||companyName),e(x.requestNumber),
               '<bdi>'+e(x.reference)+'</bdi>','<bdi>'+e(WorkspaceUI.formatNumber(x.amount)+' '+x.currency)+'</bdi>']))+'</section>':'';
-        return financing+siteSetup(routing.setup)+table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
+        return financing+siteCashTable(routing.siteFunds)+siteSetup(routing.setup)+table(book.custody,['holder_id','kind','amount','currency'])+routeForm+
             (allowed('configure')?table(routeRows,['company','sender','receiver','effective_on','until_on','status']):'')+
             (allowed('hand_over')?(sites.length?'':identity)+request:'')+
             (allowed('deposit')?btn('tab',t('انتقل إلى الإيداعات','Go to deposits'),'deposits'):'')+

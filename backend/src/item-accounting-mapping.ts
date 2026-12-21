@@ -105,3 +105,24 @@ export async function prepareGroupChart(c:any,tenantId:string,companyId:string,a
         on conflict(tenant_id,company_id,code) do nothing returning id,definition_id,currency`,
         [tenantId,companyId,actorId,definitionIds])).rows;
 }
+
+// The catalogue company list controls management, not which legal books can
+// use the shared definition. Resolve the same definition for display and posting.
+export function postingItem(category:string,definition:any,override?:any){
+    const data=companyItemData(definition,override);
+    if(!data||category!=='work_amount')return data;
+    // Use only the liability already designated by the work item. Never
+    // select an account by code/name, or replace conflicting mappings.
+    const accounts=new Set([data.revenueId,data.payableId,data.expenseId].filter(Boolean));
+    if(accounts.size!==1||Number(data.taxRate||0)!==0||!data.invoice||!data.receipt)return data;
+    const [liability]=accounts;
+    return {...data,refundable:true,payment:true,revenueId:liability,expenseId:liability,payableId:liability};
+}
+
+export function postingReady(category:string,data:any,charts:any[]){
+    if(!data||data.mappingPending)return false;
+    if(category!=='work_amount')return validItemAccounts(data,charts);
+    return !!(data.refundable&&data.invoice&&data.receipt&&data.payment&&data.payableId&&
+        data.revenueId===data.payableId&&data.expenseId===data.payableId&&!Number(data.taxRate||0)&&
+        validItemAccounts(data,charts,'AED'));
+}

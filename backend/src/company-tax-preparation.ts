@@ -23,9 +23,17 @@ export const companyTaxSchema=z.object({
  for(const [i,a] of d.adjustments.entries())if(a.to<a.from||L.units(a.amount)<=0n)ctx.addIssue({code:'custom',path:['adjustments',i],message:'invalidTaxAdjustment'});
 });
 const key=(co:string)=>'tax-preparation-v1:'+co;
+const sharedTaxKey='tax-preparation-v1:group';
 export async function companyTaxDraft(c:any,cipher:any,co:string){
- const r=(await c.query('select value from ab.settings where key=$1',[key(co)])).rows[0];
- return r?cipher.open(r.value.cipher):null;
+ const rows=(await c.query('select key,value from ab.settings where key=any($1::text[])',[[key(co),sharedTaxKey]])).rows;
+ const local=rows.find((r:any)=>r.key===key(co)),group=rows.find((r:any)=>r.key===sharedTaxKey);
+ const draft=local?cipher.open(local.value.cipher):null;
+ if(!group)return draft;
+ // Share item classifications only. Registration, periods, evidence,
+ // adjustments and tax filing status are never copied to another company.
+ const shared=cipher.open(group.value.cipher).mappings.filter((x:any)=>!draft?.mappings.some((y:any)=>y.itemId===x.itemId));
+ return {...(draft||{companyId:co,revision:0,vatPeriods:[],corporatePeriods:[],adjustments:[],status:'DraftForTaxReview'}),
+    mappings:[...(draft?.mappings||[]),...shared],inheritedItemIds:shared.map((x:any)=>x.itemId)};
 }
 export function taxBridge(profit:string,adjustments:any[],from:string,to:string){
  const rows=adjustments.filter(a=>a.from===from&&a.to===to),adds=rows.filter(a=>a.direction==='add').reduce<bigint>((n,a)=>n+L.units(a.amount),0n),
@@ -36,11 +44,28 @@ export function taxBridge(profit:string,adjustments:any[],from:string,to:string)
 }
 export function registerCompanyTaxPreparation(app:any,route:any,cipher:any){
  app.post('/api/ledger/package/tax-config',route(async(c:any,m:any,s:any,req:any)=>{
-  const d=companyTaxSchema.parse(req.body);need(m,'configure',d.companyId);company(m,d.companyId);
+  const {sharedItemId,...input}=z.object({sharedItemId:z.uuid().optional()}).passthrough().parse(req.body);
+  const d=companyTaxSchema.parse(input);need(m,'configure',d.companyId);company(m,d.companyId);
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[key(d.companyId)]);
+  await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+sharedTaxKey]);
   const old=await companyTaxDraft(c,cipher,d.companyId);requireOk((old?.revision||0)===d.revision,409,'revisionConflict');
   for(const mapping of d.mappings)await item(c,cipher,m,mapping.itemId,d.companyId,true);
   for(const adjustment of d.adjustments)if(adjustment.evidenceVersionId)await evidence(c,m,d.companyId,adjustment.evidenceVersionId);
+  if(sharedItemId){
+   requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+   const mapping=d.mappings.find(x=>x.itemId===sharedItemId);
+   const it=await item(c,cipher,m,sharedItemId,d.companyId,true);
+   requireOk(mapping&&it.category!=='monthly_followup'&&!it.data.permission,422,'invalidItem');
+   const row=(await c.query('select value from ab.settings where key=$1',[sharedTaxKey])).rows[0];
+   const previous=row?cipher.open(row.value.cipher).mappings:[];
+   const mappings=[...previous.filter((x:any)=>x.itemId!==sharedItemId),mapping];
+   requireOk(mappings.length<=500,422,'registerTooLarge');
+   await c.query('insert into ab.settings values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
+     [s.tenant_id,sharedTaxKey,{cipher:cipher.seal({mappings})}]);
+   await event(c,cipher,s,d.companyId,sharedItemId,'shared_tax_classification_saved',previous.find((x:any)=>x.itemId===sharedItemId)||null,mapping);
+  }
+  d.mappings=d.mappings.filter(x=>x.itemId!==sharedItemId&&!(old?.inheritedItemIds?.includes(x.itemId)&&
+   JSON.stringify(x)===JSON.stringify(old.mappings.find((y:any)=>y.itemId===x.itemId))));
   // Configuration drafts have no posting, invoice, rate-change or filing authority.
   const value={...d,revision:d.revision+1,status:'DraftForTaxReview',updatedBy:s.user_id,updatedAt:new Date().toISOString()};
   await c.query('insert into ab.settings(tenant_id,key,value)values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value',

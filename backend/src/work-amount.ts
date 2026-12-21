@@ -3,7 +3,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk} from './core.js';
-import {approvedItemMapping,companyItemData,itemAccountCharts,validItemAccounts} from './item-accounting-mapping.js';
+import {approvedItemMapping,postingItem,itemAccountCharts,postingReady} from './item-accounting-mapping.js';
 import {financeRight} from './finance.js';
 import {number,today,vehicleRight,vehicleData} from './vehicle-domain.js';
 import {contractingParty,contractingRight} from './contracting-access.js';
@@ -39,18 +39,15 @@ async function access(c:any,m:any,d:any){
 // Only resolve an unambiguous, approved AED liability. A company override
 // takes precedence over a shared definition. Never infer accounts by name.
 async function workItem(c:any,cipher:any,m:any,co:string){
- const charts=await itemAccountCharts(c,co),overrides:string[]=[],local:string[]=[],shared:string[]=[];
+ const charts=await itemAccountCharts(c,co),overrides:string[]=[],shared:string[]=[];
  const rows=await c.query("select id,payload_cipher from ab.finance_items where active and category='work_amount' order by id for share");
  for(const row of rows.rows){
   const definition=cipher.open(row.payload_cipher);
   const override=await approvedItemMapping(c,cipher,row.id,co);
-  const data=companyItemData(definition,override);
-  if(!data||!override&&!data.companyIds?.includes(co)||!validItemAccounts(data,charts,'AED'))continue;
-  if(data.refundable===false||!data.receipt||!data.payment||!data.invoice||L.units(data.taxRate||'0')||
-    !data.payableId||data.payableId!==data.revenueId||data.payableId!==data.expenseId)continue;
-  (override?overrides:data.companyIds.length===1?local:shared).push(row.id);
+  const data=postingItem('work_amount',definition,override);
+  if(postingReady('work_amount',data,charts))(override?overrides:shared).push(row.id);
  }
- const matches=overrides.length?overrides:local.length?local:shared;
+ const matches=overrides.length?overrides:shared;
  if(matches.length!==1)return null;
  const payload=cipher.open(rows.rows.find((r:any)=>r.id===matches[0]).payload_cipher);
  return !payload.permission||financeRight(m,payload.permission,co)?matches[0]:null;
@@ -180,7 +177,7 @@ async function receipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof receive>,co
 async function checkPriority(c:any,cipher:any,m:any,s:any,d:any,lines:any[],on:string){
  await lock(c,s.tenant_id+':priority:'+d.companyId);
  if(!await financialApproval(c,cipher,m,d.companyId,'priority'))return;
- const policy=await priorityPolicy(c,cipher,d.companyId);
+ const policy=await priorityPolicy(c,cipher,d.companyId,m);
  if(!policy?.enabled)return;
  const bills=orderDues(await billRows(c,d),policy);
  for(const vehicle of new Set(lines.map(l=>bills.find((b:any)=>b.id===l.invoiceId)?.vehicle_id))){

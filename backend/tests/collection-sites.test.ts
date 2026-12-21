@@ -51,6 +51,7 @@ test('AB-019 work units, scoped cash, delegation, direct deposits and separate v
   await f.login(collector.username,collector.password);
   const routing=await view();
   assert.equal(routing.setup,undefined);
+  assert.deepEqual(routing.siteFunds,[]);
   assert.equal(routing.sites.find((x:any)=>x.home).receiverId,backup.id);
   await f.req('POST',sites,a,403);
   await f.collection('100');
@@ -77,7 +78,10 @@ test('AB-019 work units, scoped cash, delegation, direct deposits and separate v
   const confirm={confirmedAmount:'125',bankConfirmation:'Bank review',accountAndDateVerified:true,effectiveOn:today()};
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm,403);
   await f.login();
+  const siteTotal=async()=> (await view()).siteFunds.find((x:any)=>x.siteId===first.siteId).total;
+  assert.equal(await siteTotal(),'125.000');
   await f.req('POST','/api/ledger/deposits/'+filed.id+'/confirm',confirm);
+  assert.equal(await siteTotal(),'0.000');
   assert.equal((await f.admin.query('select count(*) from ab.finance_custody_routes')).rows[0].count,'0');
   assert.equal((await f.admin.query('select count(*) from ab.finance_custody_moves where company_id=$1',[f.co2])).rows[0].count,'0');
  }finally{await f.close();}

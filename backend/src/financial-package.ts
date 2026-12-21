@@ -13,7 +13,7 @@ const id = z.uuid(), day = z.iso.date(), money = z.string().regex(/^\d{1,15}(\.\
 const prefix = 'financial-package-v1:';
 export async function packageRecord(c: any, cipher: any, key: string) { const r = (await c.query('select value from ab.settings where key=$1', [prefix + key])).rows[0]; return r ? cipher.open(r.value.cipher) : null; }
 async function records(c: any, cipher: any, kind: string, co: string) { const rows = (await c.query('select value from ab.settings where key like $1 order by key limit 2001', [prefix + kind + ':' + co + ':%'])).rows; requireOk(rows.length <= 2000, 422, 'registerTooLarge'); return rows.map((r: any) => cipher.open(r.value.cipher)); }
-async function save(c: any, cipher: any, s: any, kind: string, d: any, previous: any = null) { const value = { ...d, revision: (previous?.revision || 0) + 1, createdBy: previous?.createdBy || s.user_id, createdAt: previous?.createdAt || new Date().toISOString(), updatedBy: s.user_id, updatedAt: new Date().toISOString() }; await c.query('insert into ab.settings(tenant_id,key,value)values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, prefix + kind + ':' + d.companyId + ':' + d.id, { cipher: cipher.seal(value), ...(kind === 'documents' ? { index: { documentId: value.documentId || value.id, nativeId: value.nativeId || value.id, documentType: value.kind || value.type || 'Discount', originInvoiceId: value.originInvoiceId || null } } : {}) }]); await event(c, cipher, s, d.companyId, kind === 'priority' ? d.companyId : d.id, 'financial_' + kind + (previous ? '_updated' : '_created'), previous, value); return value; }
+async function save(c: any, cipher: any, s: any, kind: string, d: any, previous: any = null) { const value = { ...d, revision: (previous?.revision || 0) + 1, createdBy: previous?.createdBy || s.user_id, createdAt: previous?.createdAt || new Date().toISOString(), updatedBy: s.user_id, updatedAt: new Date().toISOString() }; await c.query('insert into ab.settings(tenant_id,key,value)values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, prefix + kind + ':' + (kind==='priority'&&d.shared?'group':d.companyId) + ':' + d.id, { cipher: cipher.seal(value), ...(kind === 'documents' ? { index: { documentId: value.documentId || value.id, nativeId: value.nativeId || value.id, documentType: value.kind || value.type || 'Discount', originInvoiceId: value.originInvoiceId || null } } : {}) }]); await event(c, cipher, s, d.companyId, kind === 'priority' ? d.companyId : d.id, 'financial_' + kind + (previous ? '_updated' : '_created'), previous, value); return value; }
 const monthlySchema=z.object({companyId:id,itemId:id,incomeAccountId:id,effectiveOn:day,amount:positive,
     condition:z.enum(['double_fee','any_unpaid','double_monthly_due','above_limit']),threshold:positive.optional(),monthlyDue:positive.optional(),configured:z.boolean().optional(),enabled:z.boolean(),revision:z.number().int().nonnegative(),confirm:z.literal(true)}).strict();
 export async function saveMonthlyFollowup(c:any,cipher:any,m:any,s:any,input:unknown){
@@ -78,11 +78,21 @@ export async function hasItemRules(c:any,cipher:any,companies:string[],itemId:st
 }
 export async function registerManualVoucher(c: any, cipher: any, s: any, companyId: string, id: string) { return save(c, cipher, s, 'pv-drafts', { id, companyId, manual: true }); }
 export async function recordFinancialDocument(c: any, cipher: any, s: any, co: string, nativeId: string, type: string, details: any = {}) { const kind=type==='Deposit'?['DP-','financial_deposit']:type==='PV'?['CPV-','financial_cash_payment']:['DS-','financial_discount'];const n=kind[0]+await number(c,s.tenant_id,kind[1]); return save(c, cipher, s, 'documents', { id: nativeId, companyId: co, nativeId, number: n, kind: type, ...details }); }
-// Activation is a separately reviewed, company-specific owner approval. No UI/API here
-// creates this approval or silently enables it on existing data. Tests install it only
-// in their freshly-created isolated DB. No change to any existing role/grant is needed.
-export async function financialApproval(c: any, cipher: any, m: any, co: string, feature: string, record?: any) { const a = record === undefined ? await packageRecord(c, cipher, 'approval:' + co) : record; return !!(a && a.companyId === co && a.features?.includes(feature) && a.reviewedDigest && a.reason && a.approvedOn <= today() && m.state.users.some((u: any) => u.id === a.approvedBy && u.roleId === 'owner' && u.status === 'Active')); }
-export async function priorityPolicy(c: any, cipher: any, co: string) { return packageRecord(c, cipher, 'priority:' + co + ':current'); }
+// Only reviewed owner approvals can enable posting. A shared template
+// never converts a company approval into an approval for another entity.
+export async function financialApproval(c:any,cipher:any,m:any,co:string,feature:string,record?:any){
+    const local=record===undefined?await packageRecord(c,cipher,'approval:'+co):record;
+    const valid=(a:any,scope:string)=>!!(a&&a.companyId===scope&&a.features?.includes(feature)&&a.reviewedDigest&&
+        a.reason&&a.approvedOn<=today()&&m.state.users.some((u:any)=>u.id===a.approvedBy&&u.roleId==='owner'&&u.status==='Active'));
+    if(local)return valid(local,co);
+    if(!['priority','deposit-allocation','recurring','fees','monthly-followup','documents'].includes(feature))return false;
+    return valid(await packageRecord(c,cipher,'approval:group'),'group');
+}
+export async function priorityPolicy(c:any,cipher:any,co:string,m?:any){
+    const policy=await packageRecord(c,cipher,'priority:group:current');
+    return policy?.shared?{...policy,companyId:co,
+        enabled:!!(m&&policy.requestedEnabled&&await financialApproval(c,cipher,m,co,'priority'))}:packageRecord(c,cipher,'priority:'+co+':current');
+}
 export function orderDues(rows: any[], policy: any) { if (!policy?.enabled)
     return rows; const rank = new Map(policy.itemIds.map((v: string, i: number) => [v, i])); return [...rows].sort((a, b) => Number(rank.get(a.item_id) ?? 100000) - Number(rank.get(b.item_id) ?? 100000) || a.dueOn.localeCompare(b.dueOn) || Number(a.invoiceNumber) - Number(b.invoiceNumber)).map(r => ({ ...r, priority: Number(rank.get(r.item_id) ?? 100000) })); }
 export function addCalendarMonths(date: string, months: number) { const [y, m, d] = date.split('-').map(Number), target = new Date(Date.UTC(y, m - 1 + months, 1)), last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate(); return new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), Math.min(d, last))).toISOString().slice(0, 10); }
@@ -282,20 +292,23 @@ export function registerFinancialPackage(app: any, route: any, cipher: any, corr
     registerCompanyTaxPreparation(app,route,cipher);
     registerCostCentres(app,route,cipher);
     const base = '/api/ledger/package';
-    app.get(base + '/state', route(async (c: any, m: any, s: any, req: any) => { const co = id.parse(req.query.companyId); need(m, 'view', co); const approval = await packageRecord(c, cipher, 'approval:' + co); return { companyId: co, costCentres: await costCentres(c,cipher,co), taxPreparation: await companyTaxDraft(c,cipher,co), priority: await priorityPolicy(c, cipher, co), feeRules: await records(c, cipher, 'fees', co), monthlyFollowups:await records(c,cipher,'monthly-followup',co), relations: await records(c, cipher, 'relations', co), approved: Object.fromEntries(await Promise.all(['priority', 'fees', 'recurring', 'documents','monthly-followup','deposit-allocation'].map(async (f) => [f, await financialApproval(c, cipher, m, co, f, approval)]))), activation: 'specific owner financial review required; no automatic changes to existing balances' }; }));
+    app.get(base + '/state', route(async (c: any, m: any, s: any, req: any) => { const co = id.parse(req.query.companyId); need(m, 'view', co); const approval = await packageRecord(c, cipher, 'approval:' + co); return { companyId: co, costCentres: await costCentres(c,cipher,co), taxPreparation: await companyTaxDraft(c,cipher,co), priority: await priorityPolicy(c, cipher, co,m), feeRules: await records(c, cipher, 'fees', co), monthlyFollowups:await records(c,cipher,'monthly-followup',co), relations: await records(c, cipher, 'relations', co), approved: Object.fromEntries(await Promise.all(['priority', 'fees', 'recurring', 'documents','monthly-followup','deposit-allocation'].map(async (f) => [f, await financialApproval(c, cipher, m, co, f, approval)]))), activation: 'specific owner financial review required; no automatic changes to existing balances' }; }));
     app.post(base + '/priority', route(async(c:any,m:any,s:any,req:any)=>{
-        const d=z.object({companyId:id,enabled:z.boolean(),itemIds:z.array(id).max(2000),
+        const d=z.object({companyId:id,shared:z.literal(true).optional(),enabled:z.boolean(),itemIds:z.array(id).max(2000),
             revision:z.number().int().min(0),confirm:z.literal(true)}).strict().parse(req.body);
         need(m,'configure',d.companyId);
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
         requireOk(!d.enabled||d.itemIds.length,422,'invalidItem');
         requireOk(new Set(d.itemIds).size===d.itemIds.length,422,'duplicate');
-        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
-        const old=await priorityPolicy(c,cipher,d.companyId);
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:group']);
+        const targets=d.shared?m.state.companies.map((x:any)=>x.id).sort():[d.companyId];
+        for(const co of targets)await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+co]);
+        const old=await priorityPolicy(c,cipher,d.companyId,m);
+        requireOk(!old?.shared||d.shared,409,'revisionConflict');
         requireOk((old?.revision||0)===d.revision,409,'revisionConflict');
         for(const key of d.itemIds){
             const it=await item(c,cipher,m,key,d.companyId);
-            requireOk(it.data.invoice&&it.data.receipt,422,'invalidItem');
+            requireOk(it.data.invoice&&it.data.receipt&&(!d.shared||it.category!=='monthly_followup'),422,'invalidItem');
         }
         const active=await financialApproval(c,cipher,m,d.companyId,'priority');
         return save(c,cipher,s,'priority',{...d,id:'current',enabled:active&&d.enabled,requestedEnabled:d.enabled},old);
