@@ -2,7 +2,7 @@ import {registerWorkAmount,workAvailable} from './work-amount.js';
 import {hiddenFinancialSources,statementDepositGuard,customerFinanceScope} from './finance.js';
 import {bankDifferences,canAttachSlip,depositOverview,slipStatus,syncDeposits} from './deposit-control.js';
 import {allowIncomingReturn,checkRefund,recordDelivery,refundMapping,refundable,refundRows,refundVoucher} from './customer-refunds.js';
-import {eligible as siteEligible,assignSite,siteContext,siteBalances,selectCash} from './collection-sites.js';
+import {eligible as siteEligible,assignSite,siteContext,siteCashSummary,siteBalances,selectCash} from './collection-sites.js';
 import {batchForm,ledgerForm,renderLedgerPdf} from "./ledger-pdf.js";
 import {closeDirectPayment} from './investor-settlement.js';
 import {investorCashView,postInvestorCash} from './investor-cash-receipts.js';
@@ -12,7 +12,7 @@ import {checkFundLimits,fundLimits,applyGroupCashFunds,groupCashFundView,lockCas
 import {collectionTaskGrant} from './collector-access.js';
 import {canTrackCollections,collectionAccountsReady,closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
-import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
+import { postingItem,postingReady,approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
@@ -219,11 +219,11 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                         (definition.permission&&!financeRight(m,definition.permission,co)))return [];
                     definitions.set(row.id,{...definition,mappingPending});
                     const override=mappings.get(itemMappingKey(row.id,co));
-                    const local=companyItemData({...definition,mappingPending},override);
+                    const local=postingItem(row.category,{...definition,mappingPending},override);
                     const canEdit=row.category!=='monthly_followup'&&!override&&definition.companyIds?.includes(co)&&
                         definition.companyIds.every((id:string)=>financeRight(m,'ledger_view',id)&&canChangeItem(m,id));
-                    const details={...definition,...itemAccountMapping(local||{}),companyIds:canEdit?definition.companyIds:[co]};
-                    const mappingReady=!!local&&validItemAccounts(local,itemCharts);
+                    const details={...definition,...(local&&row.category==='work_amount'?{refundable:local.refundable,payment:local.payment}:{}),...itemAccountMapping(local||{}),companyIds:canEdit?definition.companyIds:[co]};
+                    const mappingReady=postingReady(row.category,local,itemCharts);
                     return [{...record,details,canEdit,mappingReady,mappingSource:override?'company':'group',
                         missingAccounts:mappingReady?[]:missingItemAccounts(local||definition,itemCharts,accountDefinitions)}];
                 });
@@ -247,7 +247,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         const sites=context.options(co);
         const balances=await siteBalances(c,cipher,co,s.user_id);
         const handoverSites=context.options(co,balances.map((r:any)=>r.siteId));
-        out.custodyRouting={sites,handoverSites,setup:context.setup,balances,senderId:s.user_id,receiverId:route&&custodyReceiver(m,co,route.receiver_id)?route.receiver_id:null,
+        out.custodyRouting={siteFunds:await siteCashSummary(c,cipher,m,s,co),sites,handoverSites,setup:context.setup,balances,senderId:s.user_id,receiverId:route&&custodyReceiver(m,co,route.receiver_id)?route.receiver_id:null,
             reason:route?'custodyReceiverIneligible':'custodyRouteRequired',
             routes:routes.map((row:any)=>({...row,status:row.effective_on>today()?'Scheduled':
                 row.until_on&&row.until_on<today()?'Expired':activeCustodyRoute(routes.filter((other:any)=>other.sender_id===row.sender_id),today())?.id!==row.id?'Superseded':
@@ -441,7 +441,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(companyIds.includes(rule.companyId),403,'denied');
         await saveMonthlyFollowup(c,cipher,m,s,{...rule,itemId,confirm:true});
     }
-    const mappingSchema=z.object({companyId:id,currency,receivableId:opt,revenueId:opt,expenseId:opt,payableId:opt,taxAccountId:opt,
+    const mappingSchema=z.object({companyId:id,shared:z.literal(true).optional(),currency,receivableId:opt,revenueId:opt,expenseId:opt,payableId:opt,taxAccountId:opt,
         taxRate:z.string().regex(/^\d{1,2}(\.\d{1,3})?$/).default('0'),confirm:z.literal(true)}).strict();
     app.post('/api/ledger/items/:id/accounting-mapping',route(async(c:any,m:any,s:any,req:any)=>{
         const d=mappingSchema.parse(req.body), key=id.parse(req.params.id);
@@ -465,6 +465,36 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const account=(await c.query('select kind from ab.finance_accounts where id=$1',[mapping.revenueId])).rows[0];
             requireOk(account?.kind==='liability',422,'principalMappingReviewRequired');
         }
+        if(d.shared){
+            requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+            // The common mapping is the definition itself. Preserve all explicit
+            // exceptions and refuse changes to any historically used account.
+            requireOk(!before,409,'itemAccountingMappingPending');
+            if(itemAccountFields.some(field=>itemAccountMapping(definition)[field]!==mapping[field])){
+                const used=await c.query(`select 1 from ab.finance_invoice_links where item_id=$1
+                    union all select 1 from ab.finance_receipts where item_id=$1
+                    union all select 1 from ab.finance_vouchers where item_id=$1
+                    union all select 1 from ab.finance_card_splits where item_id=$1 limit 1`,[key]);
+                requireOk(!used.rowCount,409,'usedItemMappingImmutable');
+            }
+            const next={...definition,...Object.fromEntries(Object.entries(mapping).map(([k,v])=>[k,v??undefined])),mappingPending:false};
+            const effective=postingItem(row.category,next);
+            refundMapping(effective);
+            const ids=itemAccountFields.filter(k=>k!=='taxRate').map(k=>next[k]).filter(Boolean);
+            await lockAccountNature(c,s.tenant_id);
+            const blocked=await c.query(`select 1 from ab.finance_chart where definition_id=any($1::uuid[]) and bank_account_id is not null
+                union all select 1 from ab.settings where key=any($2::text[]) limit 1`,[ids,ids.map(id=>'ledger-account-local:'+id)]);
+            requireOk(!blocked.rowCount,422,'accountMappingRequired');
+            await provisionSharedMapping(c,m,s,next);
+            for(const co of m.state.companies){
+                if(co.status!=='Active'||await approvedItemMapping(c,cipher,key,co.id))continue;
+                const charts=await itemAccountCharts(c,co.id);
+                requireOk(postingReady(row.category,effective,charts)&&validItemAccounts(effective,charts,d.currency),422,'accountMappingRequired');
+            }
+            await c.query('update ab.finance_items set payload_cipher=$2 where id=$1',[key,cipher.seal(next)]);
+            await event(c,cipher,s,d.companyId,key,'group_item_mapping_approved',itemAccountMapping(definition),mapping);
+            return {id:key,shared:true};
+        }
         refundMapping({...definition,...mapping});
         if(definition.refundable)requireOk((await resolve(c,d.companyId,d.currency,mapping.payableId)).kind==='liability',422,'refundLiabilityRequired');
         await checkItemAccounts(c,{...definition,...mapping,mappingPending:false},d.companyId,d.currency);
@@ -473,6 +503,15 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         await event(c,cipher,s,d.companyId,key,'item_mapping_approved',existing?itemAccountMapping(existing):null,mapping);
         return {id:key,companyId:d.companyId};
     }));
+    async function provisionSharedMapping(c:any,m:any,s:any,d:any){
+        if(m.actor.roleId!=='owner')return;
+        const definitions=[...new Set<string>(itemAccountFields.filter(k=>k!=='taxRate').map(k=>d[k]).filter(Boolean))];
+        if(!definitions.length)return;
+        for(const co of m.state.companies){
+            const accounts=await prepareGroupChart(c,s.tenant_id,co.id,s.user_id,definitions);
+            if(accounts.length)await event(c,cipher,s,co.id,co.id,'group_accounts_configured',null,{accounts});
+        }
+    }
     async function validateItem(c: any, m: any, d: any, creating=false) {
         requireOk(d.category!=='monthly_followup'&&!d.code?.startsWith('MF-'),422,'followupItemManagedByRule');
         if(d.templateItemId){for(const co of d.companyIds){const source=await item(c,cipher,m,d.templateItemId,co);requireOk(source.category===d.category,422,'templateClassificationMismatch');for(const k of ['receivableId','revenueId','expenseId','payableId','taxAccountId','taxRate'])d[k]=source.data[k]||(k==='taxRate'?'0':undefined);}delete d.templateItemId;}
@@ -506,6 +545,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const {monthlyFollowup,...d}=itemRequest.parse(req.body);
         if(!d.code){await c.query("insert into ab.vehicle_numbers(tenant_id,kind,next_number)select $1,'financial_item',coalesce(max(substring(code from 4)::bigint),0)+1 from ab.finance_items where code ~ '^FI-[0-9]{1,18}$' on conflict(tenant_id,kind)do update set next_number=greatest(ab.vehicle_numbers.next_number,excluded.next_number)",[s.tenant_id]);d.code='FI-'+String(await number(c,s.tenant_id,'financial_item')).padStart(6,'0');}d.recurrenceBinding='explicit';
         const mappingPending=await validateItem(c, m, d, true);
+        if(!mappingPending)await provisionSharedMapping(c,m,s,d);
         const key = randomUUID();
         const scoped=await catalogueScopeReady(c);
         await c.query('insert into ab.finance_items(id,tenant_id,code,name_ar,name_en,category,priority,active,payload_cipher,created_by'+
@@ -525,6 +565,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         for(const co of before.companyIds){need(m,'view',co);requireOk(canChangeItem(m,co));}
         d.refundable??=before.refundable;
         const mappingPending=await validateItem(c, m, d);
+        if(!mappingPending)await provisionSharedMapping(c,m,s,d);
         if((d.refundable??d.category==='work_amount')!==(before.refundable??old.category==='work_amount')){
             requireOk(!(await c.query('select 1 from ab.finance_invoice_links where item_id=$1 union all select 1 from ab.finance_receipts where item_id=$1 limit 1',[old.id])).rowCount,409,'usedItemMappingImmutable');
             for(const co of d.companyIds){
@@ -587,7 +628,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return collectionSettingsReview(c,cipher,q.companyId,m.state.companies,groupCollectionSchema.parse(parsed));
     }));
     app.post('/api/ledger/configuration/group',route(async(c:any,m:any,s:any,req:any)=>{
-        const d=groupCollectionSchema.parse(req.body);
+        const {applyToAll,...d}=groupCollectionSchema.extend({applyToAll:z.literal(true).optional()}).parse(req.body);
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
         for(const [key,kind] of Object.values(collectionAccounts))
             requireOk((await c.query(`select 1 from ab.finance_accounts a join ab.finance_chart ch on ch.definition_id=a.id
@@ -600,6 +641,16 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             [s.tenant_id,groupCollectionKey,{cipher:cipher.seal(d)}]);
         await prepareAllGroupCharts(c,m,s);
         for(const co of m.state.companies){
+            if(applyToAll){
+                const key='ledger:'+co.id;
+                await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':'+key]);
+                const {local}=await collectionSettings(c,cipher,co.id);
+                if(collectionSettingFields.some(field=>Object.hasOwn(local,field))){
+                    const retained=Object.fromEntries(Object.entries(local).filter(([k])=>!collectionSettingFields.includes(k)));
+                    await c.query('update ab.settings set value=$1 where key=$2',[{cipher:cipher.seal(retained)},key]);
+                    await event(c,cipher,s,co.id,co.id,'company_collection_inheritance_enabled',local,retained);
+                }
+            }
             await event(c,cipher,s,co.id,co.id,'group_collection_defaults_saved',prior?cipher.open(prior.value.cipher):null,d);
             await retryTrackedCompanyCashFund(c,cipher,s,co.id);
         }
@@ -753,7 +804,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         let activePriority=null;
         if(!d.contractingCompanyId){
             await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
-            if(await financialApproval(c,cipher,m,d.companyId,'priority'))activePriority=await priorityPolicy(c,cipher,d.companyId);
+            if(await financialApproval(c,cipher,m,d.companyId,'priority'))activePriority=await priorityPolicy(c,cipher,d.companyId,m);
             requireOk(!activePriority?.enabled||ranked,409,'allocationPolicyReview');
         }
         const siteSnapshot=d.method==='cash'?(await siteContext(c,cipher,m,s)).forCollection(d.companyId,d.siteId):undefined;
@@ -898,7 +949,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(d.receivedOn<=today(),422,'invalidDate');
         const due=(await invoices(c,d)).filter((bill:any)=>bill.dueOn<=d.receivedOn&&
             L.units(bill.outstanding)>0n&&L.units(bill.written_off)===0n&&!bill.contracting_company_id);
-        const priorities=await priorityPolicy(c,cipher,d.companyId);
+        const priorities=await priorityPolicy(c,cipher,d.companyId,m);
         const enabled=priorities?.enabled&&await financialApproval(c,cipher,m,d.companyId,'priority');
         requireOk(!enabled||d.mode==='automatic',409,'allocationPolicyReview');
         let ranked;
@@ -1071,7 +1122,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const refundItems:Record<string,any[]>={};
         const priorities:Record<string,any>={};
         for(const co of data.collectCompanies){
-            const policy=await financialApproval(c,cipher,m,co,'priority')?await priorityPolicy(c,cipher,co):null;
+            const policy=await financialApproval(c,cipher,m,co,'priority')?await priorityPolicy(c,cipher,co,m):null;
             if(financeRight(m,'ledger_invoice_create',co)){
                 const rows=(await c.query('select id,name_ar,name_en,payload_cipher,category from ab.finance_items where active')).rows;
                 refundItems[co]=[];
@@ -1111,7 +1162,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const due=(await invoices(c,d)).filter((row:any)=>row.customer_id===d.customerId&&L.units(row.outstanding)>0n);
         // Serialize the revision check and posting with the owner's policy write.
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':priority:'+d.companyId]);
-        const policy=await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId):null;
+        const policy=await financialApproval(c,cipher,m,d.companyId,'priority')?await priorityPolicy(c,cipher,d.companyId,m):null;
         requireOk(!policy?.enabled||!!vehicleAmounts,409,'allocationPolicyReview');
         requireOk(!vehicleAmounts||policy?.enabled&&policy.revision===d.priorityRevision,409,'allocationChanged');
         const ordered=orderDues(due,policy?.enabled?policy:{enabled:true,itemIds:[]});
@@ -2265,7 +2316,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         const deferred=await financialApproval(c,cipher,m,co,'deposit-allocation');
         if(!deferred)await customer(c,m,customerId!,co,vehicleId||undefined);
         if(await financialApproval(c,cipher,m,co,'priority'))
-            requireOk(!(await priorityPolicy(c,cipher,co))?.enabled,409,'allocationPolicyReview');
+            requireOk(!(await priorityPolicy(c,cipher,co,m))?.enabled,409,'allocationPolicyReview');
         if(!apply)return;
         let result;
         if(deferred){

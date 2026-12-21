@@ -20,7 +20,18 @@ export const hrRight = (m: any, right: string, co: string) => financeRight(m, 'h
 export const need = (m: any, r: string, co: string) => requireOk(hrRight(m, r, co));
 export const actorCo = (m: any, co: string) => m.actor.roleId === 'owner' || m.actor.companyIds?.includes(co);
 export async function ready(c: any) { requireOk((await c.query("select to_regclass('ab.hr_employees')ok")).rows[0].ok, 503, 'personnelSchemaPending'); }
-export async function settings(c: any, cipher: any, co: string) { const r = (await c.query('select value from ab.settings where key=$1', ['personnel:' + co])).rows[0]; return r ? cipher.open(r.value.cipher) : { documentKinds: ['photo', 'identity', 'passport', 'residence', 'workPermit', 'contract', 'driving'], documentDays: [30, 15, 7, 0, -7, -15], orangeDays: 1, redDays: 7, coachingSessions: 3, automaticFollowup: false, incentivesEnabled: false, reserveEnabled: false, noticeMonths: 1, leaveKinds: [{ id: 'annual', deductBalance: true, paid: true, workingDays: false }, { id: 'unpaid', deductBalance: false, paid: false, workingDays: false }], workdays: [1, 2, 3, 4, 5], holidays: [], evaluationVisibility: 'hidden' }; }
+export const personnelDefaultsKey='group:personnel-operations';
+export const sharedPersonnelFields=['documentKinds','documentDays','orangeDays','redDays','coachingSessions'] as const;
+export async function settings(c:any,cipher:any,co:string){
+ const rows=(await c.query('select key,value from ab.settings where key=any($1::text[])',[[personnelDefaultsKey,'personnel:'+co]])).rows;
+ const r=rows.find((x:any)=>x.key==='personnel:'+co),group=rows.find((x:any)=>x.key===personnelDefaultsKey);
+ const effective=r?cipher.open(r.value.cipher): { documentKinds: ['photo', 'identity', 'passport', 'residence', 'workPermit', 'contract', 'driving'], documentDays: [30, 15, 7, 0, -7, -15], orangeDays: 1, redDays: 7, coachingSessions: 3, automaticFollowup: false, incentivesEnabled: false, reserveEnabled: false, noticeMonths: 1, leaveKinds: [{ id: 'annual', deductBalance: true, paid: true, workingDays: false }, { id: 'unpaid', deductBalance: false, paid: false, workingDays: false }], workdays: [1, 2, 3, 4, 5], holidays: [], evaluationVisibility: 'hidden' };
+ if(group){
+  const policy=cipher.open(group.value.cipher);
+  for(const k of sharedPersonnelFields)effective[k]=policy[k];
+ }
+ return effective;
+}
 export async function employee(c: any, m: any, key: string, right = 'view') { const e = (await c.query('select * from ab.hr_employees where id=$1', [key])).rows[0]; requireOk(e, 404, 'notFound'); const self = e.user_id === m.actor.id, manager = e.manager_id === m.actor.id; requireOk(hrRight(m, right, e.company_id) || (right === 'eos_view' && self) || (right === 'view' && (self || manager||(await scope(c,e)).some(co=>hrRight(m,'view',co)))), 403, 'denied'); return e; }
 export const profile = (e: any, cipher: any) => ({ ...cipher.open(e.payload_cipher), id: e.id, number: String(e.employee_number), companyId: e.company_id, userId: e.user_id, managerId: e.manager_id, departmentId: e.department_id, jobTitle: e.job_title, state: e.state, hiredOn: e.hired_on.toISOString().slice(0, 10),primarySince:e.primary_since.toISOString().slice(0,10), revision: e.revision });
 export async function scope(c: any, e: any, date = today()) { const rows = (await c.query('select company_id from ab.hr_assignments where employee_id=$1 and effective_on<=$2 and(until_on is null or until_on>=$2)', [e.id, date])).rows; return [...new Set([e.company_id, ...rows.map((r: any) => r.company_id)])] as string[]; }

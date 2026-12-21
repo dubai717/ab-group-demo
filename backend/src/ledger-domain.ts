@@ -1,5 +1,5 @@
 import {collectionAccount,effectiveCollectionSettings} from './ledger-collection-settings.js';
-import { approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
+import { postingItem,postingReady,approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {reversalCostCentre} from './cost-centres.js';
 import {contractingParty,exactFinancialParty} from './contracting-access.js';
 import { randomUUID } from 'node:crypto';
@@ -51,12 +51,13 @@ export async function item(c: any, cipher: any, m: any, id: string, co: string, 
     const r = (await c.query('select * from ab.finance_items where id=$1 for share', [id])).rows[0];
     requireOk(r && (allowInactive || r.active), 422, 'invalidItem');
     const definition = cipher.open(r.payload_cipher);
-    const data = companyItemData(definition, await approvedItemMapping(c, cipher, r.id, co));
+    const data = postingItem(r.category,definition, await approvedItemMapping(c, cipher, r.id, co));
     if (r.category === 'monthly_followup')
         requireOk(definition.companyIds?.includes(co), 403, 'denied');
     if (definition.permission)
         requireOk(financeRight(m, definition.permission, co));
     if(!data)await checkItemAccounts(c,definition,co);
+    if(r.category==='work_amount')requireOk(postingReady(r.category,data,await itemAccountCharts(c,co)),409,'workMappingUnavailable');
     return { ...r, data };
 }
 export async function financialItemChoices(c:any,cipher:any,m:any,co:string){
@@ -67,9 +68,9 @@ export async function financialItemChoices(c:any,cipher:any,m:any,co:string){
         const definition=cipher.open(row.payload_cipher);
         if((row.category==='monthly_followup'&&!definition.companyIds?.includes(co))||
             (definition.permission&&!financeRight(m,definition.permission,co)))return [];
-        const local=companyItemData(definition,mappings.get(itemMappingKey(row.id,co)));
+        const local=postingItem(row.category,definition,mappings.get(itemMappingKey(row.id,co)));
         return [{id:row.id,nameAr:row.name_ar,nameEn:row.name_en,invoice:!!definition.invoice,receipt:!!definition.receipt,
-            payment:!!definition.payment,mappingReady:!!local&&validItemAccounts(local,charts)}];
+            payment:!!(local||definition).payment,mappingReady:postingReady(row.category,local,charts)}];
     });
 }
 export const line = (a: any, delta: bigint) => ({ companyId: a.company_id, chartId: a.id, bankAccountId: a.bank_account_id || null, currency: a.currency, debit: L.money(delta > 0n ? delta : 0n), credit: L.money(delta < 0n ? -delta : 0n) });
