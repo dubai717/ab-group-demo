@@ -50,6 +50,9 @@
     });
     Object.assign(errors,{
         workReceiptRequired:['استخدم سند القبض من شاشة مستحقات العمل','Use the receipt form under Work Amount'],
+        workLinkExisting:['توجد فاتورة مطابقة. افتح ربط فاتورة قائمة واخترها.','A matching invoice exists. Open Link existing invoice to select it.'],
+        workMappingUnavailable:['تعذر تحديد بند واحد معتمد لمستحقات العمل لدى هذه الشركة. راجع مسؤول الحسابات.','No unique approved work item for this company. Contact accounting.'],
+        contractingCompanyExists:['الشركة مسجلة بالفعل. ابحث بالاسم أو رقم الرخصة.','Company already registered. Search by name or licence.'],
         workReversalRequired:['اعكس التسويات المرتبطة أولاً','Reverse linked settlements first'],
         workAmountLiabilityMappingRequired:['يلزم بند أمانات عمل مرتبط بحساب التزام للعميل','Map a work item to a customer liability'],
         refundLiabilityRequired:['اربط البند بحساب أمانات واحد للعميل دون ضريبة تلقائية.','Use a single customer liability account without automatic tax.'],
@@ -167,6 +170,7 @@
                     if(n!==epoch)return;
                     workParties=parties.rows.filter(x=>x.companyId===co);
                     workData=data;
+                    if(!data?.vehicles.some(v=>v.id===workVehicle&&v.companyId===co))workVehicle='';
                 }
                 if (fullView&&(context || tab === 'invoices'))
                     bills = (await api('invoices?' + new URLSearchParams({ companyId: co, ...(context?.customerId ? { customerId: context.customerId } : {}), ...(context?.vehicleId ? { vehicleId: context.vehicleId } : {}) }))).rows;
@@ -188,7 +192,7 @@
             }
         }
     }
-    function reset() { workCustomer='';workData=null;workParties=[]; pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
+    function reset() { workVehicle='';workCustomer='';workData=null;workParties=[]; pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
     function depositValues(heads,rows){
         return rows.map(row=>'<dl class="deposit-values">'+row.map((value,i)=>
@@ -248,7 +252,7 @@
         if(co!==companyId||!form.isConnected)throw Error('staleSession');
         return {companyId,bankAccountId:bank.id,currency:bank.currency,documentVersionId,amount:d.amount,effectiveOn:d.effectiveOn,reference:d.reference};
     }
-    let workCustomer='',workData=null,workParties=[];
+    let workVehicle='',workCustomer='',workData=null,workParties=[];
     const waMoney=x=>WorkspaceUI.formatNumber(x)+' AED';
     const waName=x=>t(x.nameAr,x.nameEn)||x.nameAr||x.nameEn;
     function workDues(){
@@ -257,13 +261,40 @@
         return rows.length?'<h3>'+t('مستحقات العمل غير المصروفة','Unpaid work proceeds')+'</h3>'+
             rows.map(x=>btn('work-customer',x.customer+' · RV '+x.number+' · '+waMoney(x.amount),x.customerId)).join(''):'';
     }
+    const workUploads=new WeakMap();
+    async function uploadWorkProof(file,companyId,date){
+        if(file.size>10485760||!['application/pdf','image/jpeg','image/png'].includes(file.type))throw Error('invalidFile');
+        const old=workUploads.get(file);
+        if(old?.companyId===companyId&&old.date===date)return old.versionId;
+        let binary='';
+        for(const byte of new Uint8Array(await file.arrayBuffer()))binary+=String.fromCharCode(byte);
+        const {versionId}=await ABCentral.api('documents','POST',{companyId,date,category:'other',title:file.name.slice(0,200),
+            name:file.name,mime:file.type,base64:btoa(binary)},crypto.randomUUID());
+        workUploads.set(file,{companyId,date,versionId});
+        return versionId;
+    }
+    const workClient=()=>({id:workCustomer,name:workData.customerNumber+' — '+workData.customerName});
+    const workCompany=id=>{
+        const row=cap.companies.find(c=>c.id===id);
+        return row?[t(row.arabicName,row.englishName)||row.englishName||row.arabicName,row.tradeLicenseNumber].filter(Boolean).join(' · '):'';
+    };
+    const vehicleName=row=>'#'+row.fileNumber+' · '+(row.plate||t('بلا لوحة','No plate'));
+    function payerOptions(q=''){
+        return workParties.filter(x=>x.status==='Active'&&[x.nameAr,x.nameEn,x.licenseNumber].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+            .map(x=>({id:x.id,name:waName(x)+' · '+x.licenseNumber}));
+    }
     function workBody(){
         const rows=customers.filter(x=>x.status==='Active').map(customerOption);
-        if(workData&&!rows.some(r=>r.id===workCustomer))rows.push({id:workCustomer,name:workData.customerName});
+        if(workData&&!rows.some(r=>r.id===workCustomer))rows.push(workClient());
+        const cars=(workData?.vehicles||[]).map(v=>({id:v.id,name:vehicleName(v)+' — '+workCompany(v.companyId)}));
+        const carLabel=id=>id?cars.find(v=>v.id===id)?.name||t('مركبة غير متاحة','Unavailable vehicle'):t('دون مركبة','No vehicle');
         const start=`<section id="wa"><h3>${label('work')}</h3><div class="wa-grid">
             <label>${t('البحث عن عميل','Find customer')}<input type="search" class="input" id="wa-search"></label>
-            <label>${t('العميل','Customer')}<select class="input" id="wa-client">${opts(rows,workCustomer)}</select></label></div><p role="alert"></p>`;
+            <label>${t('العميل','Customer')}<select class="input" id="wa-client">${opts(rows,workCustomer)}</select></label>
+            ${workData?cars.length?`<label>${t('رقم المركبة واللوحة','Vehicle number and plate')}<select class="input" id="wa-vehicle">${opts(cars,workVehicle)}</select></label>`:t('لا توجد مركبات متاحة لهذا العميل','No accessible vehicles for this customer'):''}
+            ${workVehicle?'<strong>'+t('الشركة المالكة','Owning company')+' · '+e(workCompany(co))+'</strong>':''}</div><p role="alert"></p>`;
         if(!workData)return start+'</section>';
+        if(!workVehicle&&cars.length&&!workData.cases.length)return start+'</section>';
         const {cases,receipts,bills,settlements,transfers}=workData;
         const amount=t('المبلغ بالدرهم','Amount (AED)'),ref=t('المرجع','Reference'),date=t('التاريخ','Date');
         const input=(name,title,type='text',value='',extra='required')=>`<label>${title}<input class="input" name="${name}" type="${type}" value="${e(value)}" ${extra}></label>`;
@@ -273,29 +304,35 @@
             <label class="full"><input type="checkbox" required name="confirm"> ${confirm}</label>
             <button type="submit" class="primary-btn">${title}</button><p role="alert"></p></form></details>`;
         const items=book.finance_items.filter(i=>i.active&&i.mappingReady).map(i=>({...i,name:t(i.name_ar,i.name_en)}));
-        const workItems=items.filter(i=>i.category==='work_amount');
-        const taxes=items.filter(i=>i.details.taxAccountId&&Number(i.details.taxRate)>0).map(i=>({...i,name:i.name+' · '+Number(i.details.taxRate)+'%'}));
-        const linkable=bills.filter(b=>b.status==='Unpaid'&&workItems.some(i=>i.id===b.itemId)&&!cases.some(w=>w.invoiceId===b.id));
-        const invoice=allowed('invoice_create')&&!workItems.length?'<p role="status">'+message('workAmountLiabilityMappingRequired')+'</p>':allowed('invoice_create')?form('invoice',t('إصدار فاتورة عمل أو ربط فاتورة قائمة','Issue or link a work invoice'),
-            select('payerId',t('الشركة الخارجية الدافعة','External payer'),workParties.filter(x=>x.status==='Active').map(x=>({id:x.id,name:waName(x)})))+
-            select('invoiceId',t('ربط فاتورة قائمة أو اتركه فارغاً للإصدار','Existing invoice or blank to issue'),linkable.map(b=>({id:b.id,name:'#'+b.number+' · '+waMoney(b.amount)})),'')+
-            select('itemId',t('بند أمانات العمل','Work liability item'),workItems)+input('reference',t('رقم فاتورة العمل','Work invoice number'))+
-            input('issuedOn',date,'date',now())+money()+
-            select('tax',t('الضريبة المدرجة ضمن الإجمالي','Tax included in gross'),[{id:'none',name:t('دون استبقاء','No retention')},...(ABCentral.actor.roleId==='owner'?taxes:[])])+
-            '<output></output>'+select('attachments',t('مرفقات من مستندات الشركة','Attachments from company documents'),docs,'multiple')+
-            input('notes',t('ملاحظات','Notes'),'text','','maxlength="2000"'),t('راجعت المعاملة الضريبية وعدم تكرار الفاتورة','I verified tax treatment and invoice uniqueness')):'';
+        const taxes=items.filter(i=>i.details.taxAccountId&&Number(i.details.taxRate)>0)
+            .map(i=>({id:i.id,name:t('استبقاء الضريبة','Retain tax')+' '+Number(i.details.taxRate)+'% · '+i.name}));
+        const linkable=bills.filter(b=>b.vehicleId===workVehicle&&b.status==='Unpaid'&&b.itemId===workData.workItemId&&!cases.some(w=>w.invoiceId===b.id));
+        const more=(title,html)=>'<details class="full"><summary>'+title+'</summary><div class="wa-grid">'+html+'</div></details>';
+        const add=workData.canCreatePayer?'<button type="button" class="ghost-btn" data-add-payer>'+t('إضافة شركة دافعة','Add payer')+'</button>':'';
+        const invoice=!workVehicle||!allowed('invoice_create')?'':!workData.workItemId?'<p role="status">'+message('workMappingUnavailable')+'</p>':
+            form('invoice',t('فاتورة مستحقات العمل','Work Amount invoice'),
+            input('payerSearch',t('بحث بالاسم أو رقم الرخصة','Find by name or licence'),'search','','')+
+            select('payerId',t('الشركة الدافعة','Payer'),payerOptions())+add+
+            (linkable.length?more(t('ربط فاتورة قائمة','Link existing invoice'),select('invoiceId',t('الفاتورة','Invoice'),linkable.map(b=>({id:b.id,name:'#'+b.number+' · '+waMoney(b.amount)})),'')):'')+
+            money()+input('issuedOn',date,'date',now())+
+            select('tax',t('المعاملة الضريبية','Tax treatment'),[{id:'none',name:t('دون استبقاء','No retention')},...(ABCentral.actor.roleId==='owner'?taxes:[])])+
+            '<output></output>'+(workData.canUpload?input('proof',t('رفع مستند','Upload document'),'file','','accept="application/pdf,image/jpeg,image/png"'):'')+
+            more(t('ملاحظات ومستندات سابقة','Notes and existing documents'),input('notes',t('ملاحظات','Notes'),'text','','maxlength="2000"')+
+            (docs.length?select('attachments',t('المستندات','Documents'),docs,'multiple'):'')),
+            t('راجعت المعاملة الضريبية وعدم تكرار الفاتورة','I verified tax treatment and invoice uniqueness'));
         const bill=id=>bills.find(x=>x.id===id);
         const link=id=>btn(bill(id)?.readOnly?'work-native':'invoice-details','#'+(bill(id)?.number||'—')+' · '+(bill(id)?waName(bill(id)):''),id);
-        const dues=bills.filter(b=>L.units(b.outstanding)>0n);
-        const dueList=registerTable([t('الفاتورة','Invoice'),t('الاستحقاق','Due'),t('المتبقي','Outstanding'),t('الحالة','Status')],
-            dues.map(b=>[link(b.id),e(b.dueOn),e(WorkspaceUI.formatNumber(b.outstanding)+' '+(b.currency||'AED')),e(label(b.status))]));
+        const dues=bills.filter(b=>L.units(b.outstanding)>0n)
+            .sort((a,b)=>Number(b.vehicleId===workVehicle)-Number(a.vehicleId===workVehicle));
+        const dueList=registerTable([t('الفاتورة','Invoice'),t('المركبة','Vehicle'),t('الاستحقاق','Due'),t('المتبقي','Outstanding'),t('الحالة','Status')],
+            dues.map(b=>[link(b.id),e(carLabel(b.vehicleId)),e(b.dueOn),e(WorkspaceUI.formatNumber(b.outstanding)+' '+(b.currency||'AED')),e(label(b.status))]));
         const targets=dues.filter(b=>b.eligible);
         const banks=book.banks.filter(b=>b.status==='Active');
         const receiptForm=w=>form('receipt',t('سند قبض مستحقات العمل','Work Amount receipt'),
             select('method',t('وسيلة التحصيل','Payment method'),choice(['cash','transfer','cheque']))+
             input('receivedOn',date,'date',now())+input('reference',t('مرجع القبض أو التحويل أو رقم الشيك','Receipt, transfer reference or cheque number'))+money()+
             '<fieldset class="full wa-grid" data-method="transfer" hidden disabled>'+
-            select('operationId',t('تحويل بنكي معتمد','Approved bank receipt'),transfers.map(r=>({id:r.id,name:[banks.find(b=>b.id===r.bank_account_id)?.accountName,r.reference,r.effective_on,waMoney(r.amount)].join(' · ')})))+'</fieldset>'+
+            select('operationId',t('تحويل بنكي معتمد','Approved bank receipt'),transfers.filter(r=>(r.vehicle_id||null)===(w.vehicleId||null)).map(r=>({id:r.id,name:[banks.find(b=>b.id===r.bank_account_id)?.accountName,r.reference,r.effective_on,waMoney(r.amount)].join(' · ')})))+'</fieldset>'+
             '<fieldset class="full wa-grid" data-method="cheque" hidden disabled>'+select('bankAccountId',t('حساب البنك','Bank account'),banks)+
             input('issuedOn',t('تاريخ الشيك','Cheque date'),'date',now())+input('dueOn',t('الاستحقاق','Due date'),'date',now())+'</fieldset>'+
             '<p data-method="cash" hidden>'+t('تسجل النقدية في عهدة المحصل حسب موقع التحصيل.','Cash is posted to collector custody by collection site.')+'</p>',
@@ -314,27 +351,59 @@
                 '<p>'+t('المتاح للتسوية أو الصرف','Available for settlement or payout')+' · '+e(waMoney(r.available))+'</p>'+
                 settlements.filter(s=>s.sourceReceiptId===r.id).map(s=>settlement(s,r)).join('')+
                 (usable&&targets.length&&allowed('collect')&&allowed('settle')?form('settlement',t('تسوية من مستحقات العمل','Work Amount Settlement')+' · RV '+e(r.number),
-                    input('reference',ref)+input('effectiveOn',date,'date',now())+targets.map(b=>'<div>'+link(b.id)+' · '+e(waMoney(b.outstanding))+money(b.id,b.outstanding)+'</div>').join('')+'<output></output>',
+                    input('reference',ref)+input('effectiveOn',date,'date',now())+targets.map(b=>'<div>'+e(carLabel(b.vehicleId))+' '+link(b.id)+' · '+e(waMoney(b.outstanding))+money(b.id,b.outstanding)+'</div>').join('')+'<output></output>',
                     t('أؤكد تخصيص المبالغ من هذا السند دون حركة نقدية','Confirm allocations from this receipt without a cash movement'),r.id):'')+
                 (usable&&allowed('voucher_create')?form('payout',t('إصدار سند صرف للمتبقي','Issue remaining balance voucher')+' · '+e(waMoney(r.available)),
                     input('issuedOn',date,'date',now()),t('يخضع الصرف للاعتماد والتسليم','Payment requires approval and delivery'),r.id):'')+'</article>';
         }
-        return start+invoice+'<h3>'+t('الفواتير القائمة','Outstanding invoices')+'</h3>'+dueList+cases.slice().reverse().map(w=>{
+        return start+invoice+'<h3>'+t('الفواتير القائمة','Outstanding invoices')+' · '+e(workCompany(co))+'</h3>'+dueList+cases.filter(w=>!workVehicle||!w.vehicleId||w.vehicleId===workVehicle).reverse().map(w=>{
             const party=workParties.find(x=>x.id===w.payerId),list=receipts.filter(r=>r.invoiceId===w.invoiceId);
             const sum=k=>waMoney(L.money(list.filter(r=>r.state==='Cleared').reduce((n,r)=>n+L.units(r[k]),0n)));
-            return `<section><h3>${e(w.reference)} · ${e(party?waName(party):'')} ${link(w.invoiceId)}</h3>
+            return `<section><h3>${e(carLabel(w.vehicleId))} · ${e(party?waName(party):'')} ${link(w.invoiceId)}</h3>
                 <p>${e(w.issuedOn)} · ${t('الإجمالي','Gross')} ${e(waMoney(w.amount))} · ${t('ضريبة مدرجة','Included tax')} ${Number(w.taxRate)}% · ${e(waMoney(w.taxAmount))} · ${t('صافي العمل','Net work')} ${e(waMoney(w.net))}</p>
                 <p>${e(w.notes)} ${w.attachments.map((id,i)=>'<a target="_blank" rel="noopener" href="/api/documents/'+encodeURIComponent(id)+'/file">'+e(docs.find(x=>x.id===id)?.name||'#'+(i+1))+'</a>').join(' · ')}</p>
                 <p>${t('المحصّل','Collected')} ${sum('amount')} · ${t('المستبقى','Retained')} ${sum('tax')} · ${t('التسويات','Settled')} ${sum('settled')} · <strong>${t('غير المصروف للعميل','Unpaid to customer')} ${sum('unpaid')}</strong></p>
                 ${allowed('collect')&&Number(bill(w.invoiceId)?.outstanding)>0?receiptForm(w):''}${list.map(receiptRow).join('')}</section>`;
         }).join('')+'</section>';
     }
+    function addWorkPayer(fields,companyId){
+        const required=[['nameAr','الاسم العربي','Arabic name'],['nameEn','الاسم الإنجليزي','English name'],
+            ['licenseNumber','رقم الرخصة','Licence number'],['licenseAuthority','جهة الإصدار','Issuing authority']];
+        const dialog=collectionDialog(t('إضافة شركة دافعة','Add payer')+' · '+workCompany(companyId),
+            '<form class="wa-grid" data-payer>'+required.map(([key,ar,en])=>'<label>'+t(ar,en)+'<input class="input" required maxlength="200" name="'+key+'"></label>').join('')+
+            '<button class="primary-btn" type="submit">'+t('حفظ واختيار','Save and select')+'</button><p role="alert"></p></form>');
+        const form=dialog.querySelector('[data-payer]'),key=crypto.randomUUID();
+        form.onsubmit=async event=>{
+            event.preventDefault();
+            if(form.inert||companyId!==co)return;
+            form.inert=true;
+            try{
+                const payload={companyId,...Object.fromEntries(new FormData(form))};
+                const {id}=await ABCentral.api('contracting-companies','POST',payload,key);
+                if(companyId!==co||!dialog.isConnected)return;
+                workParties.push({...payload,id,status:'Active'});
+                fields.payerSearch.value='';
+                fields.payerId.innerHTML=opts(payerOptions(),id);
+                dialog.close();
+            }catch(err){form.querySelector('[role=alert]').textContent=message(err.message);}
+            finally{form.inert=false;}
+        };
+    }
     function bindWork(){
         const host=document.querySelector('#wa');
         if(!host)return;
         const client=host.querySelector('#wa-client'),search=host.querySelector('#wa-search');
         const scope={companyId:co,customerId:workCustomer},n=epoch;
-        client.onchange=async()=>{workCustomer=client.value;notice='';await load(true);};
+        const picker=host.querySelector('#wa-vehicle');
+        if(picker)picker.onchange=async()=>{
+            const row=workData.vehicles.find(v=>v.id===picker.value);
+            workVehicle=row?.id||'';
+            if(row&&row.companyId!==co){
+                epoch++;co=row.companyId;context=null;drafts={};report=preview=null;bills=[];notice='';
+                await load(true);
+            }else render();
+        };
+        client.onchange=async()=>{workVehicle='';workCustomer=client.value;notice='';await load(true);};
         let seq=0;
         search.oninput=async()=>{
             const token=++seq;
@@ -342,22 +411,25 @@
                 const result=await ABCentral.api('customers?'+new URLSearchParams({limit:100,q:search.value}));
                 if(token!==seq||!host.isConnected)return;
                 const rows=result.rows.filter(x=>x.status==='Active').map(customerOption);
-                if(workData&&!rows.some(x=>x.id===workCustomer))rows.push({id:workCustomer,name:workData.customerName});
+                if(workData&&!rows.some(x=>x.id===workCustomer))rows.push(workClient());
                 client.innerHTML=opts(rows,workCustomer);
             }catch(err){host.querySelector('[role=alert]').textContent=message(err.message);}
         };
         if(!workData)return;
-        const {receipts,bills,transfers}=workData;
+        const {receipts,bills:workBills,transfers}=workData;
         for(const form of host.querySelectorAll('form[data-wa]')){
             const fields=form.elements,action=form.dataset.wa,id=form.dataset.id;
             const source=receipts.find(x=>x.id===id),output=form.querySelector('output');
-            const lines=()=>bills.filter(b=>fields[b.id]?.value).map(b=>({invoiceId:b.id,amount:fields[b.id].value}));
+            const lines=()=>workBills.filter(b=>fields[b.id]?.value).map(b=>({invoiceId:b.id,amount:fields[b.id].value}));
             if(action==='invoice'){
-                fields.invoiceId.onchange=()=>{
-                    const b=bills.find(x=>x.id===fields.invoiceId.value);
-                    for(const key of ['itemId','issuedOn','amount']){
+                fields.payerSearch.oninput=()=>{fields.payerId.innerHTML=opts(payerOptions(fields.payerSearch.value),fields.payerId.value);};
+                const add=form.querySelector('[data-add-payer]');
+                if(add)add.onclick=()=>addWorkPayer(fields,scope.companyId);
+                if(fields.invoiceId)fields.invoiceId.onchange=()=>{
+                    const b=workBills.find(x=>x.id===fields.invoiceId.value);
+                    for(const key of ['issuedOn','amount']){
                         fields[key].disabled=!!b;
-                        fields[key].value=b?b[key]:key==='issuedOn'?now():'';
+                        fields[key].value=b?(key==='amount'?Number(b.amount):b[key]):key==='issuedOn'?now():'';
                     }
                     form.oninput();
                 };
@@ -401,9 +473,15 @@
                 const fd=new FormData(form),v=Object.fromEntries(fd);
                 const data={...scope,confirm:true};
                 try{
-                    if(action==='invoice')Object.assign(data,{payerId:v.payerId,itemId:fields.itemId.value,reference:v.reference,amount:fields.amount.value,
-                        issuedOn:fields.issuedOn.value,invoiceId:v.invoiceId||undefined,attachments:fd.getAll('attachments').filter(Boolean),notes:v.notes,
+                    if(action==='invoice'){
+                        const attachments=fd.getAll('attachments').filter(Boolean);
+                        const vehicleId=workVehicle;
+                        if(v.proof?.size)attachments.push(await uploadWorkProof(v.proof,scope.companyId,fields.issuedOn.value));
+                        if(n!==epoch||!host.isConnected||workVehicle!==vehicleId||scope.customerId!==workCustomer)return;
+                        Object.assign(data,{payerId:v.payerId,vehicleId,amount:fields.amount.value,
+                        issuedOn:fields.issuedOn.value,invoiceId:v.invoiceId||undefined,attachments,notes:v.notes,
                         retainTax:v.tax!=='none',taxItemId:v.tax==='none'?undefined:v.tax});
+                    }
                     if(action==='receipt'){
                         delete data.confirm;
                         Object.assign(data,{invoiceId:id,confirmed:true,receivedOn:v.receivedOn,amount:v.amount,reference:v.reference,method:v.method,
@@ -699,7 +777,7 @@
             return `<section class="content-panel"><h2>${t('الإدارة المالية', 'Financial management')}</h2><p>${message('ledgerSchemaPending')}</p></section>`;
         if (!book)
             return `<section class="content-panel"><p role="alert">${e(notice || t('لا توجد شركة مفوضة', 'No authorized company'))}</p></section>`;
-        const registerContent=body();return `<section class="content-panel ld-section"><h2>${t('الإدارة المالية والتحصيل والخزينة', 'Finance, collections and treasury')}</h2><div class="fw-actions"><label>${t('الشركة القانونية', 'Legal company')}<select class="input" id="ld-company">${opts(cap.companies.map(company=>({...company,name:[t(company.arabicName||company.englishName,company.englishName||company.arabicName),company.tradeLicenseNumber].filter(Boolean).join(' — ')})), co)}</select></label>${btn('reload', t('تحديث', 'Refresh'))}</div>${renderNavigation()}<p id="ld-notice" role="status" aria-live="polite">${e(notice)}</p>${registerContent.includes('data-ft-table')?FinancialTables.search(registerScope()):''}<div id="ld-body">${registerContent}</div><div id="ld-dialog"></div></section>`;
+        const registerContent=body();return `<section class="content-panel ld-section"><h2>${t('الإدارة المالية والتحصيل والخزينة', 'Finance, collections and treasury')}</h2><div class="fw-actions" ${tab==='work'?'hidden':''}><label>${t('الشركة القانونية', 'Legal company')}<select class="input" id="ld-company">${opts(cap.companies.map(company=>({...company,name:[t(company.arabicName||company.englishName,company.englishName||company.arabicName),company.tradeLicenseNumber].filter(Boolean).join(' — ')})), co)}</select></label>${btn('reload', t('تحديث', 'Refresh'))}</div>${renderNavigation()}<p id="ld-notice" role="status" aria-live="polite">${e(notice)}</p>${registerContent.includes('data-ft-table')?FinancialTables.search(registerScope()):''}<div id="ld-body">${registerContent}</div><div id="ld-dialog"></div></section>`;
     }
     function dialog(title, key, fields, extra = '') { document.querySelector('#ld-dialog').innerHTML = '<h3>' + e(title) + '</h3>' + form(key, title, fields, undefined, null, extra).replace('<details class="ld-form-section"', '<details open class="ld-form-section"'); bindForms(); document.querySelector('#ld-dialog').scrollIntoView({ block: 'nearest' }); }
     const serialize = form => {
@@ -2130,7 +2208,7 @@
         });
         document.getElementById('ld-company')?.addEventListener('change', async (ev) => {
             if(manual().values&&!manual().uncertain&&!manual().saving)delete manual().values.vehicleId;
-            workCustomer='';workData=null;epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
+            workVehicle='';workCustomer='';workData=null;epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
         FinancialTables.bind(document.querySelector(".ld-section"),bindRegisterActions);
         bindForms();
         if(tab==='work')bindWork();
@@ -2293,7 +2371,7 @@
     }
     root.LedgerUI = {openWork:async(companyId,customerId)=>{
         if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor.id;}
-        context=null;co=companyId;workCustomer=customerId;tab='work';app.state.currentPage='financialManagement';await load(true);
+        context=null;co=companyId;workVehicle='';workCustomer=customerId;tab='work';app.state.currentPage='financialManagement';await load(true);
     },bindCashSite,openCashFund,openAgentInvoice:async(context)=>{
         let row;
         try{row=await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id}));}
