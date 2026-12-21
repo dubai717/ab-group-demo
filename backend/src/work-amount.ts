@@ -25,9 +25,13 @@ const settle=scope.extend({receiptId:id,invoiceId:id,effectiveOn:date,reference:
 const cancel=scope.extend({settlementId:id,effectiveOn:date,reason:ref,confirm:z.literal(true)});
 const normalized=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
 const lock=(c:any,key:string)=>c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
+export async function workAvailable(c:any){
+ return !!(await c.query("select to_regclass('ab.contracting_companies') ok")).rows[0].ok;
+}
 async function access(c:any,m:any,d:any){
  company(m,d.companyId);need(m,'view',d.companyId);
  requireOk(L.canOpen('work',ledgerRights(m,d.companyId))&&contractingRight(m,'view',d.companyId),403,'denied');
+ requireOk(await workAvailable(c),503,'contractingMigrationPending');
  await customer(c,m,d.customerId,d.companyId);
 }
 async function mapping(c:any,cipher:any,m:any,co:string,key:string){

@@ -27,7 +27,11 @@ try{
  await p.locator('.stats-grid').waitFor();
  await p.click('[data-page=financialManagement]');
  await p.locator('#ld-company').selectOption(f.co1);
- await p.click('[data-ld=tab][data-id=work]');
+ const button=p.locator('.ld-navigation-group [data-id=collect] + [data-id=work]');
+ await button.waitFor();
+ assert.equal(await p.locator('.ld-navigation [data-id=work]').count(),1);
+ assert.match(await button.innerText(),/مستحقات العمل/);
+ await button.click();
  await p.selectOption('#wa-client',f.client!);
  async function send(action:string,values:Record<string,string>){
   const form=p.locator('[data-wa='+action+']');
