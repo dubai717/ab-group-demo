@@ -7,10 +7,10 @@
     const manual = () => { if (!invoiceDrafts.has(co)) invoiceDrafts.set(co, {}); return invoiceDrafts.get(co); };
     const collectionScreens=new Map();
     const t = (a, b) => getLocale() === 'ar' ? a : b, e = x => WorkspaceUI.esc(x ?? ''), now = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date()), L = LedgerPolicy;
-    const labels = { receivables:['مستحقات العملاء','Customer receivables'], dashboard: ['الرقابة المالية', 'Financial control'], invoices: ['الفواتير', 'Invoices'], collect: ['تنظيم التحصيل', 'Organize collection'], custody: ['العهد والتسليم', 'Custody & handover'], deposits: ['الإيداعات', 'Deposits'], vouchers: ['سندات الصرف المعلقة', 'Pending payment vouchers'], funds: ['الصناديق والنثريات', 'Funds & petty cash'], cards: ['بطاقات الائتمان', 'Credit cards'], journals: ['القيود', 'Journals'], reports: ['القوائم والتقارير', 'Statements & reports'], work: ['Work Amount', 'Work Amount'], intercompany: ['التحويلات بين الشركات', 'Intercompany transfers'], reconciliation: ['المطابقة البنكية والبطاقات', 'Bank/card reconciliation'], setup: ['دليل الحسابات والبنود', 'Accounts & financial items'], import: ['استيراد المستندات المحاسبية', 'Accounting document import'], closing: ['الإغلاق المالي', 'Financial closing'] };
+    const labels = { receivables:['مستحقات العملاء','Customer receivables'], dashboard: ['الرقابة المالية', 'Financial control'], invoices: ['الفواتير', 'Invoices'], collect: ['تنظيم التحصيل', 'Organize collection'], custody: ['العهد والتسليم', 'Custody & handover'], deposits: ['الإيداعات', 'Deposits'], vouchers: ['سندات الصرف المعلقة', 'Pending payment vouchers'], funds: ['الصناديق والنثريات', 'Funds & petty cash'], cards: ['بطاقات الائتمان', 'Credit cards'], journals: ['القيود', 'Journals'], reports: ['القوائم والتقارير', 'Statements & reports'], work: ['مستحقات العمل — Work Amount', 'Work Amount'], intercompany: ['التحويلات بين الشركات', 'Intercompany transfers'], reconciliation: ['المطابقة البنكية والبطاقات', 'Bank/card reconciliation'], setup: ['دليل الحسابات والبنود', 'Accounts & financial items'], import: ['استيراد المستندات المحاسبية', 'Accounting document import'], closing: ['الإغلاق المالي', 'Financial closing'] };
     Object.assign(labels,FinancialPackageUI.names);
     const navigationGroups = [
-        { titles: ['الفوترة', 'Billing'], tabs: ['invoices', 'collect', 'vouchers', 'custody', 'deposits', 'intercompany'] },
+        { titles: ['الفوترة', 'Billing'], tabs: ['invoices', 'collect', 'work', 'vouchers', 'custody', 'deposits', 'intercompany'] },
         { titles: ['الرقابة', 'Control'], tabs: ['dashboard', 'funds', 'cards', 'reconciliation', 'closing'] },
         { titles: ['التقارير', 'Reports'], tabs: ['reports', 'receivables', 'cost-centres', 'documents'] },
         { titles: ['الإعدادات المحاسبية', 'Accounting settings'], tabs: ['setup', 'journals', 'taxes', 'priorities', 'import'] },
@@ -49,6 +49,9 @@
         idempotencyConflict:['سبق استخدام مرجع هذه المحاولة لبيانات مختلفة. افتح سجل الفواتير للتحقق.','This attempt reference already belongs to different data. Check the invoice register.']
     });
     Object.assign(errors,{
+        workReceiptRequired:['استخدم سند القبض من شاشة مستحقات العمل','Use the receipt form under Work Amount'],
+        workReversalRequired:['اعكس التسويات المرتبطة أولاً','Reverse linked settlements first'],
+        workAmountLiabilityMappingRequired:['يلزم بند أمانات عمل مرتبط بحساب التزام للعميل','Map a work item to a customer liability'],
         refundLiabilityRequired:['اربط البند بحساب أمانات واحد للعميل دون ضريبة تلقائية.','Use a single customer liability account without automatic tax.'],
         refundUnavailable:['تحقق من تحصيل السند ورصيده وعدم صرفه سابقاً.','Check receipt clearance, balance and prior payouts.'],
         refundDeliveryRequired:['وثّق تسليم الشيك للعميل قبل تأكيد الصرف.','Record delivery before bank settlement.'],
@@ -141,7 +144,7 @@
                 if (!context && preserveTab!==true && cap.companies.some(c => c.id === p.companyId)) {
                     co = p.companyId;
                     if (labels[p.tab])
-                        tab = p.tab==='work'?'collect':['compliance','entitlements'].includes(p.tab)?'setup':p.tab;
+                        tab = ['compliance','entitlements'].includes(p.tab)?'setup':p.tab;
                 }
             }
             if (!co || !cap.companies.some(c => c.id === co))
@@ -150,6 +153,7 @@
                 const nextBook=await api('workbench?companyId='+co);
                 const fullView=nextBook.rights.includes('ledger_view');
                 if(fullView)nextBook.package=await api('package/state?companyId='+co);
+                if(tab==='work'&&!nextBook.workAllowed)tab='invoices';
                 if(!canOpen(tab,right=>nextBook.rights.includes('ledger_'+right))){
                     tab=navigationGroups.flatMap(group=>group.tabs).find(key=>canOpen(key,right=>nextBook.rights.includes('ledger_'+right)));
                     report=null;
@@ -157,6 +161,13 @@
                 if(tab==='vouchers')nextBook.pv=await api('vouchers/register');
                 if(tab==='funds'&&ABCentral.actor.roleId==='owner')nextBook.groupCashFunds=await api('funds/group-defaults');
                 if(fullView)await references();
+                if(tab==='work'){
+                    const parties=await ABCentral.api('contracting-companies');
+                    const data=workCustomer?await api('work-amount?'+new URLSearchParams({companyId:co,customerId:workCustomer})):null;
+                    if(n!==epoch)return;
+                    workParties=parties.rows.filter(x=>x.companyId===co);
+                    workData=data;
+                }
                 if (fullView&&(context || tab === 'invoices'))
                     bills = (await api('invoices?' + new URLSearchParams({ companyId: co, ...(context?.customerId ? { customerId: context.customerId } : {}), ...(context?.vehicleId ? { vehicleId: context.vehicleId } : {}) }))).rows;
                 if (tab === 'collect')
@@ -177,7 +188,7 @@
             }
         }
     }
-    function reset() { pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
+    function reset() { workCustomer='';workData=null;workParties=[]; pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
     function depositValues(heads,rows){
         return rows.map(row=>'<dl class="deposit-values">'+row.map((value,i)=>
@@ -237,7 +248,182 @@
         if(co!==companyId||!form.isConnected)throw Error('staleSession');
         return {companyId,bankAccountId:bank.id,currency:bank.currency,documentVersionId,amount:d.amount,effectiveOn:d.effectiveOn,reference:d.reference};
     }
+    let workCustomer='',workData=null,workParties=[];
+    const waMoney=x=>WorkspaceUI.formatNumber(x)+' AED';
+    const waName=x=>t(x.nameAr,x.nameEn)||x.nameAr||x.nameEn;
+    function workDues(){
+        if(!canOpen('work'))return '';
+        const rows=(book.refunds||[]).filter(x=>x.work&&x.state==='Cleared'&&x.status!=='Paid'&&L.units(x.amount)>0n);
+        return rows.length?'<h3>'+t('مستحقات العمل غير المصروفة','Unpaid work proceeds')+'</h3>'+
+            rows.map(x=>btn('work-customer',x.customer+' · RV '+x.number+' · '+waMoney(x.amount),x.customerId)).join(''):'';
+    }
+    function workBody(){
+        const rows=customers.filter(x=>x.status==='Active').map(customerOption);
+        if(workData&&!rows.some(r=>r.id===workCustomer))rows.push({id:workCustomer,name:workData.customerName});
+        const start=`<section id="wa"><h3>${label('work')}</h3><div class="wa-grid">
+            <label>${t('البحث عن عميل','Find customer')}<input type="search" class="input" id="wa-search"></label>
+            <label>${t('العميل','Customer')}<select class="input" id="wa-client">${opts(rows,workCustomer)}</select></label></div><p role="alert"></p>`;
+        if(!workData)return start+'</section>';
+        const {cases,receipts,bills,settlements,transfers}=workData;
+        const amount=t('المبلغ بالدرهم','Amount (AED)'),ref=t('المرجع','Reference'),date=t('التاريخ','Date');
+        const input=(name,title,type='text',value='',extra='required')=>`<label>${title}<input class="input" name="${name}" type="${type}" value="${e(value)}" ${extra}></label>`;
+        const money=(name='amount',max)=>input(name,amount,'number','','min="0.01" step="0.01" '+(max?'max="'+e(max)+'"':'required'));
+        const select=(name,title,list,extra='required')=>`<label>${title}<select class="input" name="${name}" ${extra}>${opts(list)}</select></label>`;
+        const form=(action,title,fields,confirm,id='')=>`<details><summary>${title}</summary><form class="wa-grid" data-wa="${action}" data-id="${e(id)}">${fields}
+            <label class="full"><input type="checkbox" required name="confirm"> ${confirm}</label>
+            <button type="submit" class="primary-btn">${title}</button><p role="alert"></p></form></details>`;
+        const items=book.finance_items.filter(i=>i.active&&i.mappingReady).map(i=>({...i,name:t(i.name_ar,i.name_en)}));
+        const workItems=items.filter(i=>i.category==='work_amount');
+        const taxes=items.filter(i=>i.details.taxAccountId&&Number(i.details.taxRate)>0).map(i=>({...i,name:i.name+' · '+Number(i.details.taxRate)+'%'}));
+        const linkable=bills.filter(b=>b.status==='Unpaid'&&workItems.some(i=>i.id===b.itemId)&&!cases.some(w=>w.invoiceId===b.id));
+        const invoice=allowed('invoice_create')&&!workItems.length?'<p role="status">'+message('workAmountLiabilityMappingRequired')+'</p>':allowed('invoice_create')?form('invoice',t('إصدار فاتورة عمل أو ربط فاتورة قائمة','Issue or link a work invoice'),
+            select('payerId',t('الشركة الخارجية الدافعة','External payer'),workParties.filter(x=>x.status==='Active').map(x=>({id:x.id,name:waName(x)})))+
+            select('invoiceId',t('ربط فاتورة قائمة أو اتركه فارغاً للإصدار','Existing invoice or blank to issue'),linkable.map(b=>({id:b.id,name:'#'+b.number+' · '+waMoney(b.amount)})),'')+
+            select('itemId',t('بند أمانات العمل','Work liability item'),workItems)+input('reference',t('رقم فاتورة العمل','Work invoice number'))+
+            input('issuedOn',date,'date',now())+money()+
+            select('tax',t('الضريبة المدرجة ضمن الإجمالي','Tax included in gross'),[{id:'none',name:t('دون استبقاء','No retention')},...(ABCentral.actor.roleId==='owner'?taxes:[])])+
+            '<output></output>'+select('attachments',t('مرفقات من مستندات الشركة','Attachments from company documents'),docs,'multiple')+
+            input('notes',t('ملاحظات','Notes'),'text','','maxlength="2000"'),t('راجعت المعاملة الضريبية وعدم تكرار الفاتورة','I verified tax treatment and invoice uniqueness')):'';
+        const bill=id=>bills.find(x=>x.id===id);
+        const link=id=>btn(bill(id)?.readOnly?'work-native':'invoice-details','#'+(bill(id)?.number||'—')+' · '+(bill(id)?waName(bill(id)):''),id);
+        const dues=bills.filter(b=>L.units(b.outstanding)>0n);
+        const dueList=registerTable([t('الفاتورة','Invoice'),t('الاستحقاق','Due'),t('المتبقي','Outstanding'),t('الحالة','Status')],
+            dues.map(b=>[link(b.id),e(b.dueOn),e(WorkspaceUI.formatNumber(b.outstanding)+' '+(b.currency||'AED')),e(label(b.status))]));
+        const targets=dues.filter(b=>b.eligible);
+        const banks=book.banks.filter(b=>b.status==='Active');
+        const receiptForm=w=>form('receipt',t('سند قبض مستحقات العمل','Work Amount receipt'),
+            select('method',t('وسيلة التحصيل','Payment method'),choice(['cash','transfer','cheque']))+
+            input('receivedOn',date,'date',now())+input('reference',t('مرجع القبض أو التحويل أو رقم الشيك','Receipt, transfer reference or cheque number'))+money()+
+            '<fieldset class="full wa-grid" data-method="transfer" hidden disabled>'+
+            select('operationId',t('تحويل بنكي معتمد','Approved bank receipt'),transfers.map(r=>({id:r.id,name:[banks.find(b=>b.id===r.bank_account_id)?.accountName,r.reference,r.effective_on,waMoney(r.amount)].join(' · ')})))+'</fieldset>'+
+            '<fieldset class="full wa-grid" data-method="cheque" hidden disabled>'+select('bankAccountId',t('حساب البنك','Bank account'),banks)+
+            input('issuedOn',t('تاريخ الشيك','Cheque date'),'date',now())+input('dueOn',t('الاستحقاق','Due date'),'date',now())+'</fieldset>'+
+            '<p data-method="cash" hidden>'+t('تسجل النقدية في عهدة المحصل حسب موقع التحصيل.','Cash is posted to collector custody by collection site.')+'</p>',
+            t('أؤكد الاستلام الفعلي. الشيك معلّق حتى التحصيل.','I confirm receipt. Cheques remain pending until cleared.'),w.invoiceId);
+        const rv=r=>btn('work-rv','RV '+r.number,r.id);
+        const pv=r=>r.voucherId?btn('work-pv','PV '+r.voucherNumber+' · '+label(r.voucherState),r.voucherId):'';
+        const settlement=(s,r)=>`<details><summary>${e(s.documentNumber)} · ${t('تسوية من مستحقات العمل','Work Amount Settlement')} · ${e(waMoney(s.amount))} ${s.voided?t('معكوسة','Reversed'):''}</summary>
+            <p>${e(cap.companies.find(x=>x.id===co)?.englishName)} · ${e(workData.customerName)} · ${e(s.effectiveOn)} · ${e(s.reference)} ${link(s.workInvoiceId)} ${rv(r)} ${s.voucherId?pv(r):''}</p>
+            ${s.lines.map(x=>'<p>'+link(x.targetInvoiceId)+' · '+e(waMoney(x.amount))+'</p>').join('')}
+            ${!s.voided&&['settle','journal_approve','invoice_correct'].every(allowed)?form('reverse',t('عكس التسوية','Reverse settlement'),
+                input('effectiveOn',date,'date',now())+input('reason',t('سبب العكس','Reversal reason')),t('تأكيد العكس','Confirm reversal'),s.settlementId):''}</details>`;
+        function receiptRow(r){
+            const usable=L.units(r.available)>0n;
+            return '<article><p>'+rv(r)+' · '+e([r.reference,r.date,label(r.method),label(r.state),waMoney(r.amount)].join(' · '))+' '+pv(r)+
+                (r.chequeId&&r.state==='Pending'&&book.receipts.some(b=>b.id===r.id)?btn('cheque-resolve',t('معالجة الشيك','Resolve cheque'),r.id):'')+'</p>'+
+                '<p>'+t('المتاح للتسوية أو الصرف','Available for settlement or payout')+' · '+e(waMoney(r.available))+'</p>'+
+                settlements.filter(s=>s.sourceReceiptId===r.id).map(s=>settlement(s,r)).join('')+
+                (usable&&targets.length&&allowed('collect')&&allowed('settle')?form('settlement',t('تسوية من مستحقات العمل','Work Amount Settlement')+' · RV '+e(r.number),
+                    input('reference',ref)+input('effectiveOn',date,'date',now())+targets.map(b=>'<div>'+link(b.id)+' · '+e(waMoney(b.outstanding))+money(b.id,b.outstanding)+'</div>').join('')+'<output></output>',
+                    t('أؤكد تخصيص المبالغ من هذا السند دون حركة نقدية','Confirm allocations from this receipt without a cash movement'),r.id):'')+
+                (usable&&allowed('voucher_create')?form('payout',t('إصدار سند صرف للمتبقي','Issue remaining balance voucher')+' · '+e(waMoney(r.available)),
+                    input('issuedOn',date,'date',now()),t('يخضع الصرف للاعتماد والتسليم','Payment requires approval and delivery'),r.id):'')+'</article>';
+        }
+        return start+invoice+'<h3>'+t('الفواتير القائمة','Outstanding invoices')+'</h3>'+dueList+cases.slice().reverse().map(w=>{
+            const party=workParties.find(x=>x.id===w.payerId),list=receipts.filter(r=>r.invoiceId===w.invoiceId);
+            const sum=k=>waMoney(L.money(list.filter(r=>r.state==='Cleared').reduce((n,r)=>n+L.units(r[k]),0n)));
+            return `<section><h3>${e(w.reference)} · ${e(party?waName(party):'')} ${link(w.invoiceId)}</h3>
+                <p>${e(w.issuedOn)} · ${t('الإجمالي','Gross')} ${e(waMoney(w.amount))} · ${t('ضريبة مدرجة','Included tax')} ${Number(w.taxRate)}% · ${e(waMoney(w.taxAmount))} · ${t('صافي العمل','Net work')} ${e(waMoney(w.net))}</p>
+                <p>${e(w.notes)} ${w.attachments.map((id,i)=>'<a target="_blank" rel="noopener" href="/api/documents/'+encodeURIComponent(id)+'/file">'+e(docs.find(x=>x.id===id)?.name||'#'+(i+1))+'</a>').join(' · ')}</p>
+                <p>${t('المحصّل','Collected')} ${sum('amount')} · ${t('المستبقى','Retained')} ${sum('tax')} · ${t('التسويات','Settled')} ${sum('settled')} · <strong>${t('غير المصروف للعميل','Unpaid to customer')} ${sum('unpaid')}</strong></p>
+                ${allowed('collect')&&Number(bill(w.invoiceId)?.outstanding)>0?receiptForm(w):''}${list.map(receiptRow).join('')}</section>`;
+        }).join('')+'</section>';
+    }
+    function bindWork(){
+        const host=document.querySelector('#wa');
+        if(!host)return;
+        const client=host.querySelector('#wa-client'),search=host.querySelector('#wa-search');
+        const scope={companyId:co,customerId:workCustomer},n=epoch;
+        client.onchange=async()=>{workCustomer=client.value;notice='';await load(true);};
+        let seq=0;
+        search.oninput=async()=>{
+            const token=++seq;
+            try{
+                const result=await ABCentral.api('customers?'+new URLSearchParams({limit:100,q:search.value}));
+                if(token!==seq||!host.isConnected)return;
+                const rows=result.rows.filter(x=>x.status==='Active').map(customerOption);
+                if(workData&&!rows.some(x=>x.id===workCustomer))rows.push({id:workCustomer,name:workData.customerName});
+                client.innerHTML=opts(rows,workCustomer);
+            }catch(err){host.querySelector('[role=alert]').textContent=message(err.message);}
+        };
+        if(!workData)return;
+        const {receipts,bills,transfers}=workData;
+        for(const form of host.querySelectorAll('form[data-wa]')){
+            const fields=form.elements,action=form.dataset.wa,id=form.dataset.id;
+            const source=receipts.find(x=>x.id===id),output=form.querySelector('output');
+            const lines=()=>bills.filter(b=>fields[b.id]?.value).map(b=>({invoiceId:b.id,amount:fields[b.id].value}));
+            if(action==='invoice'){
+                fields.invoiceId.onchange=()=>{
+                    const b=bills.find(x=>x.id===fields.invoiceId.value);
+                    for(const key of ['itemId','issuedOn','amount']){
+                        fields[key].disabled=!!b;
+                        fields[key].value=b?b[key]:key==='issuedOn'?now():'';
+                    }
+                    form.oninput();
+                };
+                form.oninput=()=>{
+                    const item=book.finance_items.find(x=>x.id===fields.tax.value);
+                    const gross=Number(fields.amount.value),rate=Number(item?.details.taxRate||0);
+                    const tax=Math.round(gross*100*rate/(100+rate))/100;
+                    output.textContent=t('الضريبة','Tax')+' '+tax.toFixed(2)+' · '+t('الصافي','Net')+' '+(gross-tax).toFixed(2);
+                };
+            }
+            if(action==='settlement')form.oninput=()=>{
+                try{output.textContent=t('الإجمالي','Total')+' '+waMoney(L.money(lines().reduce((v,x)=>v+L.units(x.amount),0n)));}
+                catch{output.textContent='';}
+            };
+            if(action==='receipt'){
+                bindCashSite(form,co);
+                fields.method.onchange=()=>{
+                    for(const group of form.querySelectorAll('[data-method]')){
+                        group.hidden=group.disabled=group.dataset.method!==fields.method.value;
+                        for(const el of group.querySelectorAll('input,select')){el.disabled=group.hidden;el.required=!group.hidden;}
+                    }
+                    for(const key of ['amount','reference','receivedOn']){
+                        fields[key].readOnly=fields.method.value==='transfer';
+                        fields[key].value=key==='receivedOn'?now():'';
+                    }
+                    fields.operationId.value='';
+                    if(fields.siteId)fields.siteId.closest('label').hidden=fields.method.value!=='cash';
+                };
+                fields.method.onchange();
+                fields.operationId.onchange=()=>{
+                    const row=transfers.find(x=>x.id===fields.operationId.value);
+                    fields.amount.value=row?Number(row.amount):'';
+                    fields.reference.value=row?.reference||'';
+                    fields.receivedOn.value=row?.effective_on||'';
+                };
+            }
+            form.onsubmit=async ev=>{
+                ev.preventDefault();
+                if(n!==epoch||busy||form.inert||!host.isConnected||!fields.confirm.checked)return;
+                form.inert=true;
+                const fd=new FormData(form),v=Object.fromEntries(fd);
+                const data={...scope,confirm:true};
+                try{
+                    if(action==='invoice')Object.assign(data,{payerId:v.payerId,itemId:fields.itemId.value,reference:v.reference,amount:fields.amount.value,
+                        issuedOn:fields.issuedOn.value,invoiceId:v.invoiceId||undefined,attachments:fd.getAll('attachments').filter(Boolean),notes:v.notes,
+                        retainTax:v.tax!=='none',taxItemId:v.tax==='none'?undefined:v.tax});
+                    if(action==='receipt'){
+                        delete data.confirm;
+                        Object.assign(data,{invoiceId:id,confirmed:true,receivedOn:v.receivedOn,amount:v.amount,reference:v.reference,method:v.method,
+                            operationId:v.operationId||undefined,siteId:v.method==='cash'&&v.siteId||undefined,
+                            cheque:v.method==='cheque'?{bankAccountId:v.bankAccountId,issuedOn:v.issuedOn,dueOn:v.dueOn}:undefined});
+                    }
+                    if(action==='settlement')Object.assign(data,{invoiceId:source.invoiceId,receiptId:id,reference:v.reference,
+                        effectiveOn:v.effectiveOn,lines:lines(),expectedBalance:source.available});
+                    if(action==='reverse')Object.assign(data,{settlementId:id,effectiveOn:v.effectiveOn,reason:v.reason});
+                    if(action==='payout')await api('vouchers/refund','POST',{companyId:co,receiptId:id,amount:source.available,issuedOn:v.issuedOn},crypto.randomUUID());
+                    else await api('work-amount/'+action,'POST',data,crypto.randomUUID());
+                    notice=t('تم حفظ العملية وتحديث الرصيد','Transaction saved and balance updated');
+                    await load(true);
+                }catch(err){form.querySelector('[role=alert]').textContent=message(err.message);}
+                finally{form.inert=false;}
+            };
+        }
+    }
     function body() {
+        if(tab==='work')return workBody();
         const packageBody=FinancialPackageUI.body(tab,packageContext());if(packageBody!==null)return packageBody;
         const items = book.finance_items, accounts = accountOptions();
         if (tab === 'dashboard')
@@ -245,7 +431,7 @@
         if (tab === 'invoices')
             return invoiceSuccess() + form('invoice', t('إنشاء فاتورة', 'Create invoice'), [...manualInvoiceFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('externalReference', 'مرجع المستند الخارجي (اختياري)', 'External document reference (optional)', 'text', '', null, false), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber', 'customerNumber', 'customerName', 'vehicleLabel', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => (r.id===manual().saved?.id?'<span data-new-invoice></span>':'') +
                 btn('invoice-details',t('فتح الفاتورة','Open invoice'),r.id) + (allowed('invoice_correct')?btn('invoice-correct', t('تصحيح دون حذف', 'Correct without deleting'), r.id):'')) + form('adopt', t('تصنيف فاتورة مركبة قائمة في الدفتر (غير مسددة وغير معدلة)', 'Classify existing vehicle invoice (unpaid/unadjusted)'), [f('invoiceId', 'مرجع الفاتورة القائمة', 'Existing invoice reference'), ...itemFields(), f('issuedOn', 'تاريخ التصنيف المحاسبي', 'Accounting classification date', 'date', now()), f('confirmHistoricalClassification', 'تأكيد مراجعة التصنيف', 'Confirm classification review', 'checkbox', false)], undefined, 'journal_approve');
-        if(tab==='receivables')return ReceivablesUI.body();
+        if(tab==='receivables')return workDues()+ReceivablesUI.body();
         if(tab==='collect'){
             return collectionRegister('collect')+btn('collection-work',t('متابعات التحصيل','Collection follow-ups'))+
                 (allowed('collect')?btn('credit-apply',t('تطبيق رصيد دائن سابق','Apply existing credit')):'') + table(book.receipts, ['receipt_number', 'kind', 'amount', 'currency', 'payment_state'], r => r.payment_state === 'Pending' && r.kind==='cheque' ? btn('cheque-resolve', t('تأكيد التحصيل / الارتجاع', 'Confirm clearing / return'), r.id) : '');
@@ -486,7 +672,7 @@
     function setup() { const a = defs(), charts = accountOptions(); return groupSetup(a)+form('config-bank',t('بنك الإيداع لهذه الشركة','Deposit bank for this company'),[
         f('depositBankAccountId','حساب الإيداع المعتمد (اختياري)','Approved deposit account (optional)','select',book.config.depositBankAccountId||'',book.banks,false)
     ],t('حفظ بنك الشركة','Save company bank'),'configure')+form('account', t('حساب عام للمجموعة أو حساب خاص للشركة', 'Group account or company-specific account'), [...(ABCentral.actor.roleId==='owner'?[f('scope','نطاق الحساب','Account scope','select','group',[{id:'group',name:t('المجموعة','Group')},{id:'company',name:t('الشركة فقط','Company only')}])]:[]),f('code', 'الرمز', 'Code'), f('nameAr', 'الاسم العربي', 'Arabic name'), f('nameEn', 'الاسم الإنجليزي', 'English name'), f('kind', 'الطبيعة', 'Nature', 'select', 'asset', choice(['asset', 'liability', 'equity', 'income', 'expense'])), f('parentId', 'حساب رئيسي (اختياري)', 'Parent (optional)', 'select', '', a, false), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('bankAccountId', 'ربط حساب بنكي (اختياري)', 'Map existing bank (optional)', 'select', '', book.banks, false), f('eliminate', 'حساب متبادل بين الشركات', 'Intercompany elimination account', 'checkbox', false)], undefined, 'account_manage') + form('config', t('استثناء العهدة والتقويم للشركة', 'Company custody and calendar exception'), [f('currency', 'العملة', 'Currency', 'text', 'AED'), f('custodyAccountId', 'حساب عهدة النقد', 'Cash custody account', 'select', book.config.custodyAccountId || '', charts), f('chequeTransitAccountId', 'حساب الشيكات قيد التحصيل', 'Cheque transit account', 'select', book.config.chequeTransitAccountId || '', charts), f('customerCreditAccountId', 'أمانات وأرصدة العملاء الدائنة', 'Customer credit/liability', 'select', book.config.customerCreditAccountId || '', charts), f('automaticFinanceJobs', 'تمكين الجدولة للشركة بعد تفعيل عامل الخادم', 'Enable company scheduling after server worker activation', 'checkbox', book.config.automaticFinanceJobs || false), f('depositDays', 'مهلة الإيداع بأيام العمل', 'Deposit working days', 'number', book.config.depositDays || 1), f('workdays','أيام العمل (0 الأحد إلى 6 السبت)','Workdays (0 Sunday to 6 Saturday)','text',(book.config.workdays||[1,2,3,4,5]).join(',')), f('holidays', 'العطلات: تاريخ واحد في كل سطر', 'Holidays: one date per line', 'textarea', (book.config.holidays || []).join('\n'), null, false)], undefined, 'configure'); }
-    const canOpen = (key, has = allowed) => L.canOpen(key,has);
+    const canOpen = (key, has = allowed) => (key!=='work'||book?.workAllowed!==false)&&L.canOpen(key,has);
     function renderNavigation() {
         return `<nav class="ld-navigation" dir="${getLocale() === 'ar' ? 'rtl' : 'ltr'}" aria-label="${t('أقسام الإدارة المالية', 'Financial management sections')}">
             ${navigationGroups.map(({ titles, tabs }) => ({titles,tabs:tabs.filter(key=>canOpen(key))}))
@@ -1666,6 +1852,15 @@
     function bindRegisterActions(host=document){host.querySelectorAll('[data-ld]').forEach(button => button.onclick = async () => {
             const action = button.dataset.ld, key = button.dataset.id;
             try {
+                if(action==='work-customer')return await LedgerUI.openWork(co,key);
+                if(action==='work-native')return await ReceivablesUI.openNative('Invoice',key);
+                if(action==='work-rv')return await openReceiptRegister(key);
+                if(action==='work-pv'){
+                    const r=(await api('vouchers/register')).rows.find(x=>x.companyId===co&&x.id===key);
+                    if(!r)throw Error('notFound');
+                    collectionDialog(t('سند صرف','Payment voucher')+' '+r.number,'<p>'+e([r.beneficiary,waMoney(r.amount),r.bank,r.chequeNumber,r.dueOn,pvStatus(r.status)].filter(Boolean).join(' · '))+'</p>');
+                    return;
+                }
                 if(action==='funding-balances')return await showFundingBalances();
                 if(action==='collection-work')return MyWorkUI.openCollections();
                 if(action==='invoice-details'){
@@ -1680,7 +1875,7 @@
                     if(!ABCentral.viewAs)await api('preferences', 'POST', { companyId: co, tab: key }, crypto.randomUUID());
                     report = null;
                     preview = null;
-                    if (['invoices', 'collect', 'funds','vouchers'].includes(tab))
+                    if (['invoices', 'collect', 'work', 'funds','vouchers'].includes(tab))
                         await load();
                     else
                         render();
@@ -1935,9 +2130,10 @@
         });
         document.getElementById('ld-company')?.addEventListener('change', async (ev) => {
             if(manual().values&&!manual().uncertain&&!manual().saving)delete manual().values.vehicleId;
-            epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
+            workCustomer='';workData=null;epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
         FinancialTables.bind(document.querySelector(".ld-section"),bindRegisterActions);
         bindForms();
+        if(tab==='work')bindWork();
         bindCollectionRegister();
         bindRegisterActions();
         FinancialPackageUI.bind(packageContext());
@@ -2095,7 +2291,10 @@
         if(receiverId)setup.elements.holderId.value=receiverId;
         setup.elements.namedItem('name').focus();
     }
-    root.LedgerUI = {bindCashSite,openCashFund,openAgentInvoice:async(context)=>{
+    root.LedgerUI = {openWork:async(companyId,customerId)=>{
+        if(actor!==ABCentral.actor?.id){reset();actor=ABCentral.actor.id;}
+        context=null;co=companyId;workCustomer=customerId;tab='work';app.state.currentPage='financialManagement';await load(true);
+    },bindCashSite,openCashFund,openAgentInvoice:async(context)=>{
         let row;
         try{row=await api('invoices/'+context.id+'/details?'+new URLSearchParams({companyId:context.company.id}));}
         catch(error){if(error.message!=='notFound'||!context.invoice)throw error;row=context.invoice;}

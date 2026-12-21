@@ -215,11 +215,24 @@ export async function allocateReceipt(c: any, s: any, r: any, cipher: any) {
         const take = explicit?L.units(explicit.amount):L.units(b.outstanding) < left ? L.units(b.outstanding) : left;
         if (!take)
             break;
+        if(!selection.work){
+            const registered=await c.query("select 1 from ab.finance_events where entity_id=$1 and company_id=$2 and action='work_registered'",[b.id,r.company_id]);
+            requireOk(!registered.rowCount,409,'workReceiptRequired');
+        }
         await c.query('insert into ab.vehicle_allocations(id,tenant_id,company_id,invoice_id,receipt_id,amount,created_by)values($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), s.tenant_id, r.company_id, b.id, r.id, L.money(take), s.user_id]);
         left -= take;
     }
+    if(selection.work)requireOk(selection.work.invoiceId===target&&left===0n,409,'allocationChanged');
     if(selection.invoiceAllocations)requireOk(left===L.units(selection.advance||'0'),409,'allocationChanged');
     return left;
+}
+export async function workTaxLines(c:any,cipher:any,r:any,it:any){
+    const w=cipher.open(r.payload_cipher).work;
+    if(!w||!L.units(w.tax))return [];
+    const tax=await chart(c,r.company_id,r.currency,w.taxChartId,'liability');
+    const payable=await resolve(c,r.company_id,r.currency,it.data.payableId);
+    requireOk(payable.kind==='liability'&&tax.id!==payable.id,422,'accountMappingRequired');
+    return [line(payable,L.units(w.tax)),line(tax,-L.units(w.tax))];
 }
 export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, method: string, date: string) {
     const it = await item(c, cipher, m, r.item_id, r.company_id, true);
@@ -242,6 +255,7 @@ export async function postReceipt(c: any, cipher: any, m: any, s: any, r: any, m
         lines.push(line(ar, -settled));
     if (extra)
         lines.push(line(await postingAccount('customerCreditAccountId','liability'), -extra));
+    lines.push(...await workTaxLines(c,cipher,r,it));
     await journal(c, cipher, s, r.company_id, date, r.currency, 'receipt:' + r.id, lines, { receiptId: r.id, excess: L.money(extra), method });
     return extra;
 }

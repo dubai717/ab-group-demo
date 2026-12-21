@@ -30,6 +30,9 @@ export async function allowIncomingReturn(c:any,batch:string){
 
 export async function refundRows(c:any,cipher:any,m:any,co:string,receiptId?:string,customerId?:string){
  const rows=(await c.query(`select r.id,r.batch_id,r.item_id,r.customer_id,r.amount,r.currency,r.receipt_number,r.received_on::text,
+  (select effective_on::text from ab.finance_journals j where j.company_id=r.company_id and j.source_key='receipt:'||r.id::text and j.status='Posted') cleared_on,
+  (select coalesce(sum(y.amount),0) from ab.finance_receipts y where y.company_id=r.company_id and y.customer_id=r.customer_id
+    and y.kind='credit' and y.reference like 'WA-'||r.id::text||':%' and y.payment_state='Cleared') settled,
   r.payment_state,r.payload_cipher,cu.payload_cipher customer,cu.company_id customer_co,
   it.name_ar,it.name_en, legacy.voucher_id legacy,
   (select number from ab.finance_cheques where id=r.cheque_id and company_id=r.company_id) incoming,
@@ -57,10 +60,11 @@ export async function refundRows(c:any,cipher:any,m:any,co:string,receiptId?:str
   const info=cipher.open(r.payload_cipher);
   if(!info.refundable&&!r.legacy)return [];
   const voucher=claims.get(r.id)??claims.get(r.legacy);
-  const available=r.payment_state==='Cleared'&&L.units(r.applied)>0n&&(!voucher||voucher.status==='Cancelled');
+  const balance=L.units(r.applied)-(info.work&&r.payment_state==='Cleared'?L.units(info.work.tax)+L.units(r.settled):0n);
+  const available=r.payment_state==='Cleared'&&balance>0n&&(!voucher||voucher.status==='Cancelled');
   return [{id:r.id,companyId:co,invoices:r.invoices,incoming:r.incoming,outgoing:voucher?.outgoing,customerId:r.customer_id,customer:cipher.open(r.customer).fullName,itemId:r.item_id,
    nameAr:r.name_ar,nameEn:r.name_en,number:r.receipt_number,batchId:r.batch_id,date:r.received_on,
-   amount:L.money(L.units(r.applied)),currency:r.currency,state:r.payment_state,available,
+   clearedOn:r.cleared_on,work:info.work,settled:L.money(L.units(r.settled)),amount:L.money(balance),currency:r.currency,state:r.payment_state,available,
    voucherId:voucher?.id,voucherNumber:voucher?.number,status:voucher?.status,chequeId:voucher?.cheque_id}];
  });
 }
@@ -72,14 +76,14 @@ export async function refundVoucher(c:any,cipher:any,m:any,s:any,d:any){
  await lockBatch(c,source.batch_id);
  const [r]=await refundRows(c,cipher,m,d.companyId,d.receiptId);
  requireOk(r?.available&&L.units(r.amount)===L.units(d.amount),409,'refundUnavailable');
- requireOk(d.issuedOn>=r.date&&d.issuedOn<=today(),422,'invalidDate');
+ requireOk((!r.work||!r.clearedOn||d.issuedOn>=r.clearedOn)&&d.issuedOn>=r.date&&d.issuedOn<=today(),422,'invalidDate');
  const it=await item(c,cipher,m,r.itemId,d.companyId);
  requireOk(await refundable(c,it,d.companyId,r.currency),422,'refundLiabilityRequired');
  const invoiceIds=(await c.query('select invoice_id from ab.vehicle_allocations where receipt_id=$1',[r.id])).rows.map((a:any)=>a.invoice_id);
  return createFinancialVoucher(c,cipher,m,s,{companyId:d.companyId,itemId:r.itemId,customerId:r.customerId,
   amount:r.amount,currency:r.currency,issuedOn:d.issuedOn,beneficiary:r.customer,reason:'Customer refund RV '+r.number,
   sourceKey:'refund:'+r.batchId+':'+r.id+':'+randomUUID()},
-  {alreadyAccrued:true,refundReceiptId:r.id,receiptBatchId:r.batchId,invoiceIds});
+  {alreadyAccrued:true,work:r.work,refundReceiptId:r.id,receiptBatchId:r.batchId,invoiceIds});
 }
 
 export async function checkRefund(c:any,cipher:any,m:any,v:any,stage:string){
@@ -89,6 +93,12 @@ export async function checkRefund(c:any,cipher:any,m:any,v:any,stage:string){
  requireOk(client&&customerCan(m,'view',client.company_id),403,'denied');
  if(stage==='approve')requireOk(m.actor.roleId==='owner',403,'ownerOnly');
  await lockBatch(c,data.receiptBatchId);
+ if(data.work){
+  const [r]=await refundRows(c,cipher,m,v.company_id,data.refundReceiptId,v.customer_id);
+  requireOk(r?.work?.invoiceId===data.work.invoiceId&&r.voucherId===v.id&&r.state==='Cleared'&&L.units(r.amount)===L.units(v.amount),409,'refundUnavailable');
+  if(stage==='settle')requireOk(await delivered(c,v.id),409,'refundDeliveryRequired');
+  return true;
+ }
  const result=await c.query(`select 1 from ab.finance_receipts r where r.batch_id=$1 and r.item_id=$2
     and r.company_id=$3 and r.customer_id=$4 and r.currency=$5 and r.payment_state='Cleared'
     and ($6::uuid is null or r.id=$6) and (select coalesce(sum(a.amount),0) from ab.vehicle_allocations a

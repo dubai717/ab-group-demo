@@ -62,6 +62,32 @@ assert.equal(f.origin, 'http://127.0.0.1:3631');
   const unlink=kind=>links.locator('[data-link-kind="'+kind+'"]');
   await unlink('additional').waitFor();
   assert((await links.innerText()).includes('غير نشط'));
+  for(const locale of ['ar','en']){
+   if(locale==='en'){
+    await links.locator('form button').click();
+    await p.evaluate(()=>setLocale('en'));
+    await go('companies');
+    await p.click('[data-value=departments]');
+    p.once('dialog',d=>d.accept());
+    await change(gov).click();
+    await unlink('additional').waitFor();
+    assert.match(await links.innerText(),/Inactive/);
+   }
+  for(const width of [390,1440]){
+   await p.setViewportSize({width,height:900});
+   assert(await links.locator('.unit-edge').evaluateAll(rows=>rows.length>0&&rows.every(row=>{
+    const boxes=Array.from(row.children,x=>x.getBoundingClientRect());
+    return boxes.length===4&&row.scrollWidth<=row.clientWidth+1&&Math.max(...boxes.map(b=>b.top))<Math.min(...boxes.map(b=>b.bottom));
+   })));
+  }
+  }
+  await links.locator('form button').click();
+  await p.evaluate(()=>setLocale('ar'));
+  await go('companies');
+  await p.click('[data-value=departments]');
+  p.once('dialog',d=>d.accept());
+  await change(gov).click();
+  await unlink('additional').waitFor();
   p.once('dialog',d=>d.dismiss());
   await unlink('additional').click();
   assert.equal(await unlink('additional').count(),1);

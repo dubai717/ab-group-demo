@@ -1799,3 +1799,24 @@ form .record-field-control:disabled,form .record-field-control[readonly]{color:v
 #hr-register [data-staff-state="OnLeave"] { color: #155883; background: #def1ff; }
 #hr-register [data-staff-state="Notice"] { color: #814908; background: #fff0cb; }
 #hr-register [data-staff-state="Ended"] { color: #69418a; background: #f2e8fc; }
+
+dialog[data-unit-links] { width: min(56rem, 96vw); max-width: 96vw; }
+dialog[data-unit-links] ul { list-style: none; padding: 0; }
+.unit-edge { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.45fr) auto;
+  align-items:center; gap:.75rem; padding:.65rem 0; border-bottom:1px solid #8793a34d; }
+.unit-edge > * { overflow-wrap:anywhere; min-width:0; }
+.unit-edge .secondary-btn { white-space:normal; min-height:44px; }
+.unit-edge .secondary-btn:first-child { text-align:start; }
+.unit-edge-state { font-weight:700; }
+@media(max-width:600px){
+  .unit-edge { grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.35fr) minmax(0,1fr); gap:.35rem; font-size:.8rem; }
+  .unit-edge .secondary-btn { padding:.4rem .15rem; font-size:inherit; }
+}
+
+#wa section, #wa article, #wa details { padding: .85rem; border: 1px solid #8793a34d; border-radius: .7rem; margin-block: .65rem; overflow-wrap:anywhere; }
+#wa summary { cursor:pointer; font-weight:700; }
+.wa-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); align-items:end; gap:.8rem; margin-block:1rem; }
+.wa-grid [hidden] { display:none; }
+.wa-grid > * { min-width:0; }
+.wa-grid .input { width:100%; display:block; margin-top:.3rem; }
+.wa-grid .full { grid-column:1/-1; }

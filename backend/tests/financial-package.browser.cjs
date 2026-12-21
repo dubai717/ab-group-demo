@@ -249,7 +249,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
         await refresh;
         await navigation.waitFor();
         const expectedGroups = [
-            'invoices collect vouchers custody deposits intercompany',
+            'invoices collect work vouchers custody deposits intercompany',
             'dashboard funds cards reconciliation closing',
             'reports receivables cost-centres documents',
             'setup journals taxes priorities import',
