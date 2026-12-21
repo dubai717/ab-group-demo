@@ -423,9 +423,28 @@ function getRoleName(roleId) {
   return role ? ((getLocale()==='ar'?role.nameAr:role.nameEn)||role.name) : 'Unknown';
 }
 
-function getDepartmentName(deptId) {
-  const dept = app.state.departments.find(d => d.id === deptId);
-  return dept ? dept.name : 'Unassigned';
+// Some pickers receive only {id, name}. Resolve their scope from the current
+// user's directory without changing the stored name, option value or membership.
+function getDepartmentName(unit, fallback = '', companies = []) {
+  const id = typeof unit === 'string' ? unit : unit?.id;
+  if (!id) return fallback;
+  const reference = app.state.departments.find(d => d.id === id);
+  const d = typeof unit === 'string' ? reference : unit;
+  if (!d) return fallback;
+  const ar = getLocale() === 'ar';
+  const name = (ar ? d.nameAr || reference?.nameAr : d.nameEn || reference?.nameEn)
+    || d.name || d.nameAr || d.nameEn || reference?.name;
+  return name ? name + ' — ' + departmentScopeLabel(d, companies, reference) : fallback;
+}
+
+function departmentScopeLabel(unit, companies = [], reference = unit) {
+  const ar = getLocale() === 'ar';
+  if ((unit.scope || reference?.scope) === 'group') return ar ? 'المجموعة' : 'Group';
+  const id = unit.companyId || reference?.companyId;
+  const company = app.state.companies.find(c => c.id === id) || companies.find(c => c.id === id);
+  return (ar ? company?.arabicName || company?.nameAr : company?.englishName || company?.nameEn)
+    || company?.name || company?.englishName || company?.arabicName || company?.nameAr || company?.nameEn
+    || (ar ? 'شركة غير متاحة ضمن نطاق العرض' : 'Company unavailable in this scope');
 }
 
 function getUserById(id) {
@@ -801,11 +820,10 @@ function renderDepartments() {
           <tbody>
             ${app.state.departments.map(dept => {
               const manager = getUserById(dept.managerId);
-              const company=app.state.companies.find(c=>c.id===dept.companyId);
               return `
                 <tr>
                   <td>${esc((getLocale()==='ar'?dept.nameAr:dept.nameEn)||dept.name)}</td>
-                  <td>${esc(dept.scope==='group'?(getLocale()==='ar'?'المجموعة':'Group'):company?.name||company?.englishName||'—')}</td>
+                  <td>${esc(departmentScopeLabel(dept))}</td>
                   <td>${esc(manager ? manager.fullName : 'Unassigned')}</td>
                   ${owner?`<td>${localeText(dept.status==='Active'?'active':'inactive')}</td><td>${PersonnelUI.departmentButton(dept)}</td>`:''}
                 </tr>
