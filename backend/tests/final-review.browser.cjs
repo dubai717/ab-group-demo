@@ -44,6 +44,19 @@ assert.equal(f.origin,"http://127.0.0.1:3610");
    await help.locator('li button').first().click();
    await help.waitFor({state:'detached'});
    assert.ok(await p.evaluate(()=>document.activeElement.getAnimations().length>0));
+   const guide=p.locator('#guide-step');
+   await guide.waitFor();
+   await p.waitForTimeout(2500);
+   assert(await p.locator('#guide-target').isVisible());
+   const navigation=guide.locator('button');
+   if(await navigation.nth(1).isEnabled()){
+    await navigation.nth(1).click();
+    await p.waitForFunction(()=>document.querySelector('#guide-step strong')?.textContent.includes('2 /'));
+    await navigation.first().click();
+    await p.waitForFunction(()=>document.querySelector('#guide-step strong')?.textContent.includes('1 /'));
+   }
+   await navigation.last().click();
+   assert.equal(await p.locator('#guide-target').count(),0);
    assert.equal(guideWrites,0);
    await p.evaluate(()=>document.getAnimations().forEach(a=>a.cancel()));
    // Revocation after the dialog opens must also invalidate the highlight.

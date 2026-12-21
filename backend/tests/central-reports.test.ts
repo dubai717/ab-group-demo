@@ -21,6 +21,28 @@ test('Central dashboards and typed reports enforce original record scope and saf
   await t.test('typed original-record links expose current authorized values without raw SQL or storage data',async()=>{const record=await f.req('GET','/api/record-links/invoice/'+original.id);assert.equal(record.fields.amount,'100.000');assert.equal(record.fields.outstanding,'100.000');assert.equal(record.type,'invoice');assert.equal(record.fields.payload_cipher,undefined);await f.req('GET','/api/record-links/users/'+original.id,undefined,422);});
   await t.test('percentage ratios use explicit fields and show an undefined result for a zero denominator',async()=>{const empty=await f.req('POST','/api/central-reports/preview',{...report,aggregate:'ratio',measure:'amount',denominator:'paid'});assert.equal(empty.rows[0].value,null);assert.equal(empty.rows[0].calculationState,'zero_denominator');await f.collection('75');const ratio=await f.req('POST','/api/central-reports/preview',{...report,aggregate:'ratio',measure:'paid',denominator:'amount'});assert.equal(ratio.rows[0].value,'25.000');assert.equal(ratio.rows[0].currency,'AED');await f.req('POST','/api/central-reports/preview',{...report,aggregate:'ratio',denominator:'payload_cipher'},422);});
   const u=await f.employee();
+  await t.test('report templates rerun live balances, verified receipts and company document metadata',async()=>{
+   const api='/api/central-reports',preview=(d:any)=>f.req('POST',api+'/preview',d);
+   const definition={source:'invoices',columns:['number','outstanding'],balance:'outstanding'};
+   const saved=await f.req('POST',api,{title:'Open',definition});
+   const run=()=>f.req('GET',api+'/'+saved.id);
+   assert.equal((await run()).rows.length,2);
+   for(const format of ['excel','word','print']){
+    const file=await f.req('POST',api+'/export',{definition,format,locale:'ar'});
+    assert((file.data||file.columns).includes('المتبقي'));
+   }
+   const other=await f.req('POST',api,{title:'Overdue',definition:{...definition,balance:'overdue'}});
+   assert.notEqual(other.id,saved.id);
+   await f.collection('225');
+   assert.equal((await run()).rows.length,0);
+   const receipts=await preview({source:'collections',columns:['amount','currency']});
+   assert.equal(receipts.rows.reduce((sum:number,r:any)=>sum+Number(r.amount),0),300);
+   await f.proof();
+   const docs=await preview({source:'documents',columns:['title','version']});
+   assert(docs.rows.some((r:any)=>r.title==='Synthetic financial evidence'));
+   assert(!docs.rows.some((r:any)=>'storage_key' in r));
+   await f.req('POST',api+'/preview',{source:'documents',columns:['storage_key']},422);
+  });
   await t.test('owner preview uses target scopes without changing roles or sessions',async()=>{
    const roles=(await f.admin.query('select * from ab.role_permissions order by role_id,permission_id')).rows;
    const r=await f.req('GET','/api/central-dashboard?asUserId='+u.id);assert.equal(r.viewAs.readOnly,true);assert.equal(r.actor.id,u.id);assert.equal(r.counts.invoices,null);assert.deepEqual(r.financial,[]);

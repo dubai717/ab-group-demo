@@ -67,23 +67,40 @@ test('S01-014 central settings, independent tills and vehicle proceeds across th
    assert.equal(config.noticeMonths,companyId===co1?2:1);
   }
   assert.deepEqual(await snapshot(),before);
+  await post('work-amount/tax-policy',{definitionId:accounts.payable.id,companyIds:[co1,co2,co3],revision:0,confirm:true});
   for(const [index,companyId] of [co1,co2,co3].entries()){
    const vehicleId=(await f.register((await f.request({financeType:'cash',companyId})).id)).id;
    const payerId=(await f.req('POST','/api/contracting-companies',{companyId,nameAr:'مورد '+index,nameEn:'Supplier '+index,licenseNumber:'LIC'+index,licenseAuthority:'Test'})).id;
    const scope={companyId,customerId};
    const read=()=>get('work-amount?'+new URLSearchParams(scope));
    assert.equal((await read()).workItemId,items.work_amount);
-   const target=await f.bill('5',groupItem.id,{companyId,vehicleId});
-   const invoice=await post('work-amount/invoice',{...scope,vehicleId,payerId,amount:'50',issuedOn:date,retainTax:false,confirm:true});
-   const receipt=await post('work-amount/receipt',{...scope,invoiceId:invoice.invoiceId,amount:'50',method:'cash',confirmed:true,siteId:site.siteId,receivedOn:date,reference:'C'+index});
-   const settle={...scope,invoiceId:invoice.invoiceId,receiptId:receipt.receipts[0].id,lines:[{invoiceId:target.id,amount:'5'}],effectiveOn:date,reference:'S'+index,confirm:true};
+   const target=await f.bill('1650',groupItem.id,{companyId,vehicleId});
+   const invoice=await post('work-amount/invoice',{...scope,vehicleId,payerId,amount:'10000',issuedOn:date,retainTax:true,confirm:true});
+   assert.equal(invoice.taxAmount,'476.190');assert.equal(invoice.net,'9523.810');
+   const receipt=await post('work-amount/receipt',{...scope,invoiceId:invoice.invoiceId,amount:'10000',method:'cash',confirmed:true,siteId:site.siteId,receivedOn:date,reference:'C'+index});
+   const settle={...scope,invoiceId:invoice.invoiceId,receiptId:receipt.receipts[0].id,lines:[{invoiceId:target.id,amount:'1650'}],effectiveOn:date,reference:'S'+index,confirm:true};
    await post('work-amount/settlement',settle);await post('work-amount/settlement',settle,409);
-   assert.equal((await read()).receipts[0].available,'45.000');
+   const rv=receipt.receipts[0].id;
+   assert.equal((await read()).receipts[0].available,'7873.810');
+   const pv='vouchers/';
+   const voucher=await post(pv+'refund',{companyId,receiptId:rv,issuedOn:date,amount:'7873.81'});
+   const account=index===0?bank:await f.bank(companyId,index===2?'DE89370400440532013000':undefined);
+   const cheque={bankAccountId:account.id,chequeNumber:'WA-'+index,issuedOn:date,dueOn:date,documentVersionId:await f.proof(companyId)};
+   await post(pv+'save',{existing:{id:voucher.id,revision:1},cheque});
+   const approval=await post(pv+'approval-preview',{ids:[voucher.id],signedEvidence:true});
+   await post(pv+'approval-confirm',{batchId:approval.id,digest:approval.digest,confirm:true});
+   await post(pv+voucher.id+'/delivery',{reference:'Synthetic handover'});
+   const payment={effectiveOn:date,bankConfirmation:'Synthetic confirmation'};
+   await post(pv+voucher.id+'/settle',payment);
+   await post(pv+voucher.id+'/settle',payment,409);
+   const paid=await read();
+   assert.equal(paid.receipts[0].unpaid,'0.000');
+   assert.equal(paid.settlements[0].lines[0].voucherId,voucher.id);
   }
   await post(mappingPath,{...bind,revenueId:accounts.credit.id},409);
   const till=(await book(co1)).custodyRouting.siteFunds[0];
-  assert.equal(till.total,'150.000');assert.equal(till.companies.length,3);
-  assert(till.companies.every((r:any)=>r.balance==='50.000'));
+  assert.equal(till.total,'30000.000');assert.equal(till.companies.length,3);
+  assert(till.companies.every((r:any)=>r.balance==='10000.000'));
   await post('package/priority',{...shared,enabled:true,revision:2});
   const priority=async(co:string)=>(await get('package/state?companyId='+co)).priority.enabled;
   assert.equal(await priority(co1),false);

@@ -18,7 +18,7 @@ const ref=z.string().trim().min(1).max(100);
 const scope=z.object({companyId:id,customerId:id}).strict();
 const create=scope.extend({payerId:id,vehicleId:id,issuedOn:date,amount,
  invoiceId:id.optional(),notes:z.string().trim().max(2000).default(''),attachments:z.array(id).max(20).default([]),
- taxItemId:id.optional(),retainTax:z.boolean(),confirm:z.literal(true)});
+ retainTax:z.boolean(),confirm:z.literal(true)});
 const receive=scope.extend({invoiceId:id,amount,receivedOn:date,reference:ref,confirmed:z.literal(true),
  method:z.enum(['cash','cheque','transfer']),siteId:id.optional(),operationId:id.optional(),
  cheque:z.object({bankAccountId:id,issuedOn:date,dueOn:z.iso.date()}).strict().optional()});
@@ -110,15 +110,12 @@ async function register(c:any,cipher:any,m:any,s:any,input:z.infer<typeof create
  // authorized split of cleared funds, never another tax invoice.
  let rate=0n,taxChartId;
  if(d.retainTax){
-  requireOk(m.actor.roleId==='owner'&&!!d.taxItemId,403,'ownerOnly');
-  const basis=await item(c,cipher,m,d.taxItemId!,co);
-  rate=L.units(basis.data.taxRate||'0');
-  requireOk(rate>0n&&basis.data.taxAccountId,422,'taxAccountRequired');
-  const tax=await resolve(c,co,'AED',basis.data.taxAccountId);
   const work=await mapping(c,cipher,m,co,d.itemId);
-  requireOk(tax.kind==='liability'&&tax.definition_id!==work.data.payableId,422,'taxAccountRequired');
+  const tax=await workTaxChart(c,cipher,co,work.data.payableId);
+  requireOk(tax,422,'workTaxUnavailable');
+  rate=5000n;
   taxChartId=tax.id;
- }else requireOk(!d.taxItemId,422,'invalidReference');
+ }
  const cents=L.units(d.amount)/10n,den=100000n+rate,taxAmount=L.money(((cents*rate+den/2n)/den)*10n);
  let invoiceId=d.invoiceId;
  if(invoiceId){
@@ -268,8 +265,44 @@ async function correct(c:any,cipher:any,m:any,s:any,d:z.infer<typeof cancel>){
  return {id:doc.settlementId,reversed:true};
 }
 
+const taxKey='ledger:work-tax-v1';
+export async function workTaxPolicy(c:any,cipher:any){
+ const record=(await c.query('select value from ab.settings where key=$1',[taxKey])).rows[0];
+ return record?cipher.open(record.value.cipher):{companyIds:[],revision:0};
+}
+// The owner approves one definition and its legal scope. Resolve the local
+// chart again on issue. Existing invoices retain their original snapshot.
+async function workTaxChart(c:any,cipher:any,co:string,workLiability:string,policy?:any){
+ const d=policy||await workTaxPolicy(c,cipher);
+ if(!d.companyIds.includes(co)||!d.definitionId||d.definitionId===workLiability)return null;
+ const rows=(await c.query(`select ch.id from ab.finance_chart ch join ab.finance_accounts a on a.id=ch.definition_id
+  where ch.company_id=$1 and ch.definition_id=$2 and ch.currency='AED' and ch.active and a.active
+  and ch.kind='liability' and a.kind='liability' and ch.bank_account_id is null
+  and not exists(select 1 from ab.settings where key='ledger-account-local:'||a.id::text)`,[co,d.definitionId])).rows;
+ return rows.length===1?rows[0]:null;
+}
 export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
  const path='/api/ledger/work-amount';
+ app.post(path+'/tax-policy',route(async(c:any,m:any,s:any,req:any)=>{
+  requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+  const d=z.object({definitionId:id,companyIds:z.array(id).max(500),revision:z.number().int().nonnegative(),confirm:z.literal(true)}).strict().parse(req.body);
+  requireOk(new Set(d.companyIds).size===d.companyIds.length,422,'duplicate');
+  const old=await workTaxPolicy(c,cipher);
+  requireOk(old.revision===d.revision,409,'revisionConflict');
+  for(const co of d.companyIds){
+   company(m,co);need(m,'configure',co);
+   const key=await workItem(c,cipher,m,co);
+   requireOk(key,409,'workMappingUnavailable');
+   const work=await mapping(c,cipher,m,co,key);
+   requireOk(await workTaxChart(c,cipher,co,work.data.payableId,d),422,'workTaxUnavailable');
+  }
+  const value={...d,revision:d.revision+1,approvedBy:s.user_id,approvedAt:new Date().toISOString()};
+  await c.query('insert into ab.settings(tenant_id,key,value) values($1,$2,$3) on conflict(tenant_id,key) do update set value=excluded.value',
+    [s.tenant_id,taxKey,{cipher:cipher.seal(value)}]);
+  for(const co of new Set<string>([...old.companyIds,...d.companyIds]))
+   await event(c,cipher,s,co,d.definitionId,'work_tax_policy_approved',old,value);
+  return {revision:value.revision};
+ }));
  app.get(path,route(async(c:any,m:any,s:any,req:any)=>{
   const d=scope.parse(req.query),co=d.companyId;
   await access(c,m,d);
@@ -305,9 +338,11 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
    const it=await item(c,cipher,m,key,co,true);
    if(it.active&&it.data.receipt&&!it.data.refundable&&it.category!=='work_amount')eligible.add(key);
   }
+  const workItemId=ledgerRights(m,co)('invoice_create')?await workItem(c,cipher,m,co):null;
+  const taxReady=!!(workItemId&&await workTaxChart(c,cipher,co,(await mapping(c,cipher,m,co,workItemId)).data.payableId));
   return {customerNumber:String(client.file_number),vehicles:await workVehicles(c,cipher,m,d.customerId),
    canCreatePayer:contractingRight(m,'create',co),canUpload:m.company.canManageFiles(co)&&m.company.canFiles(co),
-   workItemId:ledgerRights(m,co)('invoice_create')?await workItem(c,cipher,m,co):null,
+   workItemId,taxReady,
    customerName:cipher.open(client.payload_cipher).fullName,cases,receipts,settlements,transfers,
    bills:other.concat(bills.map((b:any)=>({id:b.id,vehicleId:b.vehicle_id,number:b.invoiceNumber,eligible:eligible.has(b.item_id)&&!L.units(b.written_off),nameAr:b.name_ar,nameEn:b.name_en,itemId:b.item_id,
     amount:b.amount,outstanding:b.outstanding,status:b.status,issuedOn:b.issued_on.toISOString().slice(0,10),dueOn:b.dueOn})))};

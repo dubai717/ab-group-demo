@@ -300,7 +300,103 @@ const EmployeeGuide = (() => {
    '" download="'+name+'">'+label+' <span dir="ltr">(PDF)</span></a>';
  }
 
+ let dismiss=()=>{};
+ function point(entries,index,visible,sameAccess,t){
+  dismiss();
+  const panel=document.createElement('aside'),frame=document.createElement('div');
+  panel.id='guide-step';panel.setAttribute('role','region');
+  panel.setAttribute('aria-label',t('دليل الموظف','Employee guide'));
+  panel.innerHTML='<strong></strong><p aria-live="polite"></p><div><button type="button" class="secondary-btn"></button><button type="button" class="primary-btn"></button><button type="button" class="ghost-btn"></button></div>';
+  frame.id='guide-target';frame.setAttribute('aria-hidden','true');
+  const [back,next,end]=panel.querySelectorAll('button');
+  back.textContent=t('السابق','Previous');next.textContent=t('التالي','Next');end.textContent=t('إنهاء الدليل','Finish guide');
+  let current,animation,queued=0,request=0;
+  function place(){
+   queued=0;
+   if(!current||!visible(current)){close();return;}
+   const r=current.getBoundingClientRect(),w=innerWidth,h=innerHeight;
+   const left=Math.max(5,Math.min(w-20,r.left-5)),right=Math.min(w-5,Math.max(20,r.right+5));
+   const top=Math.max(6,Math.min(h-18,r.top-5)),bottom=Math.max(18,Math.min(h-6,r.bottom+5));
+   const below=top<h-bottom;
+   Object.assign(frame.style,{left:left+'px',top:top+'px',width:Math.max(10,right-left)+'px',height:Math.max(10,bottom-top)+'px'});
+   frame.classList.toggle('below',below);
+   panel.style.top=below?'auto':'8px';panel.style.bottom=below?'8px':'auto';
+   panel.style.maxHeight=Math.max(85,(below?h-bottom:top)-44)+'px';
+  }
+  function schedule(){if(!queued)queued=requestAnimationFrame(place);}
+  const observer=new MutationObserver(schedule);
+  function escape(ev){if(ev.key==='Escape')close();}
+  function close(){
+   request++;observer.disconnect();cancelAnimationFrame(queued);animation?.cancel();
+   document.removeEventListener('keydown',escape);window.removeEventListener('scroll',schedule,true);
+   window.removeEventListener('resize',schedule);panel.remove();frame.remove();
+   dismiss=()=>{};
+  }
+  function show(n){
+   if(!visible(entries[n].target)){close();return;}
+   index=n;animation?.cancel();current=entries[n].target;
+   panel.querySelector('strong').textContent=t('الخطوة ','Step ')+(n+1)+' / '+entries.length;
+   panel.querySelector('p').textContent=entries[n].text;
+   back.disabled=!n;next.disabled=n===entries.length-1;
+   current.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+   current.focus({preventScroll:true});
+   animation=current.animate([{outline:'3px solid #0b8774'},{outline:'3px solid transparent'}],450);
+   place();
+  }
+  async function move(delta){
+   const stamp=++request;
+   try{
+    const fresh=await ABCentral.api('bootstrap');
+    if(stamp!==request)return;
+    if(!sameAccess(fresh)){close();return;}
+    let n=index+delta;
+    while(entries[n]&&!visible(entries[n].target))n+=delta;
+    if(entries[n])show(n);
+   }catch{if(stamp===request)close();}
+  }
+  back.onclick=()=>move(-1);next.onclick=()=>move(1);end.onclick=close;dismiss=close;
+  document.body.append(frame,panel);
+  window.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);
+  document.addEventListener('keydown',escape);
+  observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','disabled','open','inert','aria-disabled']});
+  show(index);
+ }
  const steps=[
+  ['[data-dashboard=refresh]','حدّث لوحة المتابعة قبل مقارنة الأرقام.','Refresh the dashboard before comparing figures.'],
+  ['[data-board-action=overall]','ابدأ بالملخص ثم افتح المؤشر لمراجعة سجلاته.','Start with the overview, then open a metric to inspect its records.'],
+  ['[data-dashboard=preferences]','اختر البطاقات التي تحتاجها ثم راجع ترتيبها.','Choose the cards you need and check their order.'],
+  ['[data-account-permissions]','طابق حساب الموظف ونطاقه قبل مراجعة الصلاحيات.','Check the employee account and scope before reviewing access.'],
+  ['[data-role-edit]','راجع القالب والوظائف المرتبطة به قبل أي تعديل.','Review the template and its assigned jobs before editing.'],
+  ['[data-permission-search]','اكتب جزءًا من اسم الصلاحية للعثور عليها في القائمة.','Search for a permission by part of its name.'],
+  ['[data-action=open-company-form]','تحقق من عدم تكرار الرخصة. أدخل الاسم الرسمي وبيانات الإصدار.','Check for a duplicate licence. Enter the official name and issue details.'],
+  ['[data-contracting=new]','ابحث عن الشركة برقم الرخصة قبل إضافة شركة متعاقدة.','Check the licence number before adding a contracting company.'],
+  ['[data-contracting=contract-new]','طابق الشركة والعقد والتواريخ قبل تسجيل الاتفاق.','Check the company, contract and dates before registering the agreement.'],
+  ['[data-investor=agreement]','راجع المستثمر والاتفاق ونسب التوزيع قبل المتابعة.','Check the investor, agreement and distribution shares before continuing.'],
+  ['[data-marketing=new]','سجّل بيانات الفرصة والمسؤول عن متابعتها.','Enter the opportunity details and assign responsibility for follow-up.'],
+  ['[data-marketing=stage]','اختر المرحلة المطابقة لآخر تواصل موثق.','Choose the stage matching the last recorded contact.'],
+  ['[data-center-action=original]','افتح الطلب الأصلي وراجع مرفقاته قبل اتخاذ القرار.','Open the original request and review its evidence before deciding.'],
+  ['[data-communication=compose]','حدّد المستلمين ثم راجع نص الرسالة قبل الإرسال.','Choose recipients, then review the message before sending.'],
+  ['[data-work-filter=companyId]','اختر الشركة لعرض المهام ضمن نطاقها.','Choose the company to see its tasks.'],
+  ['[data-work-open]','افتح المهمة الأصلية وتحقق من المطلوب وموعد التسليم.','Open the task and check its requirements and deadline.'],
+  ['[data-ld=tab][data-id=work]:not([aria-current])','افتح مستحقات العمل لاختيار العميل والمركبة.','Open Work Amount to select a customer and vehicle.'],
+  ['[data-ld-form=work-tax] [name=definitionId]','اختر حساب التزام الضريبة المعتمد وحدّد فقط الشركات المصرح لها بالاستبقاء.','Select the approved tax liability and only the companies authorized for retention.'],
+  ['#central-report-center tr[data-register-opener],#central-report-center tr:has([data-report=open])','اضغط صف التقرير المحفوظ لتشغيله بالبيانات الحالية.','Select the saved report row to rerun it with current data.'],
+  ['#wa-client','ابحث باسم العميل أو رقمه، ثم اختره من القائمة.','Find the customer by name or number, then select the matching record.'],
+  ['#wa-vehicle','طابق رقم المركبة واللوحة. تظهر الشركة المالكة تلقائيًا.','Check the vehicle number and plate. The owner company appears automatically.'],
+  ['#wa details:has(> [data-wa=invoice]) > summary','افتح الفاتورة واختر الدافع، ثم أدخل الإجمالي والتاريخ.','Open the invoice, choose the payer and enter the gross amount and date.'],
+  ['[data-wa=invoice] [name=tax]','اختر الضريبة المدرجة أو عدم الاستبقاء حسب المعاملة، وراجع الصافي.','Choose included VAT or no retention according to the transaction and check the net.'],
+  ['#wa details:has(> [data-wa=receipt]) > summary','طابق سند القبض مع المبلغ المستلم فعليًا قبل التأكيد.','Match the receipt to funds actually received before confirming.'],
+  ['#wa details:has(> [data-wa=settlement]) > summary','اختر سند المصدر والفواتير، وراجع أن التوزيع ضمن الرصيد المتاح.','Select the source receipt and invoices. Check the total against the available balance.'],
+  ['#wa details:has(> [data-wa=payout]) > summary','راجع المتبقي للمستفيد قبل إعداد سند الصرف.','Check the remaining balance for the beneficiary before preparing the payout.'],
+  ['[data-report=template]','اختر قالبًا لعرض النتائج ضمن صلاحياتك، ثم راجع الأرقام.','Choose a template to see authorized results, then verify the figures.'],
+  ['[data-report=open]','أعد تشغيل التقرير المحفوظ ببيانات اليوم.','Run a saved definition again with current data.'],
+  ['[data-report=edit]','عدّل الحقول وشغّل المعاينة ثم احفظ نسخة باسم جديد.','Edit the fields, preview the result, then save a new version.'],
+  ['[data-report=save]','سمّ التقرير واحفظ تعريفه لإعادة تشغيله.','Name and save the definition for future runs.'],
+  ['[data-report=schedule]','حدّد الشركة والتكرار والموعد والمستلمين المخوّلين.','Set the company, frequency, time and authorized recipients.'],
+  ['[data-report=schedules]','راجع مواعيد التقارير الدورية والمستلمين قبل تغيير الجدول.','Check run times and recipients before changing a schedule.'],
+  ['[data-center-action=preview]','افتح معاينة المستند وراجع نسخته قبل التنزيل.','Preview the document and check the version before downloading.'],
+  ['[data-cu=new]','تحقق من عدم وجود العميل بالبحث أولًا ثم أدخل بياناته.','Search for existing records before entering a new customer.'],
+  ['[data-ve=new]','راجع العميل واللوحة والشركة المالكة قبل تسجيل المركبة.','Check the customer, plate and owner company before registration.'],
   ['[data-hr=new]','أضف موظفاً وحدد شركة التوظيف والوحدة، ثم راجع الاسم قبل الحفظ.','Add an employee, select the employer and unit, then check the name before saving.'],
   ['[data-hr=departments]','افتح الوحدات الإدارية وراجع النطاق والحالة قبل اختيار الوحدة.','Open Administrative units and check scope and status before choosing a unit.'],
   ['[data-hr=edit],[data-ve=edit-record],[data-cu=edit],[data-cd=edit],[data-bk=edit]','اختر تعديل، وغيّر الحقول المتاحة ثم احفظ وانتظر التأكيد.','Select Edit, change available fields, save and wait for confirmation.'],
@@ -330,6 +426,8 @@ const EmployeeGuide = (() => {
  async function open(button){
   const ar=getLocale()==='ar',t=(a,b)=>ar?a:b;
   if(button.disabled)return;
+  dismiss();
+  const entries=[];
   button.disabled=true;
   const modal=document.createElement('dialog');
   modal.className='record-form-dialog';
@@ -345,6 +443,7 @@ const EmployeeGuide = (() => {
    const item=document.createElement('li');
    item.textContent=text;
    if(target){
+    const index=entries.push({target,text})-1;
     const demo=document.createElement('button');
     demo.type='button';
     demo.className='ghost-btn';
@@ -358,12 +457,11 @@ const EmployeeGuide = (() => {
      try{
       const fresh=await ABCentral.api('bootstrap');
       if(!modal.open||!button.isConnected||!sameAccess(fresh)||!visible(target))return;
-      target.scrollIntoView({block:'center'});
+      modal.close();
+      point(entries,index,visible,sameAccess,t);
      }catch{return;}
      finally{modal.close();}
 
-     target.focus({preventScroll:true});
-     target.animate([{outline:'4px solid #0b8774'},{outline:'4px solid #0b8774'},{outline:'0 solid transparent'}],2400);
     };
     item.append(document.createElement('br'),demo);
    }
@@ -386,7 +484,21 @@ const EmployeeGuide = (() => {
     add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
     for(const [selector,arabic,english] of steps){
      const target=[...document.querySelectorAll(selector)].find(visible);
-     if(target)add(t(arabic,english),target);
+     if(target&&!entries.some(entry=>entry.target===target))add(t(arabic,english),target);
+    }
+    if(!entries.length||entries.every(entry=>entry.target.type==='search')){
+     const page=document.querySelector('.page-heading h1')?.textContent||'';
+     const fallback=[
+      ['select','اختر النطاق المطلوب من القائمة لتحديد السجلات.','Choose the relevant scope from the list to narrow the records.'],
+      ['summary','افتح القسم لعرض التفاصيل المتاحة.','Expand this section to view available details.'],
+      ['form input[required]','أكمل الحقول المطلوبة وراجع القيم قبل الحفظ.','Complete required fields and verify the values before saving.'],
+      ['table th button','رتب السجل أو حدّد القيم المطلوبة من رأس العمود.','Sort the register or filter values using the column header.'],
+      ['button','راجع اسم الإجراء قبل استخدامه. الدليل لا ينفذ الإجراءات.','Check the action label before continuing. The guide does not perform it.']
+     ];
+     for(const [selector,ar,en] of fallback){
+      const target=[...document.querySelectorAll('main '+selector)].find(el=>visible(el)&&!el.closest('header,.topbar')&&!entries.some(v=>v.target===el));
+      if(target)add(page+' · '+t(ar,en),target);
+     }
     }
    }
   }catch(err){

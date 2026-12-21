@@ -51,6 +51,7 @@
     Object.assign(errors,{
         workReceiptRequired:['استخدم سند القبض من شاشة مستحقات العمل','Use the receipt form under Work Amount'],
         workLinkExisting:['توجد فاتورة مطابقة. افتح ربط فاتورة قائمة واخترها.','A matching invoice exists. Open Link existing invoice to select it.'],
+        workTaxUnavailable:['الاستبقاء غير معتمد لهذه الشركة. راجع مسؤول الحسابات.','Retention is not approved for this company. Contact accounting.'],
         workMappingUnavailable:['تعذر تحديد بند واحد معتمد لمستحقات العمل لدى هذه الشركة. راجع مسؤول الحسابات.','No unique approved work item for this company. Contact accounting.'],
         contractingCompanyExists:['الشركة مسجلة بالفعل. ابحث بالاسم أو رقم الرخصة.','Company already registered. Search by name or licence.'],
         workReversalRequired:['اعكس التسويات المرتبطة أولاً','Reverse linked settlements first'],
@@ -91,6 +92,16 @@
     const allowed = x => book?.rights.includes('ledger_' + x), opts = (rows, value) => '<option value="">—</option>' + rows.map(r => `<option value="${e(r.id)}" ${String(r.id) === String(value) ? 'selected' : ''}>${e(r.name || r.name_en || r.englishName || r.accountName || r.title || r.fullName || r.fileNumber || r.id)}</option>`).join('');
     const choice = values => values.map(v => ({ id: v, name: v === 'balance' ? t('الميزانية العمومية', 'Balance sheet') : label(v) }));
     function f(name, ar, en, type = 'text', value = '', options = null, required = true) { return { name, title: t(ar, en), type, value, options, required }; }
+    function workTaxSetup(){
+        if(!book.workTax||ABCentral.actor.roleId!=='owner')return '';
+        const policy=book.workTax;
+        const accounts=book.finance_accounts.filter(a=>a.active&&a.kind==='liability').map(a=>({id:a.id,name:a.code+' · '+t(a.name_ar,a.name_en)}));
+        return form('work-tax',t('استبقاء ضريبة مستحقات العمل 5%','Work Amount tax retention 5%'),[
+            f('definitionId','حساب التزام الضريبة','Tax liability account','select',policy.definitionId||'',accounts)
+        ],t('اعتماد الاستبقاء','Approve retention'),'configure',
+        '<fieldset class="full"><legend>'+t('الشركات المعتمدة للاستبقاء فقط','Only companies approved for retention')+'</legend>'+
+        cap.companies.map(x=>`<label><input type="checkbox" name="companyIds" value="${e(x.id)}" ${policy.companyIds.includes(x.id)?'checked':''}> ${e(workCompany(x.id))}</label>`).join('')+'</fieldset>');
+    }
     function field(x, key) {
         if(key==='deposit'&&x.name==='slip')return '<label>'+e(x.title)+
             '<span class="deposit-picker">'+t('اختيار إيصال','Choose slip')+
@@ -303,9 +314,6 @@
         const form=(action,title,fields,confirm,id='')=>`<details><summary>${title}</summary><form class="wa-grid" data-wa="${action}" data-id="${e(id)}">${fields}
             <label class="full"><input type="checkbox" required name="confirm"> ${confirm}</label>
             <button type="submit" class="primary-btn">${title}</button><p role="alert"></p></form></details>`;
-        const items=book.finance_items.filter(i=>i.active&&i.mappingReady).map(i=>({...i,name:t(i.name_ar,i.name_en)}));
-        const taxes=items.filter(i=>i.details.taxAccountId&&Number(i.details.taxRate)>0)
-            .map(i=>({id:i.id,name:t('استبقاء الضريبة','Retain tax')+' '+Number(i.details.taxRate)+'% · '+i.name}));
         const linkable=bills.filter(b=>b.vehicleId===workVehicle&&b.status==='Unpaid'&&b.itemId===workData.workItemId&&!cases.some(w=>w.invoiceId===b.id));
         const more=(title,html)=>'<details class="full"><summary>'+title+'</summary><div class="wa-grid">'+html+'</div></details>';
         const add=workData.canCreatePayer?'<button type="button" class="ghost-btn" data-add-payer>'+t('إضافة شركة دافعة','Add payer')+'</button>':'';
@@ -315,7 +323,10 @@
             select('payerId',t('الشركة الدافعة','Payer'),payerOptions())+add+
             (linkable.length?more(t('ربط فاتورة قائمة','Link existing invoice'),select('invoiceId',t('الفاتورة','Invoice'),linkable.map(b=>({id:b.id,name:'#'+b.number+' · '+waMoney(b.amount)})),'')):'')+
             money()+input('issuedOn',date,'date',now())+
-            select('tax',t('المعاملة الضريبية','Tax treatment'),[{id:'none',name:t('دون استبقاء','No retention')},...(ABCentral.actor.roleId==='owner'?taxes:[])])+
+            `<label>${t('المعاملة الضريبية','Tax treatment')}<select class="input" name="tax" required>
+                <option value="none">${t('بدون ضريبة مستبقاة','No tax retained')}</option>
+                <option value="inclusive" ${workData.taxReady?'':'disabled'}>${t('شاملة الضريبة 5%','Inclusive of 5% VAT')}</option>
+            </select>${workData.taxReady?'':'<small>'+e(message('workTaxUnavailable'))+'</small>'}</label>`+
             '<output></output>'+(workData.canUpload?input('proof',t('رفع مستند','Upload document'),'file','','accept="application/pdf,image/jpeg,image/png"'):'')+
             more(t('ملاحظات ومستندات سابقة','Notes and existing documents'),input('notes',t('ملاحظات','Notes'),'text','','maxlength="2000"')+
             (docs.length?select('attachments',t('المستندات','Documents'),docs,'multiple'):'')),
@@ -434,10 +445,11 @@
                     form.oninput();
                 };
                 form.oninput=()=>{
-                    const item=book.finance_items.find(x=>x.id===fields.tax.value);
-                    const gross=Number(fields.amount.value),rate=Number(item?.details.taxRate||0);
-                    const tax=Math.round(gross*100*rate/(100+rate))/100;
-                    output.textContent=t('الضريبة','Tax')+' '+tax.toFixed(2)+' · '+t('الصافي','Net')+' '+(gross-tax).toFixed(2);
+                    if(!/^\d{1,14}(\.\d{1,2})?$/.test(fields.amount.value)){output.textContent='';return;}
+                    const cents=L.units(fields.amount.value)/10n;
+                    const tax=fields.tax.value==='inclusive'?(cents+10n)/21n:0n;
+                    const show=x=>L.money(x*10n).slice(0,-1);
+                    output.textContent=t('الضريبة','Tax')+' '+show(tax)+' · '+t('الصافي','Net')+' '+show(cents-tax);
                 };
             }
             if(action==='settlement')form.oninput=()=>{
@@ -480,7 +492,7 @@
                         if(n!==epoch||!host.isConnected||workVehicle!==vehicleId||scope.customerId!==workCustomer)return;
                         Object.assign(data,{payerId:v.payerId,vehicleId,amount:fields.amount.value,
                         issuedOn:fields.issuedOn.value,invoiceId:v.invoiceId||undefined,attachments,notes:v.notes,
-                        retainTax:v.tax!=='none',taxItemId:v.tax==='none'?undefined:v.tax});
+                        retainTax:v.tax==='inclusive'});
                     }
                     if(action==='receipt'){
                         delete data.confirm;
@@ -533,7 +545,7 @@
         if (tab === 'reports'&&canOpen('reports'))
             return form('report', t('تقارير من القيود والمستندات الفعلية', 'Reports from actual entries and documents'), [f('groupBy', 'تجميع التحصيل', 'Collections grouping', 'select', 'day', choice(['day', 'month', 'year', 'employee', 'item'])), f('kind', 'التقرير', 'Report', 'select', allowed('report')&&book?.sensitiveReports?'trial':'collections', choice(['trial', 'balance', 'profit', 'cashflow', 'ledger', 'journal', 'receivables', 'custody', 'handover-trace', 'vouchers', 'cards', 'kpi', 'vat', 'collections', 'deposits', 'cheques', 'funds', 'intercompany', 'installments', 'adjustments', 'profitability','cost-centres'].filter(kind=>L.canReport(kind,allowed)&&(book.sensitiveReports||!L.sensitiveReports.includes(kind))))), f('from', 'من', 'From', 'date', now().slice(0, 4) + '-01-01'), f('to', 'إلى', 'To', 'date', now()), f('currency', 'العملة (اختياري)', 'Currency (optional)', 'text', '', null, false)], t('عرض التقرير', 'Show report'), null, `<details class="full"><summary>${t('الشركات المصرح بها', 'Authorized companies')}</summary>${cap.companies.filter(c=>c.reportAccess).map(c => `<label><input type="checkbox" name="reportCompany" value="${c.id}" ${c.id === co ? 'checked' : ''}/>${e(c.englishName || c.arabicName)}</label>`).join('')}</details>`) + (report ? `<p>${e(report.scope)} — ${t('فواتير غير مصنفة', 'Unclassified invoices')}: ${report.unclassifiedInvoices}</p>${btn('export-csv', 'CSV')}${btn('export-excel', 'Excel')}${btn('print', t('طباعة / PDF', 'Print / PDF'))}${table(report.rows, report.rows[0] ? Object.keys(report.rows[0]).filter(k => !['payload_cipher'].includes(k)).slice(0, 12) : [])}` : '');
         if (tab === 'setup')
-            return FinancialPackageUI.itemPanel(packageContext()) +
+            return FinancialPackageUI.itemPanel(packageContext()) + workTaxSetup() +
                 '<h3>'+e(t('دليل الحسابات','Chart of accounts'))+'</h3>' +
                 table(book.finance_accounts, ['code', 'name_ar', 'name_en', 'kind', 'active'], r => allowed('account_manage') && !ABCentral.viewAs ? btn('account-open', t('فتح الحساب', 'Open account'), r.id) : '') + setup();
         if (tab === 'import') return accountingImportPanel();
@@ -981,6 +993,11 @@
         if (key === 'item') {
             endpoint = 'items';
             payload = { ...d, companyIds: [co], priority: Number(d.priority), annualMonth: Number(d.annualMonth), active: true, methods: ['manual', 'automatic', 'bulk'] };
+        }
+        if(key==='work-tax'){
+            endpoint='work-amount/tax-policy';
+            if(!confirm(t('اعتماد النطاق المحدد للفواتير الجديدة فقط؟','Approve this scope for new invoices only?')))return;
+            payload={definitionId:d.definitionId,companyIds:fd.getAll('companyIds'),revision:book.workTax.revision,confirm:true};
         }
         if(key==='group-cash-funds'){
             endpoint='funds/group-defaults';

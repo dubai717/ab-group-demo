@@ -30,6 +30,16 @@ try{
  await p.locator('.stats-grid').waitFor();
  await p.click('[data-page=financialManagement]');
  await p.locator('#ld-company').selectOption(f.co1);
+ await p.click('[data-ld=tab][data-id=setup]');
+ const policy=p.locator('[data-ld-form=work-tax]');
+ await policy.locator('../summary').click();
+ await policy.locator('[name=definitionId]').selectOption(f.accounts.payable.id);
+ await policy.locator('[name=companyIds][value="'+companyId+'"]').check();
+ p.once('dialog',dialog=>dialog.accept());
+ const saved=p.waitForResponse(r=>r.url().endsWith('/work-amount/tax-policy')&&r.request().method()==='POST');
+ await policy.locator('[type=submit]').click();
+ assert.equal((await saved).status(),200);
+ await p.waitForFunction(()=>document.querySelector('[data-ld-form=work-tax] [name=companyIds][checked]'));
  const button=p.locator('.ld-navigation-group [data-id=collect] + [data-id=work]');
  await button.waitFor();
  assert.equal(await p.locator('.ld-navigation [data-id=work]').count(),1);
@@ -52,7 +62,17 @@ try{
    await p.locator('#wa-vehicle').waitFor();
    assert.match(await p.locator('#wa-vehicle option:checked').innerText(),/WORK-22/);
    assert.equal(await p.locator('#wa [name=itemId],#wa [data-wa=invoice] [name=reference]').count(),0);
+   const invoice=p.locator('[data-wa=invoice]');
+   await invoice.locator('../summary').click();
+   const tax=invoice.locator('[name=tax]');
+   assert.equal(await tax.locator('option').count(),2);
+   await invoice.locator('[name=amount]').fill('10000');
+   await tax.selectOption('inclusive');
+   assert.match(await invoice.locator('output').innerText(),/476\.19.*9523\.81/);
+   await tax.selectOption('none');
+   assert.match(await invoice.locator('output').innerText(),/0\.00.*10000\.00/);
    assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   await invoice.locator('../summary').click();
   }
  }
  await p.evaluate("setLocale('ar')");
