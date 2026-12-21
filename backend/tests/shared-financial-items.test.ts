@@ -69,17 +69,27 @@ test('shared mapping applies automatically in three companies, preserves overrid
         const third = await invoice(co3);
         assert(third.id);
         const unavailable=await f.req('POST','/api/ledger/accounts',{code:'group-missing-income',nameAr:'إيراد غير مجهز',
-            nameEn:'Synthetic unconfigured income',kind:'income',companyIds:[f.co1],currency:'AED'});
+            nameEn:'Synthetic unconfigured income',scope:'company',kind:'income',companyIds:[f.co1],currency:'AED'});
         const pending=await f.req('POST','/api/ledger/items',{...payload,nameEn:'Synthetic pending account',revenueId:unavailable.id});
         const missing=(await invoice(co3,pending.id,409)).missingAccounts;
         assert(missing.some((account:any)=>account.nameEn==='Synthetic unconfigured income'));
         assert((await book(co3)).finance_items.find((row:any)=>row.id===pending.id).missingAccounts.some((a:any)=>a.nameAr==='إيراد غير مجهز'));
         const beforeSetup=await count(co3);
         const setup=(companyId:string,status=200)=>f.req('POST','/api/ledger/accounts/setup-shared',{companyId},status);
-        assert.equal((await setup(co3)).installed,1);
+        // A deliberately company-only account stays unavailable even after setup.
+        assert.equal((await setup(co3)).installed,0);
+        await invoice(co3,pending.id,409);
+        const common=await f.req('POST','/api/ledger/accounts',{code:'group-income-new',nameAr:'إيراد مشترك',
+            nameEn:'Synthetic common income',kind:'income',companyIds:[f.co1],currency:'AED'});
+        const ready=await f.req('POST','/api/ledger/items',{...payload,nameEn:'Synthetic auto-linked account',revenueId:common.id});
+        for(const co of [f.co1,f.co2,co3]){
+            const data=await book(co);
+            assert.equal(data.finance_items.find((row:any)=>row.id===ready.id).mappingReady,true);
+            assert.equal(data.finance_chart.filter((ch:any)=>ch.definition_id===common.id).length,1);
+        }
         assert.deepEqual(await count(co3),beforeSetup);
         assert.equal((await setup(co3)).installed,0);
-        assert((await invoice(co3,pending.id)).id);
+        assert((await invoice(co3,ready.id)).id);
         const entries = (await f.admin.query(`select j.source_key,e.company_id,c.definition_id
             from ab.finance_journals j join ab.finance_entries e on e.journal_id=j.id
             join ab.finance_chart c on c.id=e.chart_id where j.source_key=any($1::text[])`,
