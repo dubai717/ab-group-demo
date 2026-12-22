@@ -30,7 +30,7 @@ test('An approved group agreement is available to financing requests in two comp
    date:investorToday(),name:'group.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 Synthetic').toString('base64')
   });
   const input={investorId:p.id,mode:'prefunded',currency:'AED',openingBalance:'100000',
-   effectiveOn:investorToday(),registrationBaseFee:'300',registrationShareAmount:'0',documentVersionId:document.versionId};
+   effectiveOn:investorToday(),registrationBaseFee:'300',registrationShareAmount:'60',documentVersionId:document.versionId};
   await f.admin.query("update ab.document_versions set scan_status='pending' where id=$1",[document.versionId]);
   const proposal={companyId:f.co1,vehicleType:'Truck',financeType:'investor',investorId:p.id,
    approximateValue:'10000',expectedFunding:'10000',months:3,expectedMonthly:'3333.33',currency:'AED'};
@@ -362,11 +362,17 @@ test('An approved group agreement is available to financing requests in two comp
   const payment18={method:'cash',receivedOn:day18,confirmed:true,amount:'10000'};
   await f.req('POST',wa+'/issue-and-collect',{bill:bill18,payment:{...payment18,amount:'11000'}},409);
   assert.equal((await read18()).cases.length,0);
-  const collected=await f.req('POST',wa+'/issue-and-collect',{bill:bill18,payment:payment18});
+  const wire18=await f.req('POST','/api/finance/operations',{companyId:f.co1,bankAccountId:banks.get(f.co1),kind:'receipt',
+   amount:'10000',currency:'AED',effectiveOn:day18,reason:'Synthetic cleared proceeds',reference:'WIRE-18',
+   counterpartId:f.accounts.ar.charts[f.co1],documentVersionId:proof,integrationRefs:{clientReference:f.client,vehicleReference:pinnedVehicle.id}});
+  await f.req('POST','/api/finance/operations/'+wire18.id+'/approve',{revision:1,bankConfirmation:'Synthetic confirmation'});
+  const bank18=async()=>(await f.admin.query('select sum(debit-credit)::text balance from ab.finance_entries where bank_account_id=$1',[banks.get(f.co1)])).rows[0].balance;
+  const bankBefore18=await bank18();
+  const collected=await f.req('POST',wa+'/issue-and-collect',{bill:bill18,payment:{...payment18,method:'transfer',operationId:wire18.id}});
   assert.equal(Number(collected.record.taxAmount),476.19);
   const rv18=(await read18()).receipts[0];
   assert.equal(Number(rv18.available),9523.81);
-  assert.match(rv18.reference,/^WC-/);
+  assert.equal(rv18.reference,'WIRE-18');
   const done18={...scope18,invoiceId:collected.record.invoiceId,receiptId:rv18.id,effectiveOn:day18,expectedBalance:rv18.available,reviewed:true,confirm:true,lines:[{invoiceId:issued[0].id,amount:'300'}]};
   await f.req('POST',wa+'/complete',{...done18,lines:[...done18.lines,{invoiceId:wrongInvoice.id,amount:'1'}]},409);
   assert.equal((await f.admin.query('select 1 from ab.finance_invoice_links where invoice_id=$1',[issued[0].id])).rowCount,0);
@@ -381,6 +387,9 @@ test('An approved group agreement is available to financing requests in two comp
   assert.equal((await f.req('GET',agreementURL)).financings.find((row:any)=>row.id===pinnedFunding.id).plateInvoiceId,issued[0].id);
 
 
+  assert.equal(await bank18(),bankBefore18);
+  const share18=async()=>Number((await f.req('GET',agreementURL)).financings.find((row:any)=>row.id===pinnedFunding.id).feeShare);
+  assert.equal(await share18(),60);
   // Equal invoices are distinct only with a fresh operation identity.
   const another18={...bill18,requestId:crypto.randomUUID()};
   const second18=await f.req('POST',wa+'/issue-and-collect',{bill:another18,payment:payment18});
@@ -390,6 +399,7 @@ test('An approved group agreement is available to financing requests in two comp
   const partial18=(await read18()).bills.find((b:any)=>b.id===loan18.id);
   assert.equal(partial18.itemId,mapping18.id);
   assert.equal(partial18.status,'Partial');
+  assert.equal(await share18(),60);
 
   // Spend the remaining cash with an empty note and repeat both confirmations.
   const blank=await f.req('POST',create,proposal);
