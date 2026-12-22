@@ -31,6 +31,7 @@ try{
  await p.click('[data-page=financialManagement]');
  await p.locator('#ld-company').selectOption(f.co1);
  await p.click('[data-ld=tab][data-id=setup]');
+ await p.locator('[data-fp-open="'+f.items.work_amount+'"]').locator('xpath=ancestor::tr').locator('td').first().click();
  const policy=p.locator('[data-ld-form=work-tax]');
  await policy.locator('../summary').click();
  await policy.locator('[name=definitionId]').selectOption(f.accounts.payable.id);
@@ -100,18 +101,19 @@ try{
    if(['itemId','tax','payerId','method'].includes(name))await el.selectOption(value||{index:1});
    else await el.fill(value);
   }
-  await form.locator('[name=confirm]').check();
+  if(action==='settlement')await form.locator('input[type=number]').last().fill('0');
+  if(action==='receipt')await form.locator('[name=confirm]').check();
   const handle=await form.elementHandle();
-  await form.locator('[type=submit]').click();
+  await form.locator('[type=submit]').last().click();
   await handle!.waitForElementState('hidden');
  }
  await send('invoice',{issuedOn:f.date,amount:'100',tax:'none'});
  await p.locator('#wa a[href*=documents]').waitFor();
- await send('receipt',{method:'cash',receivedOn:f.date,reference:'UI-2',amount:'100'});
+ await send('receipt',{method:'cash',receivedOn:f.date,received:'100'});
  const key=await p.locator('[data-wa=settlement] input[type=number]').first().getAttribute('name');
  assert.equal(key,target.id);
- await send('settlement',{reference:'UI-3',effectiveOn:f.date,[key!]:'25'});
- await p.locator('#wa').getByText(/WS-/).click();
+ await send('settlement',{effectiveOn:f.date,[key!]:'25'});
+ await p.locator('#wa').getByText(/WS-/).first().click();
  assert.match(await p.locator('#wa').innerText(),/75/);
  await p.evaluate("setLocale('en')");
  await p.setViewportSize({width:390,height:840});

@@ -10,7 +10,9 @@ import {contractingParty,contractingRight} from './contracting-access.js';
 import {receivables} from './receivables.js';
 import {financialApproval,priorityPolicy,orderDues} from './financial-package.js';
 import {L,company,financialItemChoices,customer,event,evidence,invoice,invoices,item,journal,line,need,open,resolve,reverse,allocateReceipt,ledgerRights} from './ledger-domain.js';
-import {refundRows,refundable,allowIncomingReturn} from './customer-refunds.js';
+import {nativeTargets} from './work-targets.js';
+import {customerCan} from './customers.js';
+import {refundVoucher,refundRows,refundable,allowIncomingReturn} from './customer-refunds.js';
 
 const id=z.uuid(),date=z.iso.date().refine(v=>v<=today(),'futureDate');
 const amount=z.string().regex(/^\d{1,14}(\.\d{1,2})?$/).refine(v=>L.units(v)>0n);
@@ -18,11 +20,11 @@ const ref=z.string().trim().min(1).max(100);
 const scope=z.object({companyId:id,customerId:id}).strict();
 const create=scope.extend({payerId:id,vehicleId:id,issuedOn:date,amount,
  invoiceId:id.optional(),notes:z.string().trim().max(2000).default(''),attachments:z.array(id).max(20).default([]),
- retainTax:z.boolean(),confirm:z.literal(true)});
-const receive=scope.extend({invoiceId:id,amount,receivedOn:date,reference:ref,confirmed:z.literal(true),
+ retainTax:z.boolean(),requestId:id.optional(),confirm:z.literal(true).optional()});
+const receive=scope.extend({invoiceId:id,amount,receivedOn:date,reference:ref.optional(),confirmed:z.literal(true),
  method:z.enum(['cash','cheque','transfer']),siteId:id.optional(),operationId:id.optional(),
  cheque:z.object({bankAccountId:id,issuedOn:date,dueOn:z.iso.date()}).strict().optional()});
-const settle=scope.extend({receiptId:id,invoiceId:id,effectiveOn:date,reference:ref,confirm:z.literal(true),
+const settle=scope.extend({receiptId:id,invoiceId:id,effectiveOn:date,reference:ref.optional(),confirm:z.literal(true),
  expectedBalance:z.string().optional(),lines:z.array(z.object({invoiceId:id,amount}).strict()).min(1).max(100)});
 const cancel=scope.extend({settlementId:id,effectiveOn:date,reason:ref,confirm:z.literal(true)});
 const normalized=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
@@ -102,9 +104,10 @@ async function register(c:any,cipher:any,m:any,s:any,input:z.infer<typeof create
  await lock(c,co+':work-registration');
  // Use the selected vehicle and source document to guard retries even when
  // the employee no longer enters an external invoice number.
- const identity=[d.payerId,d.customerId,d.vehicleId,d.issuedOn,L.money(L.units(d.amount)),d.invoiceId||'issue'];
+ const identity=[d.payerId,d.customerId,d.vehicleId,d.issuedOn,L.money(L.units(d.amount)),d.invoiceId||d.requestId||'issue'];
  const key=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
  const cases=await events(c,cipher,co,'work_registered');
+ if(d.requestId)requireOk(!cases.some((x:any)=>x.requestId===d.requestId),409,'duplicate');
  requireOk(!cases.some((x:any)=>x.key===key||d.invoiceId&&x.invoiceId===d.invoiceId),409,'duplicate');
  // The customer item is zero-rate. Retention is a separate, explicitly
  // authorized split of cleared funds, never another tax invoice.
@@ -148,24 +151,28 @@ async function receipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof receive>,co
  await mapping(c,cipher,m,co,w.itemId);
  const b=(await billRows(c,d)).find((x:any)=>x.id===w.invoiceId);
  requireOk(b&&d.receivedOn>=w.issuedOn&&L.units(b.outstanding)>=L.units(d.amount),409,'amountExceedsDues');
+ let reference=d.reference;
+ if(d.method==='cash'&&!reference)reference='WC-'+await number(c,s.tenant_id,'work-cash');
+ if(d.method==='transfer'){
+  const bank=(await c.query('select reference from ab.finance_operations where id=$1 and company_id=$2 and effective_on=$3 for share',[d.operationId,co,d.receivedOn])).rows[0];
+  requireOk(bank&&(!reference||reference===bank.reference),422,'invalidReference');
+  reference=bank.reference;
+ }
+ requireOk(reference,422,'invalidReference');
  const rows=await workReceipts(c,cipher,d);
- requireOk(!rows.some((x:any)=>x.payerId===w.payerId&&normalized(x.reference)===normalized(d.reference)),409,'duplicate');
+ requireOk(!rows.some((x:any)=>x.payerId===w.payerId&&normalized(x.reference)===normalized(reference!)),409,'duplicate');
  const prior=rows.filter((x:any)=>x.invoiceId===w.invoiceId&&x.state!=='Returned');
  const sum=(k:string)=>prior.reduce((n:bigint,r:any)=>n+L.units(r[k]),0n);
  requireOk(sum('amount')+L.units(d.amount)<=L.units(w.amount)-L.units(b.credited),409,'amountExceedsDues');
  const tax=L.taxPortion(L.units(w.amount)/10n,L.units(w.taxAmount)/10n,sum('amount')/10n,sum('tax')/10n,L.units(d.amount)/10n)*10n;
  requireOk(!w.vehicleId||w.vehicleId===b.vehicle_id,409,'invalidTargetInvoice');
- const work={vehicleId:b.vehicle_id,invoiceId:w.invoiceId,payerId:w.payerId,tax:L.money(tax),taxChartId:w.taxChartId,reference:d.reference};
+ const work={vehicleId:b.vehicle_id,invoiceId:w.invoiceId,payerId:w.payerId,tax:L.money(tax),taxChartId:w.taxChartId,reference};
  requireOk((d.method==='cheque')===!!d.cheque&&(d.method==='transfer')===!!d.operationId,422,'invalidReference');
- if(d.operationId){
-  const bank=await c.query('select 1 from ab.finance_operations where id=$1 and company_id=$2 and reference=$3 and effective_on=$4',[d.operationId,co,d.reference,d.receivedOn]);
-  requireOk(bank.rowCount,422,'invalidReference');
- }
  const input={companyId:co,customerId:d.customerId,vehicleId:b.vehicle_id,method:d.method,receivedOn:d.receivedOn,
   operationId:d.operationId,amount:d.amount,siteId:d.siteId,items:[{itemId:w.itemId,amount:d.amount}],currency:'AED',mode:'manual',
-  originalReference:d.reference,reason:'Work Amount '+w.reference,work,cheque:d.cheque?{...d.cheque,number:d.reference,beneficiary:m.state.companies.find((r:any)=>r.id===co).englishName}:undefined};
+  originalReference:reference,reason:'Work Amount '+w.reference,work,cheque:d.cheque?{...d.cheque,number:reference,beneficiary:m.state.companies.find((r:any)=>r.id===co).englishName}:undefined};
  const deferred=d.method==='cash'&&await financialApproval(c,cipher,m,co,'deposit-allocation');
- await checkPriority(c,cipher,m,s,d,[{invoiceId:w.invoiceId,amount:d.amount}],d.receivedOn);
+ // This receipt is earmarked for the third-party invoice. Rank customer debts only when allocating the cleared balance.
  return collect(c,m,s,input,false,[{invoiceId:w.invoiceId,amount:d.amount}],deferred,false,false,true);
 }
 
@@ -176,7 +183,13 @@ async function checkPriority(c:any,cipher:any,m:any,s:any,d:any,lines:any[],on:s
  if(!await financialApproval(c,cipher,m,d.companyId,'priority'))return;
  const policy=await priorityPolicy(c,cipher,d.companyId,m);
  if(!policy?.enabled)return;
- const bills=orderDues(await billRows(c,d),policy);
+ const linked=(await billRows(c,d)).filter((b:any)=>b.id!==d.invoiceId);
+ const ledger=await receivables(c,m,cipher,{companies:d.companyId,customerId:d.customerId,level:'customer'});
+ const original=ledger.rows.filter((b:any)=>!b.itemId&&b.dueOn<=on&&L.units(b.outstanding)>0n);
+ const native=await nativeTargets(c,cipher,m,d,original.map((b:any)=>b.id));
+ const bills=orderDues([...linked,...original.filter((b:any)=>native.get(b.id)?.eligible).map((b:any)=>({
+  ...b,item_id:native.get(b.id).rankItem,vehicle_id:b.vehicleId,written_off:b.writtenOff
+ }))],policy);
  for(const vehicle of new Set(lines.map(l=>bills.find((b:any)=>b.id===l.invoiceId)?.vehicle_id))){
   const group=bills.filter((b:any)=>b.vehicle_id===vehicle);
   const requested=lines.filter(l=>group.some((b:any)=>b.id===l.invoiceId));
@@ -188,7 +201,7 @@ async function checkPriority(c:any,cipher:any,m:any,s:any,d:any,lines:any[],on:s
    requireOk(take===L.units(requested.find(l=>l.invoiceId===b.id)?.amount||'0'),409,'allocationPolicyReview');
    remaining-=take;
   }
-  requireOk(!remaining,409,'allocationPolicyReview');
+  // An explicit allocation may use the remainder after all ranked current dues.
  }
 }
 
@@ -205,9 +218,10 @@ async function settleFromReceipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof s
  requireOk(!balance?.clearedOn||balance.clearedOn<=d.effectiveOn,409,'refundUnavailable');
  requireOk(balance?.available&&L.units(balance.amount)>=total,409,'insufficientCustomerCredit');
  requireOk(new Set(d.lines.map(x=>x.invoiceId)).size===d.lines.length,422,'duplicate');
+ await nativeTargets(c,cipher,m,d,d.lines.map(x=>x.invoiceId),s);
  await checkPriority(c,cipher,m,s,d,d.lines,d.effectiveOn);
  const prior=await events(c,cipher,co,'work_settlement');
- requireOk(!prior.some((x:any)=>normalized(x.reference)===normalized(d.reference)),409,'duplicate');
+ requireOk(!d.reference||!prior.some((x:any)=>normalized(x.reference)===normalized(d.reference!)),409,'duplicate');
  const work=await mapping(c,cipher,m,co,w.itemId);
  const liability=await resolve(c,co,'AED',work.data.payableId);
  const bills=await billRows(c,d);
@@ -239,7 +253,7 @@ async function settleFromReceipt(c:any,cipher:any,m:any,s:any,d:z.infer<typeof s
    [line(liability,L.units(entry.amount)),line(ar,-L.units(entry.amount))],detail);
   lines.push({...detail,journalId});
  }
- const document={...links,reference:d.reference,amount:L.money(total),lines};
+ const document={...links,reference:d.reference||documentNumber,amount:L.money(total),lines};
  await event(c,cipher,s,co,settlementId,'work_settlement',null,document);
  return document;
 }
@@ -277,7 +291,7 @@ async function workTaxChart(c:any,cipher:any,co:string,workLiability:string,poli
  if(!d.companyIds.includes(co)||!d.definitionId||d.definitionId===workLiability)return null;
  const rows=(await c.query(`select ch.id from ab.finance_chart ch join ab.finance_accounts a on a.id=ch.definition_id
   where ch.company_id=$1 and ch.definition_id=$2 and ch.currency='AED' and ch.active and a.active
-  and ch.kind='liability' and a.kind='liability' and ch.bank_account_id is null
+  and a.code<>'2110' and ch.kind='liability' and a.kind='liability' and ch.bank_account_id is null
   and not exists(select 1 from ab.settings where key='ledger-account-local:'||a.id::text)`,[co,d.definitionId])).rows;
  return rows.length===1?rows[0]:null;
 }
@@ -303,22 +317,41 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
    await event(c,cipher,s,co,d.definitionId,'work_tax_policy_approved',old,value);
   return {revision:value.revision};
  }));
+ app.get(path+'/vehicles',route(async(c:any,m:any,s:any,req:any)=>{
+  const q=z.string().trim().min(1).max(100).parse(req.query.q).toLowerCase();
+  const cos=m.state.companies.filter((x:any)=>x.status==='Active'&&vehicleRight(m,'view',x.id)&&contractingRight(m,'view',x.id)&&L.canOpen('work',ledgerRights(m,x.id))).map((x:any)=>x.id);
+  const vehicles=await c.query(`select v.*,u.file_number client_number,u.payload_cipher client,u.company_id client_co from ab.vehicles v
+    join ab.customers u on u.id=v.customer_id where u.status='Active' and v.company_id=any($1::uuid[]) order by v.file_number`,[cos]);
+  const rows=[];
+  for(const v of vehicles.rows){
+   if(!customerCan(m,'view',v.client_co))continue;
+   const {plate,fileNumber}=vehicleData(v,cipher);
+   if(![fileNumber,plate].some(x=>String(x||'').toLowerCase().includes(q)))continue;
+   rows.push({id:v.customer_id,fileNumber:String(v.client_number),fullName:cipher.open(v.client).fullName,vehicleId:v.id,companyId:v.company_id,vehicleNumber:fileNumber,plate});
+   if(rows.length===100)break;
+  }
+  return {rows};
+ }));
  app.get(path,route(async(c:any,m:any,s:any,req:any)=>{
   const d=scope.parse(req.query),co=d.companyId;
   await access(c,m,d);
   const choices=await financialItemChoices(c,cipher,m,co);
   const allowed=new Set(choices.map((x:any)=>x.id));
   const bills=(await billRows(c,d)).filter((b:any)=>allowed.has(b.item_id));
+  const workIds=new Set((await c.query("select id from ab.finance_items where category='work_amount'")).rows.map((x:any)=>x.id));
   const ledger=await receivables(c,m,cipher,{companies:co,customerId:d.customerId,level:'customer'});
+  const native=await nativeTargets(c,cipher,m,d,ledger.rows.filter((b:any)=>!b.itemId&&L.units(b.outstanding)>0n).map((b:any)=>b.id));
+  const policy=await financialApproval(c,cipher,m,co,'priority')?await priorityPolicy(c,cipher,co,m):null;
+  const rank=(id:string)=>policy?.enabled&&policy.itemIds.includes(id)?policy.itemIds.indexOf(id):100000;
   const other=ledger.rows.filter((b:any)=>(!b.itemId||b.currency!=='AED')&&(!b.itemId||allowed.has(b.itemId))&&L.units(b.outstanding)>0n)
    .map((b:any)=>({id:b.id,vehicleId:b.vehicleId,number:b.invoiceNumber,nameAr:b.itemNameAr,nameEn:b.itemNameEn,currency:b.currency,
-    status:b.status,dueOn:b.dueOn,outstanding:b.outstanding,readOnly:true}));
+    status:b.status,dueOn:b.dueOn,outstanding:b.outstanding,readOnly:true,reason:b.currency==='AED'?'accountMappingRequired':'currency',...native.get(b.id),priority:rank(native.get(b.id)?.rankItem)}));
   const cases=(await events(c,cipher,co,'work_registered')).filter((w:any)=>w.customerId===d.customerId&&allowed.has(w.itemId));
   const refunds=await refundRows(c,cipher,m,co,undefined,d.customerId);
   const canPay=L.canOpen('vouchers',ledgerRights(m,co));
   const receipts=(await workReceipts(c,cipher,d)).filter((r:any)=>cases.some((w:any)=>w.invoiceId===r.invoiceId)).map((r:any)=>{
    const refund=refunds.find((x:any)=>x.id===r.id);
-   return {...r,settled:refund?.settled||'0.000',available:refund?.available?refund.amount:'0.000',unpaid:refund?.status==='Paid'?'0.000':refund?.amount||'0.000',
+   return {...r,paid:refund?.status==='Paid'?refund.amount:'0.000',settled:refund?.settled||'0.000',available:refund?.available?refund.amount:'0.000',unpaid:refund?.status==='Paid'?'0.000':refund?.amount||'0.000',
     ...(canPay?{voucherId:refund?.voucherId,voucherNumber:refund?.voucherNumber,voucherState:refund?.status}:{})};
   });
   const reversed=await events(c,cipher,co,'work_reversed');
@@ -342,10 +375,34 @@ export function registerWorkAmount(app:any,route:any,cipher:any,collect:any){
   const taxReady=!!(workItemId&&await workTaxChart(c,cipher,co,(await mapping(c,cipher,m,co,workItemId)).data.payableId));
   return {customerNumber:String(client.file_number),vehicles:await workVehicles(c,cipher,m,d.customerId),
    canCreatePayer:contractingRight(m,'create',co),canUpload:m.company.canManageFiles(co)&&m.company.canFiles(co),
-   workItemId,taxReady,
+   workItemId,taxReady,today:today(),
    customerName:cipher.open(client.payload_cipher).fullName,cases,receipts,settlements,transfers,
-   bills:other.concat(bills.map((b:any)=>({id:b.id,vehicleId:b.vehicle_id,number:b.invoiceNumber,eligible:eligible.has(b.item_id)&&!L.units(b.written_off),nameAr:b.name_ar,nameEn:b.name_en,itemId:b.item_id,
+   bills:other.concat(bills.map((b:any)=>({id:b.id,vehicleId:b.vehicle_id,number:b.invoiceNumber,priority:rank(b.item_id),work:workIds.has(b.item_id),reason:b.kind==='service'&&b.dueOn>today()?'invoiceNotDue':'accountMappingRequired',eligible:eligible.has(b.item_id)&&!L.units(b.written_off)&&b.issued_on.toISOString().slice(0,10)<=today()&&!(b.kind==='service'&&b.dueOn>today()),nameAr:b.name_ar,nameEn:b.name_en,itemId:b.item_id,
     amount:b.amount,outstanding:b.outstanding,status:b.status,issuedOn:b.issued_on.toISOString().slice(0,10),dueOn:b.dueOn})))};
+ }));
+ app.post(path+'/issue-and-collect',route(async(c:any,m:any,s:any,req:any)=>{
+  const {bill,payment}=z.object({bill:create,payment:receive.omit({companyId:true,customerId:true,invoiceId:true})}).strict().parse(req.body);
+  await access(c,m,bill);
+  await lock(c,s.tenant_id+':customer-collection:'+bill.customerId);
+  const record=await register(c,cipher,m,s,bill);
+  const rv=await receipt(c,cipher,m,s,{...payment,companyId:bill.companyId,customerId:bill.customerId,invoiceId:record.invoiceId!},collect);
+  return {record,rv};
+ }));
+ app.post(path+'/complete',route(async(c:any,m:any,s:any,req:any)=>{
+  const d=settle.extend({lines:settle.shape.lines.min(0),expectedBalance:z.string(),reviewed:z.literal(true)}).parse(req.body);
+  await access(c,m,d);
+  need(m,'voucher_create',d.companyId);
+  await lock(c,s.tenant_id+':customer-collection:'+d.customerId);
+  for(const key of d.lines.map(x=>x.invoiceId).sort())await lock(c,s.tenant_id+':invoice-allocation:'+key);
+  const rv=(await workReceipts(c,cipher,d)).find((x:any)=>x.id===d.receiptId&&x.invoiceId===d.invoiceId);
+  requireOk(rv&&rv.state==='Cleared',409,'refundUnavailable');
+  await lock(c,'refund:'+rv.batchId);
+  const [before]=await refundRows(c,cipher,m,d.companyId,d.receiptId,d.customerId);
+  requireOk(before?.available&&before.amount===d.expectedBalance,409,'allocationChanged');
+  const document=d.lines.length?await settleFromReceipt(c,cipher,m,s,d):null;
+  const left=L.units(before.amount)-L.units(document?.amount||'0');
+  const voucher=left?await refundVoucher(c,cipher,m,s,{companyId:d.companyId,receiptId:d.receiptId,issuedOn:d.effectiveOn,amount:L.money(left)}):null;
+  return {document,voucher};
  }));
  for(const [action,schema,fn] of [['invoice',create,register],['receipt',receive,receipt],['settlement',settle,settleFromReceipt],['reverse',cancel,correct]] as const){
   app.post(path+'/'+action,route(async(c:any,m:any,s:any,req:any)=>{

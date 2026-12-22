@@ -97,7 +97,7 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   const third=await post('invoice',{...data,amount:'40'});
   const beforeTransfer=await balances();
   assert((await read()).transfers.some((x:any)=>x.id===transfer.id));
-  await post('receipt',{...receipt,invoiceId:third.invoiceId,amount:'40',method:'transfer',reference:'TR-WA',operationId:transfer.id});
+  await post('receipt',{...receipt,invoiceId:third.invoiceId,amount:'40',method:'transfer',reference:undefined,operationId:transfer.id});
   const bankCode=Object.keys(beforeTransfer).find(k=>k.startsWith('bank'))!;
   assert.equal((await balances())[bankCode],beforeTransfer[bankCode]);
   assert.equal((await read()).transfers.length,0);

@@ -12,6 +12,7 @@ export function unitDisplay(d:any){
  return {...d,name:'العلاقات العامة',nameAr:'العلاقات العامة',nameEn:'Public Relations'};
 }
 export function feeLabel(kind:string,key:string){
+ if(kind==='finance')return ['قسط تمويل','Finance instalment'];
  if(kind==='service')return ['الرسوم الإدارية الشهرية','Monthly Administrative Fees'];
  if(kind==='admin'&&key?.startsWith('investor-registration:'))return ['رسوم تسجيل المركبة','Vehicle registration fee'];
  return null;
