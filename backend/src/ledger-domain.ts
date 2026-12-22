@@ -160,7 +160,7 @@ export async function linkInvoice(c: any, cipher: any, m: any, s: any, id: strin
     }
     if (tax) {
         const taxAccount = await resolve(c, i.company_id, i.currency, it.data.taxAccountId);
-        requireOk(taxAccount.kind === 'liability', 422, 'accountMappingRequired');
+        requireOk(!/^2106(?:[:-]|$)/.test(taxAccount.code)&&taxAccount.kind === 'liability', 422, 'accountMappingRequired');
         lines.push(line(taxAccount, -tax));
     }
     await journal(c, cipher, s, i.company_id, date, i.currency, 'invoice:' + id, lines, { invoiceId: id, itemId: it.id, principal:L.money(principal), taxRate: it.data.taxRate || '0', taxAmount: L.money(tax) });

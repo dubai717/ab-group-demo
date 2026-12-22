@@ -1831,3 +1831,9 @@ dialog[data-unit-links] ul { list-style: none; padding: 0; }
 #guide-step button { min-height:40px; padding:6px 10px; }
 #guide-step button:not(.primary-btn) { color:#005e53; background:#eaf7f3; }
 #guide-step button:disabled { opacity:.55; }
+#wa [data-method-slot],#wa [data-collect]{display:contents}
+#wa .wa-stats,#wa output:not(:empty){display:block;background:#14857212;border-inline-start:4px solid #148572;padding:.8rem;border-radius:.5rem;line-height:1.9;font-weight:700}
+#wa .wa-lines{overflow:auto;max-height:22rem}
+#wa .wa-lines input{min-width:7rem}
+#wa article{border-inline-start:4px solid #148572}
+.ld-section td{overflow-wrap:anywhere;white-space:normal}

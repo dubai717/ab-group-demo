@@ -330,6 +330,66 @@ test('An approved group agreement is available to financing requests in two comp
   assert.deepEqual(issued,[{id:activation.registrationFeeInvoiceId,amount:'300.000'}]);
   const pinnedStatement=await f.req('GET',agreementURL);
   assert.equal(pinnedStatement.financings.find((row:any)=>row.id===pinnedFunding.id).plateInvoiceId,issued[0].id);
+  for(const path of ['016_marketing','022_contracting_companies'])await f.admin.query(await readFile('supabase/additive/'+path+'.sql','utf8'));
+  const scope18={companyId:f.co1,customerId:f.client!},day18=investorToday();
+  const account18=(code:string,kind:string,name:string)=>f.req('POST','/api/ledger/accounts',{code,kind,nameAr:name,nameEn:name,companyIds:[f.co1,f.co2],scope:'group',currency:'AED'});
+  await account18('1101','asset','ذمم العملاء');
+  await account18('4102','income','إيرادات التسجيل');
+  const tax18=await account18('2106','liability','ضريبة مستحقات العمل المستبقاة');
+  const wa='/api/ledger/work-amount';
+  const read18=()=>f.req('GET',wa+'?'+new URLSearchParams(scope18));
+  await f.req('POST',wa+'/tax-policy',{definitionId:tax18.id,companyIds:[f.co1,f.co2],revision:0,confirm:true});
+  const payer18=await f.req('POST','/api/contracting-companies',{companyId:f.co1,nameAr:'شركة الاختبار للنقل',nameEn:'Test Transport',licenseNumber:'WA018',licenseAuthority:'Synthetic',contacts:[{name:'Test',phone:'+971500000000',primary:true}]});
+  const session18=(await f.admin.query("select tenant_id,id user_id from ab.users where role_id='owner' limit 1")).rows[0];
+  const {financingPayable}=await import('../src/investor-settlement.js');
+  const {ensureInvestorCapitalAccount}=await import('../src/investor-capital-account.js');
+  await ensureInvestorCapitalAccount(f.admin,session18,p.id);
+  const held18=await financingPayable(f.admin,session18,f.co1,p.id,'AED');
+  assert.equal((await financingPayable(f.admin,session18,f.co1,p.id,'AED')).id,held18.id);
+  await account18('2110','income','Output VAT Payable');
+  await f.req('POST','/api/ledger/accounts/prepare-group',{});
+  const chart18=(await f.req('GET','/api/ledger/workbench?companyId='+f.co1)).finance_accounts;
+  assert.equal(chart18.find((x:any)=>x.code==='2110').kind,'liability');
+  assert.equal(chart18.filter((x:any)=>x.investorId===p.id&&x.name_ar.includes('مستثمر مجموعة تجريبي')).length,2);
+  const mapping18=await f.req('POST','/api/ledger/items',{code:'FI-000001',nameAr:'القسط',nameEn:'Instalment',category:'general',companyIds:[f.co1,f.co2],
+   invoice:true,receipt:true,payment:false,methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.income.id});
+  const before18=await read18();
+  const loan18=before18.bills.find((b:any)=>b.rankItem===mapping18.id&&b.eligible);
+  assert.ok(loan18);
+  assert.equal(before18.bills.find((x:any)=>x.id===issued[0].id).eligible,true);
+  assert.ok(!before18.bills.find((x:any)=>x.id===wrongInvoice.id).eligible);
+  const bill18={...scope18,vehicleId:pinnedVehicle.id,payerId:payer18.id,amount:'10000',issuedOn:day18,retainTax:true,requestId:crypto.randomUUID()};
+  const payment18={method:'cash',receivedOn:day18,confirmed:true,amount:'10000'};
+  await f.req('POST',wa+'/issue-and-collect',{bill:bill18,payment:{...payment18,amount:'11000'}},409);
+  assert.equal((await read18()).cases.length,0);
+  const collected=await f.req('POST',wa+'/issue-and-collect',{bill:bill18,payment:payment18});
+  assert.equal(Number(collected.record.taxAmount),476.19);
+  const rv18=(await read18()).receipts[0];
+  assert.equal(Number(rv18.available),9523.81);
+  assert.match(rv18.reference,/^WC-/);
+  const done18={...scope18,invoiceId:collected.record.invoiceId,receiptId:rv18.id,effectiveOn:day18,expectedBalance:rv18.available,reviewed:true,confirm:true,lines:[{invoiceId:issued[0].id,amount:'300'}]};
+  await f.req('POST',wa+'/complete',{...done18,lines:[...done18.lines,{invoiceId:wrongInvoice.id,amount:'1'}]},409);
+  assert.equal((await f.admin.query('select 1 from ab.finance_invoice_links where invoice_id=$1',[issued[0].id])).rowCount,0);
+  await f.req('POST',wa+'/complete',done18);
+  await f.req('POST',wa+'/complete',done18,409);
+  const after18=await read18();
+  assert.equal(Number(after18.receipts[0].unpaid),9223.81);
+  assert.equal(Number(after18.receipts[0].available),0);
+  assert.equal(after18.settlements.length,1);
+  assert.equal(after18.bills.find((x:any)=>x.id===issued[0].id).status,'Paid');
+  assert.equal((await f.admin.query("select 1 from ab.finance_journals where source_key=$1",['invoice:'+issued[0].id])).rowCount,1);
+  assert.equal((await f.req('GET',agreementURL)).financings.find((row:any)=>row.id===pinnedFunding.id).plateInvoiceId,issued[0].id);
+
+
+  // Equal invoices are distinct only with a fresh operation identity.
+  const another18={...bill18,requestId:crypto.randomUUID()};
+  const second18=await f.req('POST',wa+'/issue-and-collect',{bill:another18,payment:payment18});
+  await f.req('POST',wa+'/issue-and-collect',{bill:another18,payment:payment18},409);
+  const instalment18={...done18,invoiceId:second18.record.invoiceId,receiptId:second18.rv.receipts[0].id,lines:[{invoiceId:loan18.id,amount:'100'}]};
+  await f.req('POST',wa+'/settlement',Object.fromEntries(Object.entries(instalment18).filter(([k])=>k!=='reviewed')));
+  const partial18=(await read18()).bills.find((b:any)=>b.id===loan18.id);
+  assert.equal(partial18.itemId,mapping18.id);
+  assert.equal(partial18.status,'Partial');
 
   // Spend the remaining cash with an empty note and repeat both confirmations.
   const blank=await f.req('POST',create,proposal);

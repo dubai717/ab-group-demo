@@ -201,6 +201,7 @@
                 ?button('group-item-mapping',t('اعتماد الربط للمجموعة','Approve group mapping'),record.id):'')+
             (record.active&&record.category!=='monthly_followup'&&can('configure')
                 ?button('item-mapping',t('اعتماد الربط المحاسبي لهذه الشركة','Approve accounting mapping for this company'),record.id):'')+
+            (record.category==='work_amount'?context.workTaxSetup?.()||'':'')+
             (edit?button('item-edit',t('تعديل البند','Edit item'),record.id)+button('item-remove',t('مسح أو تعطيل البند','Remove or disable item'),record.id):'')+
             '<h4>'+e(t(...names.entitlements))+'</h4>'+body('entitlements',context,record)+
             '<h4>'+e(t(...names.compliance))+'</h4>'+body('compliance',context,record)+'</section>';

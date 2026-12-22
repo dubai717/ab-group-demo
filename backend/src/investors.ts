@@ -132,8 +132,16 @@ async function bankedVehicleInvoices(c:any,vehicleId:string,cutoff:string|null){
   from ab.vehicle_invoices i
   left join ab.vehicle_allocations a on a.invoice_id=i.id and a.tenant_id=i.tenant_id and a.company_id=i.company_id
    and not exists(select 1 from ab.finance_allocation_reversals rev where rev.allocation_id=a.id)
-  left join ab.finance_receipts r on r.id=a.receipt_id and r.company_id=i.company_id and r.tenant_id=i.tenant_id
-  left join ab.finance_operations o on o.id=coalesce(a.operation_id,r.deposit_operation_id) and o.company_id=i.company_id and o.tenant_id=i.tenant_id and o.currency=i.currency
+  left join ab.finance_receipts applied on applied.id=a.receipt_id and applied.company_id=i.company_id and applied.tenant_id=i.tenant_id
+  -- An internal credit earns the contractual share only when its source RV is banked.
+  left join ab.finance_receipts r on r.tenant_id=i.tenant_id and r.company_id=i.company_id and
+   (case when applied.kind='credit' and applied.reference like 'WA-%' then
+      applied.payment_state='Cleared' and ($2::date is null or applied.received_on<=$2)
+      and applied.reference like 'WA-'||r.id::text||':%' and r.customer_id=i.customer_id and r.payment_state='Cleared'
+      and r.kind<>'credit' and r.currency=i.currency
+    else r.id=applied.id end)
+  left join ab.finance_receipt_batches source on source.id=r.batch_id and source.company_id=i.company_id and applied.kind='credit'
+  left join ab.finance_operations o on o.id=coalesce(a.operation_id,r.deposit_operation_id,source.operation_id) and o.company_id=i.company_id and o.tenant_id=i.tenant_id and o.currency=i.currency
   left join ab.finance_cheques ch on ch.id=o.cheque_id and ch.tenant_id=i.tenant_id
   left join lateral (
    select sum(-m.amount) amount from ab.finance_custody_moves m

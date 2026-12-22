@@ -1,3 +1,5 @@
+import {investorManager} from './investors.js';
+import {investorProfileData} from './investor-registry.js';
 import {registerWorkAmount,workAvailable,workTaxPolicy} from './work-amount.js';
 import {hiddenFinancialSources,statementDepositGuard,customerFinanceScope} from './finance.js';
 import {bankDifferences,canAttachSlip,depositOverview,slipStatus,syncDeposits} from './deposit-control.js';
@@ -238,6 +240,32 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 return {...r,...(tab==='finance_custody_transfers'?handoverTimes(r):{}),...(details?{details}:{}),payload_cipher:undefined};
             });
         }
+        // Resolve display names on read. Never rewrite journal snapshots or the account key.
+        const investorCodes=new Map<string,any[]>();
+        for(const a of [...out.finance_accounts,...out.finance_chart]){
+            const match=/^(INV|IF)-([a-f0-9]{32})(?:[:-][A-Z]{3})?$/.exec(a.code);
+            if(!match)continue;
+            const group=investorCodes.get(match[2])||[];
+            group.push(a);
+            investorCodes.set(match[2],group);
+        }
+        if(investorCodes.size&&investorManager(m,co)&&(await c.query("select to_regclass('ab.investor_profiles') ok")).rows[0].ok){
+            const profiles=(await c.query(`select p.* from ab.investor_profiles p where p.id=any($1::uuid[])
+                and ($2 or exists(select 1 from ab.investor_agreements a left join ab.investor_funding_requests f on f.agreement_id=a.id
+                    where a.investor_id=p.id and (a.company_id=$3 or f.company_id=$3)))`,[[...investorCodes.keys()],m.actor.roleId==='owner',co])).rows;
+            for(const profile of profiles){
+                const person=await investorProfileData(c,cipher,profile);
+                const short=profile.id.slice(0,8);
+                const number=profile.file_number||person.investorNumber||(profiles.some((x:any)=>x.id!==profile.id&&x.id.startsWith(short))?profile.id:short);
+                for(const a of investorCodes.get(profile.id.replaceAll('-',''))||[]){
+                    const capital=a.code.startsWith('INV-');
+                    a.investorId=profile.id;
+                    a.originalAr=a.name_ar;a.originalEn=a.name_en;
+                    a.name_ar=(capital?'رأس مال المستثمر':'التزام تمويل المركبات')+' — '+(person.nameAr||person.nameEn)+' ('+number+')';
+                    a.name_en=(capital?'Investor capital':'Vehicle financing payable')+' — '+(person.nameEn||person.nameAr)+' ('+number+')';
+                }
+            }
+        }
         if(['deposit','deposit_verify','audit'].some(right=>financeRight(m,'ledger_'+right,co)))
             out.depositControl=await depositOverview(c,cipher,m,co);
         out.custodyRecipients=m.state.users.filter((u:any)=>custodyReceiver(m,co,u.id))
@@ -284,7 +312,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         if (req.method !== 'GET') {
             requireOk(!!req.headers['idempotency-key'], 422, 'idempotencyRequired');
             // Keep nature changes isolated while ledger writers resolve accounts and save their references.
-            await lockAccountNature(c,s.tenant_id,req.method==='PATCH' &&
+            await lockAccountNature(c,s.tenant_id,req.url==='/api/ledger/accounts/prepare-group'||req.method==='PATCH' &&
                 /^\/api\/ledger\/accounts\/[^/?]+(?:\?|$)/.test(req.url) && req.body?.kind!==undefined);
         }
         try {
@@ -332,9 +360,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         }
         return installed;
     }
-    app.post('/api/ledger/accounts/prepare-group',route(async(c:any,m:any,s:any)=>({
-        installed:await prepareAllGroupCharts(c,m,s)
-    })));
+    app.post('/api/ledger/accounts/prepare-group',route(async(c:any,m:any,s:any)=>{
+        requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+        const vat=(await c.query("select * from ab.finance_accounts where code='2110' and lower(trim(name_en))='output vat payable' and kind='income' for update")).rows[0];
+        if(vat)await updateAccount(c,m,s,vat.id,{nameAr:vat.name_ar,nameEn:vat.name_en,active:vat.active,kind:'liability'});
+        return {installed:await prepareAllGroupCharts(c,m,s)};
+    }));
     app.post('/api/ledger/accounts/setup-shared',route(async(c:any,m:any,s:any,req:any)=>{
         const {companyId}=z.object({companyId:id}).strict().parse(req.body);
         need(m,'view',companyId);
@@ -393,7 +424,10 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     app.patch('/api/ledger/accounts/:id', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({nameAr:text,nameEn:text,active:z.boolean(),kind:accountNature.optional()}).strict().parse(req.body);
-        const r = (await c.query('select * from ab.finance_accounts where id=$1 for update',[id.parse(req.params.id)])).rows[0];
+        return updateAccount(c,m,s,id.parse(req.params.id),d);
+    }));
+    async function updateAccount(c:any,m:any,s:any,key:string,d:any){
+        const r = (await c.query('select * from ab.finance_accounts where id=$1 for update',[key])).rows[0];
         requireOk(r,404,'notFound');
         const charts = (await c.query('select id,company_id,bank_account_id,kind from ab.finance_chart where definition_id=$1 order by id for update',[r.id])).rows;
         const companies = new Set<string>(charts.map((row:any)=>row.company_id));
@@ -411,12 +445,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             ) used`,[chartIds])).rows[0].used;
             requireOk(!used&&!charts.some((row:any)=>row.bank_account_id||row.kind==='bank'),409,'usedAccountNatureImmutable');
             const settings = (await c.query(`select value->>'cipher' cipher from ab.settings
-                where key=$1 or key like 'ledger-item-mapping:%'
+                where key=$1 or key='ledger:work-tax-v1' or key like 'ledger-item-mapping:%'
                    or key ~ '^ledger:[0-9a-f-]{36}$'
                    or key like 'financial-package-v1:monthly-followup:%'
                 union all select payload_cipher from ab.finance_items`,[groupCollectionKey])).rows;
             const references = new Set([r.id,...chartIds]);
-            const fields = [...itemAccountFields,...Object.entries(collectionAccounts).flatMap(([field,[definition]])=>
+            const fields = ['definitionId',...itemAccountFields,...Object.entries(collectionAccounts).flatMap(([field,[definition]])=>
                 [field,definition]),'incomeAccountId'];
             requireOk(!settings.some(({cipher:payload}:any)=>{
                 const value = cipher.open(payload);
@@ -430,7 +464,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             await event(c,cipher,s,co,r.id,'account_updated',
                 {nameAr:r.name_ar,nameEn:r.name_en,active:r.active,kind:r.kind},{...d,kind});
         return { id: r.id };
-    }));
+    }
     const itemSchema = z.object({ refundable:z.boolean().optional(), code: z.string().trim().min(1).max(40).optional(), nameAr: text, nameEn: text, category: z.string().min(1).max(100), priority: z.number().int().min(0).max(10000).default(100), active: z.boolean().default(true), companyIds: z.array(id).min(1).max(100), invoice: z.boolean(), receipt: z.boolean(), payment: z.boolean(), methods: z.array(z.enum(['manual', 'automatic', 'bulk'])).min(1), receivableId: opt, revenueId: opt, expenseId: opt, payableId: opt, permission: z.enum(L.rights).optional(), recurrence: z.enum(['none', 'monthly', 'annual', 'contract']).default('none'), annualMonth: z.number().int().min(0).max(12).default(0), recurrenceStart: day.optional(), recurringAmount: money.default('0'), templateItemId:id.optional(),recurrenceBinding:z.enum(['explicit','legacy']).optional(), dueDateBasis:z.enum(['relationship_start','vehicle_registration','specific']).optional(), taxAccountId: opt, taxRate: z.string().regex(/^\d{1,2}(\.\d{1,3})?$/).default('0') }).strict();
     const itemRequest=itemSchema.extend({monthlyFollowup:z.object({
         companyId:id,incomeAccountId:id,effectiveOn:day,amount:positive,
@@ -441,6 +475,9 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         if(!rule)return;
         requireOk(companyIds.includes(rule.companyId),403,'denied');
         await saveMonthlyFollowup(c,cipher,m,s,{...rule,itemId,confirm:true});
+    }
+    async function salesTaxAccount(c:any,d:any){
+        if(d.taxAccountId&&Number(d.taxRate))requireOk(!(await c.query("select 1 from ab.finance_accounts where id=$1 and code='2106'",[d.taxAccountId])).rowCount,422,'accountMappingRequired');
     }
     const mappingSchema=z.object({companyId:id,shared:z.literal(true).optional(),currency,receivableId:opt,revenueId:opt,expenseId:opt,payableId:opt,taxAccountId:opt,
         taxRate:z.string().regex(/^\d{1,2}(\.\d{1,3})?$/).default('0'),confirm:z.literal(true)}).strict();
@@ -453,6 +490,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(row?.active&&row.category!=='monthly_followup',422,'invalidItem');
         const definition=cipher.open(row.payload_cipher);
         if(definition.permission)requireOk(financeRight(m,definition.permission,d.companyId),403,'denied');
+        await salesTaxAccount(c,d);
         const before=await approvedItemMapping(c,cipher,key,d.companyId), mapping=itemAccountMapping(d);
         const existing=companyItemData(definition,before);
         if(existing&&itemAccountFields.some(field=>itemAccountMapping(existing)[field]!==mapping[field])){
@@ -539,6 +577,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         if(!hasMapping)return true;
         requireOk(!d.invoice || d.receivableId && d.revenueId, 422, 'accountMappingRequired');
         requireOk(!d.payment || d.expenseId && d.payableId, 422, 'accountMappingRequired');
+        await salesTaxAccount(c,d);
         requireOk(L.units(d.taxRate) === 0n || !!d.taxAccountId, 422, 'taxAccountRequired');
         return false;
     }
@@ -2502,7 +2541,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             }
             else if (q.kind === 'vat') {
                 const taxIds = (await c.query('select payload_cipher from ab.finance_items')).rows.map((r: any) => cipher.open(r.payload_cipher).taxAccountId).filter(Boolean);
-                const chartIds = (await c.query('select id from ab.finance_chart where definition_id=any($1::uuid[])', [taxIds])).rows.map((r: any) => r.id);
+                const chartIds = (await c.query("select ch.id from ab.finance_chart ch join ab.finance_accounts a on a.id=ch.definition_id where ch.definition_id=any($1::uuid[]) and a.code<>'2106'", [taxIds])).rows.map((r: any) => r.id);
                 rows = source.filter((r: any) => chartIds.includes(r.chart_id) && r.date.toISOString().slice(0, 10) >= q.from).map((r: any) => ({ ...r, tax: L.money(L.units(r.credit) - L.units(r.debit)), date: r.date.toISOString().slice(0, 10) }));
                 scope = 'posted configured tax-account entries; management report, not a certified VAT return';
             }
