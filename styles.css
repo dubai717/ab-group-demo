@@ -1846,3 +1846,24 @@ dialog[data-unit-links] ul { list-style: none; padding: 0; }
 .funding-task button{margin:.5rem}
 #guide-target[hidden]{display:none!important}
 #guide-step{pointer-events:auto}
+.fp-item-register h3{display:flex;align-items:center;justify-content:space-between}
+.fp-item-register h3 small{background:#eee;padding:.15rem .65rem;border-radius:1rem}
+.fp-item-register [data-ft-table] table{width:100%;min-width:0;border-collapse:separate;border-spacing:0 .48rem}
+.fp-item-register [data-ft-table] :is(th,td){text-align:center;white-space:normal;overflow-wrap:anywhere;border:0;padding:.7rem .4rem}
+.fp-item-register [data-ft-table] :is(th,td):nth-child(2){text-align:start;width:40%}
+.fp-item-register [data-ft-table] :is(th,td):first-child{border-start-start-radius:.45rem;border-end-start-radius:.45rem}
+.fp-item-register [data-ft-table] :is(th,td):last-child{border-start-end-radius:.45rem;border-end-end-radius:.45rem}
+.fp-item-register [data-ft-table] th{background:#681c14;color:#fff}
+.fp-item-register [data-ft-table] tbody tr:nth-child(odd) td{background:#f3f3f3}
+.fp-item-register [data-ft-table] tbody tr:nth-child(even) td{background:#fafafa}
+.fp-item-register [data-ft-table] tbody tr:is(:hover,:focus) td{background:#fcecd9}
+.fp-flag{display:inline-grid;place-items:center;width:1.05rem;height:1.05rem;border:1.5px solid currentColor;border-radius:50%;font:bold .83rem/1 Arial;color:#555}
+.fp-flag[data-allowed=true]{color:white;background:#006f2a;border-color:#006f2a}
+@media(max-width:600px){.fp-item-register [data-ft-table] :is(th,td){font-size:.76rem;padding:.5rem .12rem}.fp-item-register [data-ft-table] :is(th,td):nth-child(2){width:31%}}
+.fp-item-register [data-ft-table] .rg-filter:not([open]){min-width:0}
+.fp-item-register [data-ft-table] .rg-filter summary{min-width:0;white-space:normal;justify-content:center;gap:.15rem;flex-wrap:wrap}
+@media(max-width:700px){
+ .fp-item-register [data-ft-table] table:not(:has(.rg-filter[open])){table-layout:fixed}
+ .fp-item-register [data-ft-table] .rg-filter summary span{white-space:normal;overflow-wrap:normal;line-height:1.4}
+ .fp-item-register [data-ft-table] th:first-child{width:14%}
+}

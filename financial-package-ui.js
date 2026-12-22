@@ -10,7 +10,7 @@
     const recurrence = { none: ['مرة واحدة', 'One time'], monthly: ['شهري', 'Monthly'], annual: ['سنوي', 'Annual'], contract: ['حسب جدول العقد', 'Contract schedule'] };
     const f = (name, ar, en, type = 'text', value = '', options, required = true) => ({ name, ar, en, type, value, options, required });
     const choices = o => Object.entries(o).map(([id, v]) => ({ id, name: t(...v) }));
-    const itemName = r => getLocale() === 'ar' ? r.name_ar : r.name_en;
+    const itemName = r => (r.number?r.number+' — ':'')+(getLocale() === 'ar' ? r.name_ar : r.name_en);
     const button = (action, title, id = '') => `<button type="button" class="secondary-btn" data-fp="${action}" data-id="${e(id)}">${e(title)}</button>`;
     const missingLabels={receivableId:['حساب المستحقات','Receivables account'],revenueId:['حساب الإيراد أو الأمانات','Income or liability account'],
         expenseId:['حساب المصروف','Expense account'],payableId:['حساب الدائنين','Payables account'],taxAccountId:['حساب الضريبة','Tax account'],custodyAccountId:['حساب عهدة النقد','Cash custody account'],chequeTransitAccountId:['الشيكات قيد التحصيل','Cheques in transit'],customerCreditAccountId:['أمانات العملاء','Customer credit account']};
@@ -19,7 +19,7 @@
     const can = key => ctx?.book.rights.includes('ledger_' + key), options = () => ctx.book.finance_items.map(r => ({ id: r.id, name: itemName(r) }));
     const accounts = () => ctx.book.finance_accounts.filter(r => r.active).map(r => ({ id: r.id, name: getLocale() === 'ar' ? r.name_ar : r.name_en }));
     const call = (path, method, body, key) => ctx.api('package/' + path, method, body, key), confirmChange = () => confirm(t('راجع التغييرات. هل تؤكد حفظها؟ لن يُغير الحفظ تحصيلات سابقة.', 'Review the changes. Confirm saving? Previous collections will remain unchanged.'));
-    const msg = err => ({ itemAccountingMappingPending:[pendingMapping(),missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — '), usedItemMappingImmutable:t('الربط مستخدم في مستندات محفوظة.', 'This mapping is used by retained documents.'), itemRemovalSchemaPending:t('مسح البند غير المستخدم يتطلب اعتماد تحديث قاعدة البيانات.','Removing unused items requires the reviewed database update.'), monthlyDueRequired:t('أدخل مبلغ الاستحقاق الشهري للبند.','Enter the monthly due amount for the item.'), invalidCostCentre:t('اختر مركز تكلفة نشطاً تابعاً للشركة.','Choose an active cost centre for this company.'),duplicateCostCentre:t('يوجد مركز تكلفة بالاسم نفسه.','A cost centre with this name already exists.'), vehicleFollowupPolicyRequired: t('رسوم المركبة والفئة تُحسب بعد أكثر من 60 يوماً وفي أول الشهر فقط.', 'Vehicle/category fees use more than 60 days and month start only.'), pvDraftGuardReviewRequired: t('تعديل مبلغ سند الصرف محمي بحارس قاعدة البيانات. جرى تجهيز التغيير للمراجعة المالية دون تطبيقه.', 'Payment amount amendment is protected by the database guard. The change is prepared for financial review, without applying it.'), financialActivationRequired: t('التطبيق المالي يتطلب موافقة المالك المحددة. بقيت البيانات والأرصدة محفوظة.', 'Financial activation requires specific owner approval. Data and balances remain intact.'), revisionConflict: t('تغيرت البيانات؛ حدّث المعاينة وأعد المحاولة.', 'Data changed. Refresh the preview and retry.'), retroactiveFinancialRuleForbidden: t('لا يجوز تاريخ سريان سابق دون اعتماد مالي محدد.', 'A past effective date requires specific financial approval.'), principalMappingReviewRequired: t('أصل التمويل وأموال الغير تحتاج ربطاً محاسبياً معتمداً، ولا يجوز تسجيلها إيراداً للخدمات.', 'Principal and third-party funds require an approved accounting mapping and cannot be service revenue.'), accountMappingRequired: t('اختر ربطاً محاسبياً معتمداً من الإعدادات المتقدمة.', 'Choose an approved accounting mapping in advanced settings.'), unsafeInvoiceCancellation: t('لا يمكن إلغاء فاتورة مرتبطة بتحصيل أو تسوية، أو فاتورة مستحقة حالياً.', 'A due, collected or adjusted invoice cannot be cancelled.'), overlappingEntitlement: t('توجد علاقة استحقاق متداخلة للبند والعميل.', 'An overlapping entitlement exists for this customer and item.') })[err.message] || t('تعذر إتمام العملية. البيانات المدخلة محفوظة: ', 'Operation failed. Inputs remain: ') + err.message;
+    const msg = err => ({ catalogueIdentityConflict:t('تعارض في هوية بند قائم. لم تُطبّق التهيئة. راجع الأرقام والأسماء الأصلية.','An existing item conflicts with the reference. Check the original numbers and names. No changes applied.'), itemAccountingMappingPending:[pendingMapping(),missingAccountNames(err.missingAccounts)].filter(Boolean).join(' — '), usedItemMappingImmutable:t('الربط مستخدم في مستندات محفوظة.', 'This mapping is used by retained documents.'), itemRemovalSchemaPending:t('مسح البند غير المستخدم يتطلب اعتماد تحديث قاعدة البيانات.','Removing unused items requires the reviewed database update.'), monthlyDueRequired:t('أدخل مبلغ الاستحقاق الشهري للبند.','Enter the monthly due amount for the item.'), invalidCostCentre:t('اختر مركز تكلفة نشطاً تابعاً للشركة.','Choose an active cost centre for this company.'),duplicateCostCentre:t('يوجد مركز تكلفة بالاسم نفسه.','A cost centre with this name already exists.'), vehicleFollowupPolicyRequired: t('رسوم المركبة والفئة تُحسب بعد أكثر من 60 يوماً وفي أول الشهر فقط.', 'Vehicle/category fees use more than 60 days and month start only.'), pvDraftGuardReviewRequired: t('تعديل مبلغ سند الصرف محمي بحارس قاعدة البيانات. جرى تجهيز التغيير للمراجعة المالية دون تطبيقه.', 'Payment amount amendment is protected by the database guard. The change is prepared for financial review, without applying it.'), financialActivationRequired: t('التطبيق المالي يتطلب موافقة المالك المحددة. بقيت البيانات والأرصدة محفوظة.', 'Financial activation requires specific owner approval. Data and balances remain intact.'), revisionConflict: t('تغيرت البيانات؛ حدّث المعاينة وأعد المحاولة.', 'Data changed. Refresh the preview and retry.'), retroactiveFinancialRuleForbidden: t('لا يجوز تاريخ سريان سابق دون اعتماد مالي محدد.', 'A past effective date requires specific financial approval.'), principalMappingReviewRequired: t('أصل التمويل وأموال الغير تحتاج ربطاً محاسبياً معتمداً، ولا يجوز تسجيلها إيراداً للخدمات.', 'Principal and third-party funds require an approved accounting mapping and cannot be service revenue.'), accountMappingRequired: t('اختر ربطاً محاسبياً معتمداً من الإعدادات المتقدمة.', 'Choose an approved accounting mapping in advanced settings.'), unsafeInvoiceCancellation: t('لا يمكن إلغاء فاتورة مرتبطة بتحصيل أو تسوية، أو فاتورة مستحقة حالياً.', 'A due, collected or adjusted invoice cannot be cancelled.'), overlappingEntitlement: t('توجد علاقة استحقاق متداخلة للبند والعميل.', 'An overlapping entitlement exists for this customer and item.') })[err.message] || t('تعذر إتمام العملية. البيانات المدخلة محفوظة: ', 'Operation failed. Inputs remain: ') + err.message;
     function scopedForm(title, fields, save) { const company = ctx.co, actor = ABCentral.actor.id; return CenterForms.form(title, fields, (d, key) => { if (ctx?.co !== company || ABCentral.actor?.id !== actor)
         throw Error(t('تغير نطاق العمل؛ أعد فتح النموذج.', 'Scope changed. Reopen the form.')); return save(d, key); }); }
     async function safely(fn) { try {
@@ -99,6 +99,7 @@
         const position=field=>names.includes(field.name)?names.indexOf(field.name):names.length;
         fields.sort((a,b)=>position(a)-position(b));
         const dialog = scopedForm(t(existing ? 'تعديل البند — الرمز ثابت' : 'تعريف بند مالي — الرمز يولد تلقائياً', existing ? 'Edit item — fixed internal code' : 'Define financial item — code generated automatically'), fields, async (values, key) => safely(async () => { const {recurring,feeConfigured,feeCondition,feeThreshold,feeAmount,feeIncome,feeEffective,feeEnabled,...itemValues}=values;
+            if(existing?.original)for(const k of ['invoice','receipt','payment'])if(existing[k]!=='✓')itemValues[k]=false;
             if(itemValues.refundable){
                 itemValues.invoice=true;itemValues.receipt=true;itemValues.payment=true;
             }
@@ -120,6 +121,14 @@
             for (const k of Object.keys(payload))
             if (k.endsWith('Id') && !payload[k])
                 delete payload[k]; await ctx.api(existing ? 'items/' + existing.id : 'items', existing ? 'PATCH' : 'POST', payload, key); await ctx.refresh(); }));
+        if(existing?.original){
+            for(const k of ['invoice','receipt','payment']){
+                if(existing[k]==='✓')continue;
+                const input=dialog.querySelector('[name='+k+']');
+                input.checked=false;input.disabled=true;
+                dialog.querySelector('[name=refundable]').disabled=true;
+            }
+        }
         const refund=dialog.querySelector('[name=refundable]');
         if(refund){
             const note=document.createElement('small');
@@ -183,15 +192,35 @@
         ctx=context;
         const record=selectedItem?.company===ctx.co&&selectedItem.actor===ABCentral.actor.id
             ?ctx.book.finance_items.find(r=>r.id===selectedItem.id):null;
-        const register=table('items',ctx.book.finance_items.map(r=>({...r,displayName:itemName(r),
-            recurrenceName:t(...(recurrence[r.details.recurrence]||recurrence.none)),state:r.active?(r.mappingReady?t('نشط','Active'):pendingMapping()):t('غير نشط','Inactive')})),
-            [['code',t('رقم البند','Item number')],['displayName',t('البند','Item')],['recurrenceName',t('دورية الاستحقاق','Recurrence')],['state',t('الحالة','Status')]],()=>'',true);
+        const items=ctx.book.finance_items;
+        const lang=getLocale()==='ar'?'name_ar':'name_en';
+        const mark=value=>'<span class="fp-flag" data-allowed="'+(value==='✓')+'" aria-label="'+
+            (value==='✓'?t('متاح بالتعريف','Permitted by definition'):t('غير متاح','Unavailable'))+'">'+value+'</span>';
+        const register=FinancialTables.table(ctx.scope,
+            [t('رقم البند','ID'),t('اسم البند','Being'),t('الفاتورة','Invoice'),t('سند القبض','RV'),t('سند الصرف','PV')],
+            items.map(r=>[e(r.number??'—'),'<button hidden type="button" data-fp-open="'+e(r.id)+'" data-kind="items">'+t('تفاصيل','Details')+'</button>'+e(r[lang]),mark(r.invoice),mark(r.receipt),mark(r.payment)]),
+            {key:'package:items',columns:['number',lang,'invoice','receipt','payment'],rawRows:items,source:'finance_items',endpoint:'ledger/register-view',
+             companyId:ctx.co,canExport:can('report')&&can('export'),canPrint:can('report')&&can('print')});
+        const install=ABCentral.actor.roleId==='owner'&&!ABCentral.viewAs&&!items.some(r=>r.original)&&
+            ['FI-000001','FI-000002','FI-000003','VEHICLE-REGISTRATION'].every(code=>items.some(r=>r.code===code))
+            ?button('training-catalogue',t('تطبيق دليل التدريب (63 بندًا)','Apply training catalogue (63 items)')):'';
         const tools=(can('item_manage')||can('item_create'))?button('new-item',t('تعريف بند مالي','Define financial item')):'';
         const scopeNote='<p>'+e(t('يُستخدم ربط المجموعة تلقائيًا عند توفر الحسابات، ويُقدّم عليه الربط الخاص بالشركة.','The group mapping applies automatically when accounts are available. A company-specific mapping takes precedence.'))+'</p>';
-        if(!record)return '<section class="fp-item-register"><h3>'+e(t('سجل البنود المحاسبية','Accounting item register'))+'</h3>'+scopeNote+tools+(can('account_manage')?button('setup-shared-accounts',t('تجهيز حسابات المجموعة للشركة','Set up group accounts for company')):'')+itemReview()+register+'</section>';
+        if(!record)return '<section class="fp-item-register"><h3>'+e(t('سجل البنود المحاسبية','Accounting item register'))+' <small>'+items.length+'</small></h3>'+scopeNote+'<p>'+t('العلامة تبيّن نوع المستند المسموح. يلزم ربط معتمد وصلاحية قبل الاستخدام.','Marks indicate document eligibility. Use requires an approved mapping and permission.')+'</p>'+install+tools+(can('account_manage')?button('setup-shared-accounts',t('تجهيز حسابات المجموعة للشركة','Set up group accounts for company')):'')+register+itemReview()+'</section>';
         const edit=record.canEdit;
+        const missing=['invoice','receipt','payment'].filter(k=>record[k]==='✓'&&(!record.mappingReady||!record.details[k]));
+        const unavailable=missing.map(k=>({invoice:t('فاتورة','Invoice'),receipt:t('سند قبض','RV'),payment:t('سند صرف','PV')})[k]).join(' · ');
         return '<section class="fp-item-detail"><h3>'+e(itemName(record))+'</h3>'+
-            RecordLayout.values([[t('رقم البند','Item number'),record.code],
+            RecordLayout.values([[t('رقم البند','Item number'),record.number??'—'],
+                ...(unavailable?[[t('مستندات تنتظر اكتمال الإعداد','Documents pending setup'),unavailable]]:[]),
+                [t('اسم الاستيراد الأصلي','Original import name'),record.original||record.name_en],
+                [t('الحالة','Status'),!record.active?t('غير نشط','Inactive'):!record.mappingReady?pendingMapping():t('نشط','Active')],
+                [t('دورية الاستحقاق','Recurrence'),t(...(recurrence[record.details.recurrence]||recurrence.none))],
+                [t('نسبة الضريبة على البند','Item tax rate'),record.mappingReady?record.details.taxRate+'%':'—'],
+                ...['receivableId','revenueId','expenseId','payableId','taxAccountId'].map((k,i)=>{
+                    const a=ctx.book.finance_accounts.find(a=>a.id===record.details[k]);
+                    return [t(['الذمم','الحساب الدائن للفاتورة','الحساب المدين للصرف','الدائنون','الضريبة'][i],['Receivables','Invoice credit','Payment debit','Payables','Tax'][i]),a?itemName(a):'—'];
+                }),
                 [t('الربط المحاسبي للشركة','Company accounting mapping'),record.mappingReady?(record.mappingSource==='company'?t('ربط خاص بالشركة','Company override'):t('ربط المجموعة التلقائي','Automatic group mapping')):pendingMapping()],
                 ...(record.missingAccounts?.length?[[t('الحسابات الناقصة','Missing accounts'),missingAccountNames(record.missingAccounts)]]:[]),
                 [t('تصنيف المستند','Document classification'),['invoice','receipt','payment'].filter(k=>record.details[k])
@@ -306,6 +335,13 @@
             if(action==='tax-mapping'){taxMappingEditor();return;}
             if(action==='tax-adjustment'){taxAdjustmentEditor();return;}
             if(action==='tax-bridge'){taxBridgeEditor();return;}
+            if(action==='training-catalogue'){
+                if(confirm(t('تطبيق دليل المجموعة وتصحيح تصنيف 2110 عند سلامته؟ لا تُحذف سجلات ولا تُنشأ حركات.','Apply the group catalogue and correct 2110 if safe? This creates no postings and deletes no records.'))){
+                    await ctx.api('items/training-catalogue','POST',{confirm:true},crypto.randomUUID());
+                    await ctx.refresh();
+                }
+                return;
+            }
             if(action==='item-register'){selectedItem=null;render();return;}
             if(action==='setup-shared-accounts'){await ctx.api('accounts/setup-shared','POST',{companyId:ctx.co},crypto.randomUUID());await ctx.refresh();return;}
             if(action==='item-mapping'||action==='group-item-mapping'){itemMappingEditor(ctx.book.finance_items.find(r=>r.id===key),action==='group-item-mapping');return;}

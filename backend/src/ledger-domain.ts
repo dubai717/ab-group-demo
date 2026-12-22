@@ -1,3 +1,4 @@
+import {referenceFor,restrictDocuments,itemNumber} from './training-items.js';
 import {collectionAccount,effectiveCollectionSettings} from './ledger-collection-settings.js';
 import { postingItem,postingReady,approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
 import {reversalCostCentre} from './cost-centres.js';
@@ -58,7 +59,9 @@ export async function item(c: any, cipher: any, m: any, id: string, co: string, 
         requireOk(financeRight(m, definition.permission, co));
     if(!data)await checkItemAccounts(c,definition,co);
     if(r.category==='work_amount')requireOk(postingReady(r.category,data,await itemAccountCharts(c,co)),409,'workMappingUnavailable');
-    return { ...r, data };
+    const ref=referenceFor(r.code,definition);
+    if(ref&&!allowInactive)requireOk(ref.invoice||ref.receipt||ref.payment,422,'documentItemNotAllowed');
+    return { ...r, data:allowInactive?data:restrictDocuments(data,ref) };
 }
 export async function financialItemChoices(c:any,cipher:any,m:any,co:string){
     const charts=await itemAccountCharts(c,co);
@@ -69,8 +72,12 @@ export async function financialItemChoices(c:any,cipher:any,m:any,co:string){
         if((row.category==='monthly_followup'&&!definition.companyIds?.includes(co))||
             (definition.permission&&!financeRight(m,definition.permission,co)))return [];
         const local=postingItem(row.category,definition,mappings.get(itemMappingKey(row.id,co)));
-        return [{id:row.id,nameAr:row.name_ar,nameEn:row.name_en,invoice:!!definition.invoice,receipt:!!definition.receipt,
-            payment:!!(local||definition).payment,mappingReady:postingReady(row.category,local,charts)}];
+        const ref=referenceFor(row.code,definition);
+        const flags=restrictDocuments(local||definition,ref);
+        if(ref&&(!postingReady(row.category,local,charts)||!(flags.invoice||flags.receipt||flags.payment)))return [];
+        const n=itemNumber(row.code,definition),prefix=n?n+' — ':'';
+        return [{id:row.id,nameAr:prefix+row.name_ar,nameEn:prefix+row.name_en,invoice:!!flags.invoice,receipt:!!flags.receipt,
+            payment:!!flags.payment,mappingReady:postingReady(row.category,local,charts)}];
     });
 }
 export const line = (a: any, delta: bigint) => ({ companyId: a.company_id, chartId: a.id, bankAccountId: a.bank_account_id || null, currency: a.currency, debit: L.money(delta > 0n ? delta : 0n), credit: L.money(delta < 0n ? -delta : 0n) });
