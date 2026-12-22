@@ -310,10 +310,33 @@ const EmployeeGuide = (() => {
   frame.id='guide-target';frame.setAttribute('aria-hidden','true');
   const [back,next,end]=panel.querySelectorAll('button');
   back.textContent=t('السابق','Previous');next.textContent=t('التالي','Next');end.textContent=t('إنهاء الدليل','Finish guide');
-  let current,animation,queued=0,request=0;
+  let current,animation,queued=0,request=0,waiting=false;
+  const identity=ABCentral.actor?.id;
+  const locate=entry=>{
+   if(!entry.selector)return entry.target;
+   for(const control of document.querySelectorAll(entry.selector)){
+    const fold=control.closest('details:not([open])');
+    if(fold?.classList.contains('ld-form-section'))fold.open=true;
+   }
+   return [...document.querySelectorAll(entry.selector)].find(el=>visible(el)&&!panel.contains(el)&&!el.closest('#current-guide'));
+  };
+  function attach(){
+   const parent=[...document.querySelectorAll('dialog[open]')].filter(d=>d.id!=='current-guide').at(-1)||document.body;
+   if(panel.parentElement!==parent)parent.append(frame,panel);
+  }
   function place(){
    queued=0;
-   if(!current||!visible(current)){close();return;}
+   if(identity!==ABCentral.actor?.id){close();return;}
+   attach();
+   if(!current||!visible(current)){
+    if(!entries[index].selector){close();return;}
+    if(locate(entries[index])){show(index);return;}
+    if(!waiting){
+     waiting=true;frame.hidden=true;
+     panel.querySelector('p').textContent=entries[index].text+' '+t('أكمل الخطوة السابقة. قد يتطلب الإجراء صلاحية أو حالة مختلفة.','Complete the previous step. Access or record status may restrict this action.');
+    }
+    return;
+   }
    const r=current.getBoundingClientRect(),w=innerWidth,h=innerHeight;
    const left=Math.max(5,Math.min(w-20,r.left-5)),right=Math.min(w-5,Math.max(20,r.right+5));
    const top=Math.max(6,Math.min(h-18,r.top-5)),bottom=Math.max(18,Math.min(h-6,r.bottom+5));
@@ -333,11 +356,14 @@ const EmployeeGuide = (() => {
    dismiss=()=>{};
   }
   function show(n){
-   if(!visible(entries[n].target)){close();return;}
-   index=n;animation?.cancel();current=entries[n].target;
+   index=n;animation?.cancel();current=locate(entries[n]);waiting=false;frame.hidden=false;
+   attach();
    panel.querySelector('strong').textContent=t('الخطوة ','Step ')+(n+1)+' / '+entries.length;
    panel.querySelector('p').textContent=entries[n].text;
    back.disabled=!n;next.disabled=n===entries.length-1;
+   if(!current||!visible(current)){place();return;}
+   const name=current.labels?.[0]?.innerText||current.innerText||current.getAttribute('aria-label');
+   if(entries[n].selector&&name&&name.length<70)panel.querySelector('p').textContent=name.trim()+' · '+entries[n].text;
    current.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
    current.focus({preventScroll:true});
    animation=current.animate([{outline:'3px solid #0b8774'},{outline:'3px solid transparent'}],450);
@@ -350,7 +376,7 @@ const EmployeeGuide = (() => {
     if(stamp!==request)return;
     if(!sameAccess(fresh)){close();return;}
     let n=index+delta;
-    while(entries[n]&&!visible(entries[n].target))n+=delta;
+    while(entries[n]&&!entries[n].selector&&!visible(entries[n].target))n+=delta;
     if(entries[n])show(n);
    }catch{if(stamp===request)close();}
   }
@@ -424,6 +450,112 @@ const EmployeeGuide = (() => {
   ['[data-ld-form=handover] [type=submit]','راجع المستلم والسندات قبل تسليم العهدة.','Check the recipient and receipts before handing over custody.'],
   ['#hr-form [type=submit],#cu-editor [type=submit],#ve-edit [type=submit],#cd-profile-form [type=submit]','أكمل الحقول المطلوبة ثم احفظ مرة واحدة وانتظر النتيجة.','Complete required fields, save once and wait for confirmation.']
  ];
+ // Procedure paths contain selectors and explanations only. Navigation and
+ // every form submission remain explicit user actions.
+ const procedures=[
+ ['التقارير الجاهزة والتصدير','Ready reports and export',
+  ['[data-report=template]','اختر تقريرًا. يظل القالب المحدد مميزًا فوق النتائج.','Choose a report. Its template remains highlighted above the results.'],
+  ['#report-search','قيّد النتائج بالبحث ومرشحات الأعمدة. أزل البحث لإعادة عرض جميع الصفوف.','Narrow results with search and column filters. Clear search to restore rows.'],
+  ['[data-report=excel]','راجع عدد النتائج ثم اختر Excel أو Word أو الطباعة للحفظ بصيغة PDF.','Check the result count and select Excel, Word or print to PDF.']],
+ ['تخصيص تقرير وحفظه','Customize and save a report',
+  ['[data-report=build]','افتح تقريرًا مخصصًا واختر مصدر البيانات المصرح به.','Start a custom report and choose an authorized source.'],
+  ['dialog[open] [name=source]','حدد المصدر وتابع إلى اختيار الحقول.','Select the source and continue to field selection.'],
+  ['dialog[open] [name^=field_]','اختر عمودًا واحدًا على الأقل. التجميع اختياري. شغّل المعاينة.','Select at least one column. Grouping is optional. Run the preview.'],
+  ['[data-report=save]','احفظ باسم يوضح الغرض. تحفظ التعديلات نسخة مستقلة.','Use a descriptive name. Edits are saved as a separate definition.']],
+ ['جدولة تقرير محفوظ','Schedule a saved report',
+  ['[data-report=schedule]','افتح الجدولة من التقرير المحفوظ. لا تُفعّلها أثناء التدريب.','Open scheduling for the saved report. Do not activate during training.'],
+  ['dialog[open] [name=frequency]','راجع الشركة والدورية والتوقيت الإماراتي والمستلمين المخولين قبل أي حفظ.','Check company, frequency, UAE time and permitted recipients before saving.']],
+ ['مستحقات العمل والقبض','Work invoice and collection',
+  ['[data-ld=tab][data-id=work]','افتح مستحقات العمل في الفوترة.','Open Work Amount under billing.'],
+  ['#wa-search','ابحث برقم الملف أو اللوحة. اختر العميل المطابق.','Search by file or plate and choose the matching customer.'],
+  ['#wa-vehicle','طابق اللوحة والشركة المالكة قبل فتح الفاتورة.','Check the plate and owning company before opening the invoice.'],
+  ['#wa details:has(> [data-wa=invoice]) > summary','افتح الفاتورة، واختر الدافع. اربط فاتورة قائمة عند وجودها.','Open the invoice and select the payer. Link any existing invoice.'],
+  ['[data-wa=invoice] [name=tax]','راجع الإجمالي والصافي. الضريبة الشاملة تخصم من داخل الإجمالي.','Check gross and net. Inclusive tax is part of the gross amount.'],
+  ['[name=collectNow]','اتركه فارغًا لإصدار الفاتورة وحدها. لا تؤكد القبض قبل الاستلام.','Leave unchecked for invoice only. Confirm receipt only after handover.']],
+ ['التسوية من سند محصّل','Settle a cleared receipt',
+  ['#wa details:has(> [data-wa=settlement]) > summary','افتح تسوية سند القبض المحصل. الشيك المعلق غير متاح.','Open settlement on the cleared receipt. Pending cheques are unavailable.'],
+  ['.wa-lines','طابق الفواتير والمركبات. صفّر ما تريد استبعاده وراجع المتبقي.','Check invoices and vehicles. Set excluded amounts to zero and review the balance.'],
+  ['#wa [value=complete]','إعداد السند يحجز المتبقي ولا ينفذ الصرف. راجع قبل الاعتماد.','Preparing a voucher reserves the remainder. Review before confirming.']],
+ ['استكمال شيك العميل','Prepare the customer cheque',
+  ['[data-ld=pv-edit]','افتح السند المعلق نفسه لتجنب تكراره.','Open the existing pending voucher to avoid duplication.'],
+  ['[data-ld-form=pv-edit] [name=bankAccountId]','يلزم حساب نشط للشركة بعملة السند. راجع سبب غياب الحساب إن ظهر.','An active account in the company and voucher currency is required. Check any warning.'],
+  ['[data-ld-form=pv-edit] [name=chequeNumber]','أدخل الرقم الفعلي والتاريخ والاستحقاق والمستند. يُعتمد الشيك ويُسلّم ويُصرف بمراحل منفصلة.','Enter the actual number, dates and evidence. Approval, delivery and payment are separate.']],
+ ['مراجعة طلب واتخاذ القرار','Review and decide',
+  ['[data-lane=decision]','اعرض ما يحتاج قرارك فقط.','Show requests requiring your decision.'],
+  ['[data-center-action=original]','افتح السجل، وطابق العميل والمبلغ والمرفقات قبل اتخاذ القرار.','Open the record and verify customer, amount and attachments before deciding.'],
+  ['#ve-funding-decision [name=decision]','اختر القرار المناسب. حدّد سبب الرفض أو الإعادة عند طلبه. الموافقة لا تصرف التمويل.','Select the decision. Explain rejection or return when required. Approval does not release funds.']],
+ ['متابعة تنفيذ الطلب','Follow execution',
+  ['[data-lane=execution]','افتح الإجراءات التي تجاوزت مرحلة القرار.','Open actions past the decision stage.'],
+  ['.approval-table summary','وسّع المراحل للمقارنة بسجل القرار، ثم افتح الإجراء المطلوب.','Expand stages to compare decisions and open the required action.']],
+ ['تأكيد استلام التمويل','Confirm funding receipt',
+  ['[data-work-receipt],[data-board-receipt]','اختر مهمة استلام التمويل التي تخصك.','Choose your funding receipt task.'],
+  ['.funding-task [name=actual]','طابق العميل والمرجع ثم أدخل ما تسلّمته فعلاً. عند الاختلاف راجع المسؤول.','Check customer and reference, then enter the amount received. Report any mismatch.'],
+  ['[data-funding-confirm]','التأكيد يغلق المهمة ويثبت العهدة. لا تؤكد بالنيابة عن غيرك.','Confirmation closes the task and acknowledges custody. Never confirm for someone else.']],
+ ['مراجعة عهد الموظفين','Review employee custody',
+  ['.custody-group summary','افتح مجموعة الموظف والشركة والعملة. المعلق خارج الإجمالي.','Open the employee, company and currency group. Pending amounts are excluded from totals.'],
+  ['.custody-group details summary','راجع مرجع التسليم والتسويات والرصيد، ثم افتح الطلب عند الحاجة.','Check the reference, offsets and balance. Open the request for further details.']],
+ ['تسليم تمويل المستثمر','Hand over investor funding',
+  ['[data-ve-disbursement-route],#ve-investor-deposited-cash [name=receiverId]','اختر مسار الرصيد المودع والمستلم المخوّل.','Choose deposited capital and the authorized recipient.'],
+  ['#ve-investor-deposited-cash [name=cashFundId]','قارن المتاح للمستثمر برصيد الصندوق وتحقق من رصيد كل منهما بعد الصرف.','Compare investor availability with cash in the fund and check both projections.'],
+  ['#ve-investor-deposited-cash [type=submit]','طابق الإثبات والمستلم قبل الصرف الفعلي. تنشأ مهمة الاستلام تلقائيًا.','Verify evidence and recipient before actual disbursement. A receipt task follows automatically.']],
+ ];
+ const paths=[
+ ['المؤشرات','Indicators','[data-dashboard=refresh]','[data-board-action=overall]','حدّث النطاق ثم افتح المؤشر لمراجعة السجلات التي تكوّنه.','Refresh the scope and open a metric to review its records.'],
+ ['إضافة عميل','New customer','[data-ws=customer][data-value=new],[data-cu=new]','#cu-editor [type=submit]','ابحث عن الهوية أولًا. أكمل الحقول الإلزامية وراجع بيانات التواصل قبل الحفظ.','Check the identity first. Complete required fields and verify contact details before saving.'],
+ ['بحث وتعديل عميل','Find and edit a customer','#cu-filters [name=q]','[data-cu=edit]','ابحث بالاسم أو الملف، وافتح السجل الصحيح قبل تعديل بياناته.','Search by name or file and open the matching record before editing.'],
+ ['استيراد العملاء','Import customers','[data-ws=customer][data-value=import]','[data-import-map],[data-cu=import-run]','طابق أعمدة الملف وراجع التكرار والأخطاء في المعاينة قبل الاستيراد.','Map columns and review duplicates and errors in the preview before importing.'],
+ ['مستندات العميل','Customer documents','[data-cu=tab][data-id=documents]','input[type=file]','اختر صاحب الملف ونوع المستند. تحقق من النسخة قبل الرفع.','Check file owner and document type. Verify the version before upload.'],
+ ['طلبات المركبات','Vehicle requests','[data-ws=vehicle][data-value=requests]','[data-ve=request]','افتح رقم الطلب الصحيح وطابق العميل ونوع التمويل قبل المتابعة.','Open the matching request and check customer and financing type.'],
+ ['تسجيل المركبة','Vehicle registration','[data-ve=assign-registration-task],[data-ve=assign-next-stage]','[data-ve=activate-registration]','راجع مسؤول التسجيل والملكية والتأمين. لا تفعّل التسجيل قبل اكتمال المستندات.','Verify assignee, ownership and insurance before activation.'],
+ ['التعاميم','Circulars','[data-ve=tab][data-id=circulars],[data-circular]','[data-ve=circular-result]','افتح التعميم المنطبق وسجّل النتيجة والإثبات للمركبة الصحيحة.','Open the applicable circular and check the outcome and evidence for this vehicle.'],
+ ['التجديد','Renewal','[data-communication=expiry]','[data-expiry-action=renewing]','طابق تاريخ الانتهاء ثم تابع التجديد حتى رفع المستند الجديد.','Check expiry and track renewal until the new document is uploaded.'],
+ ['الفوترة','Billing','[data-ld=tab][data-id=invoices]','[data-ld-form=invoice] [type=submit]','راجع الشركة والعميل والبند والاستحقاق. لا تُصدر فاتورة ثانية للمصدر نفسه.','Check company, customer, item and due date. Avoid issuing twice for one source.'],
+ ['التحصيل','Collection','[data-ld=tab][data-id=collect]','[data-cr=pay],[data-cr-payment] [type=submit]','اختر المديونية والمبلغ الفعلي ووسيلة التحصيل قبل إعداد السند.','Choose the debt, actual amount and payment method before preparing the receipt.'],
+ ['التسليم','Handover','[data-ld=tab][data-id=custody]','[data-ld-form=handover] [type=submit]','طابق السندات والعهدة والمستلم. يظل التسليم معلقًا حتى استلامه.','Match receipts, custody and recipient. Handover remains pending until accepted.'],
+ ['الصناديق','Cash funds','[data-ld=tab][data-id=funds]','#ld-company','حدد موقع التحصيل والشركة قبل مراجعة رصيد الصندوق.','Check the collection site and company before inspecting balances.'],
+ ['الإيداع','Deposit','[data-ld=tab][data-id=deposits]','[data-ld-form=deposit] [type=submit]','طابق مرجع البنك والسندات وإيصال الإيداع قبل التحقق.','Match bank reference, receipts and deposit slip before verification.'],
+ ['التحويلات','Transfers','[data-ld=tab][data-id=intercompany]','#ld-company','تحقق من الجهة الدافعة والمستلمة والمبلغ قبل تسجيل التحويل.','Verify paying and receiving entities and the amount before transfer.'],
+ ['الرقابة المالية','Financial oversight','[data-ld=tab][data-id=dashboard]','#ld-company','اختر الشركة وراجع الاستثناءات حسب الفترة والعملة.','Select a company and review exceptions by period and currency.'],
+ ['ربط البنود','Item mapping','[data-ld=tab][data-id=setup]','.fp-item-register tr[data-register-opener],[data-fp-open]','افتح البند لمراجعة الربط. إعداد الاستبقاء داخل بند مستحقات العمل.','Open the item to review mapping. Retention settings are inside Work Amount.'],
+ ['متابعة المهام','Task follow-up','[data-work-filter=companyId]','[data-work-open]','حدد النطاق وراجع المسؤول والاستحقاق ثم افتح الإجراء الأصلي.','Select scope, review assignee and due date, then open the original action.'],
+ ['إسناد مهمة','Assign a task','[data-hr=new-task]','#hr-form [type=submit]','حدد الشركة والمكلّف وعنوان المهمة والنتيجة المطلوبة وتاريخ الاستحقاق.','Select company and assignee. Enter the task title, expected result and due date.'],
+ ['المراسلات','Messages','[data-communication=compose]','dialog[open] textarea','اختر القناة والمستلم المعتمدين. راجع النص دون إرسال أثناء التدريب.','Choose an approved channel and recipient. Review without sending during training.'],
+ ['الإشعارات','Notifications','[data-communication=notice],[data-notice-vehicle],[data-notice-personnel]','[data-communication=read],[data-notice-ledger]','افتح الإشعار وطابق المرجع قبل متابعة المعاملة الأصلية.','Open a notification and check its reference before following the original record.'],
+ ['العقود الخارجية','External contracts','[data-contracting=profile],[data-contracting=new]','[data-contracting=contract-new]','راجع الرخصة والشركة ثم أدخل مدة العقد والخدمات.','Check the licence and company, then enter the term and services.'],
+ ['فرص التسويق','Opportunities','[data-marketing=new]','[data-marketing=stage]','حدد العميل ومسؤول الفرصة ثم حدّث مرحلة المتابعة بعد التواصل.','Identify customer and opportunity owner, then update the stage after contact.'],
+ ['صلاحيات المستخدم','User permissions','[data-account-permissions],[data-ws=action][data-value=user-new]','[data-permission-search]','حدّد الحساب والنطاق وقالب الوظيفة. لا تمنح صلاحية أثناء التدريب.','Check account, scope and job template. Do not grant rights during training.'],
+ ['الشركات والرخص','Companies and licences','[data-ws=action][data-value=company-new],[data-action=open-company-form]','#cd-profile-form [type=submit]','طابق الرخصة والاسم القانوني والفرع وتحقق من عدم التكرار.','Verify licence, legal name and branch. Check for duplicates.'],
+ ['الحساب البنكي','Bank account','[data-ws=action][data-value=bank-new],[data-bk=new]','#bk-account-form [type=submit]','راجع ملكية الشركة والعملة ورقم الحساب قبل الحفظ.','Check company ownership, currency and account number before saving.'],
+ ['اتفاقيات المستثمر','Investor agreements','[data-investor-registry=open],[data-investor=open]','[data-investor-registry=agreement],[data-investor=agreement]','طابق هوية المستثمر ورقم الاتفاقية والنسخة الموقعة.','Match investor identity, agreement number and signed version.'],
+ ['تسوية المستثمر','Investor settlement','[data-investor=funding]','[data-investor=settle-financing]','راجع التحصيل البنكي وحصة المستثمر قبل إعداد التسوية.','Check banked collections and the investor share before settlement.'],
+ ['ملف الموظف','Employee profile','[data-hr=open],[data-hr=new]','[data-hr=edit],#hr-form [type=submit]','طابق الرقم والشركة ونطاق الوحدة الأساسية والإضافية قبل الحفظ.','Check number, company and primary and additional unit scope before saving.'],
+ ['الأرشفة','Archive','[data-archive-search]','[data-center-action=preview]','ابحث بالاسم وتحقق من المالك والنسخة قبل المعاينة أو الأرشفة.','Find by name and verify owner and version before preview or archiving.'],
+ ['توجيه الوكلاء','Agent directives','[data-agent-record],[data-received-agent-reports]','[data-directives-content] form,[data-directive]','تحقق من التفويض والميزانية ونطاق التقرير قبل أي تشغيل.','Check delegation, budget and report scope before running an agent.']
+ ];
+ const extraSteps={
+  'New customer':[['#cu-editor [name=fullName]','اكتب الاسم كما في الهوية. استخدم البحث أولاً لتجنب تكرار الملف.','Use the name on the ID. Search first to avoid a duplicate file.']],
+  'Find and edit a customer':[['#cu-filters [type=submit]','شغّل البحث وافتح رقم الملف المطابق.','Run the search and open the matching file number.']],
+  'Billing':[['[data-ld-form=invoice] [name=amount]','افتح إنشاء فاتورة. أدخل المبلغ بالعملة المحددة بعد مراجعة البند.','Open Create invoice. Check the item and enter the amount in the selected currency.']],
+  'Handover':[['[data-ld-form=handover] [name=receiverId]','افتح طلب التسليم. اختر المستلم المكلّف لهذا الصندوق ولا تتجاوز عهدتك.','Open Request handover. Choose the assigned recipient and stay within your custody balance.']],
+  'Deposit':[['[data-ld-form=deposit] [name=bankAccountId]','افتح تسجيل الإيداع. اختر حساب الشركة صاحبة الأموال فقط.','Open Record deposit. Use the bank of the company owning the funds.']],
+  'Transfers':[['[data-ld-form=intercompany] [name=toCompanyId]','افتح نموذج التحويل. حدد الشركة المستفيدة وطابق حسابها البنكي مع المستند.','Open the transfer form. Select the beneficiary company and verify its bank reference against the document.']],
+  'Assign a task':[['#hr-form [name=expectedResult]','صف نتيجة يمكن للمكلّف إثباتها عند الإنجاز.','Describe an outcome the assignee can verify on completion.']],
+  'Bank account':[['#bk-account-form [name=companyId]','تحقق من اسم الشركة في مستند البنك قبل ربط الحساب.','Check the company on the bank document before linking the account.']]
+ };
+ for(const [ar,en,first,last,detail,translation] of paths){
+  procedures.push([ar,en,[first,'افتح «'+ar+'» من الأداة المحددة. إذا كان القسم مفتوحًا انتقل للخطوة التالية.','Open '+en.toLowerCase()+'. If already open, continue to the next step.'],...(extraSteps[en]||[]),[last,detail,translation]]);
+ }
+ procedures.push(
+  ['توثيق إنجاز مهمة','Record task completion',
+   ['[data-hr=task-complete],[data-hr=task-submit]','قارن العمل المنفذ بالنتيجة المطلوبة قبل الإنهاء أو الإرسال للمراجعة.','Compare the work with the expected outcome before completion or submission.'],
+   ['#hr-form [name=note]','اكتب ما تم ومرجع الإثبات وتجنب تكرار الإرسال.','Record the outcome and evidence reference. Avoid duplicate submissions.'],
+   ['#hr-form [type=submit]','بعد الحفظ راجع حالة المهمة وسجلها. الإرسال للمراجعة يختلف عن الإغلاق.','After saving, check task status and history. Submission may still require review.']],
+  ['مسار التحويل بين شركتين','Intercompany transfer details',
+   ['[data-ld-form=intercompany] [name=toCompanyId]','اختر الشركة المستفيدة من التحويل فقط.','Select the beneficiary legal entity.'],
+   ['[data-ld-form=intercompany] [name=toBankAccountId]','طابق مرجع حساب المستفيد مع مستند التحويل.','Match the receiving account reference to the transfer document.'],
+   ['[data-ld-form=intercompany] [type=submit]','راجع قيمة الشيك والحسابات المتقابلة قبل التقديم. لا تكرر التحويل.','Review cheque value and reciprocal accounts before submission. Do not repeat the transfer.']]
+ );
+
  async function open(button){
   const ar=getLocale()==='ar',t=(a,b)=>ar?a:b;
   if(button.disabled)return;
@@ -481,6 +613,33 @@ const EmployeeGuide = (() => {
     modules.append(heading);
     const moduleNames=[...document.querySelectorAll('.nav-item[data-page]:enabled > span')].map(el=>el.firstChild?.textContent.trim()).filter(Boolean);
     modules.append(document.createTextNode([...new Set(moduleNames)].join(' · ')));
+    const menu=document.createElement('section');
+    menu.className='guide-procedures';
+    for(const [ar,en,...path] of procedures){
+     const find=selector=>[...document.querySelectorAll(selector)].some(el=>visible(el)&&!el.closest('#current-guide'));
+     if(!find(path[0][0]))continue;
+     const topic=document.createElement('button');
+     topic.type='button';topic.className='secondary-btn';topic.textContent=t(ar,en);
+     topic.onclick=async()=>{
+      topic.disabled=true;
+      try{
+       const latest=await ABCentral.api('bootstrap');
+       if(!modal.open||!sameAccess(latest)||!find(path[0][0]))return;
+       modal.close();
+       const start=[...document.querySelectorAll(path[0][0])].find(visible);
+       // Only enter navigation tabs. The employee controls every record and transaction.
+       if(start?.matches('[data-ld=tab],[data-ws=vehicle][data-value=requests]')){
+        if(!start.hasAttribute('aria-current'))start.click();
+       }
+       point((start?.matches('[data-ld=tab]')&&path.length>2?path.slice(1):path).map(([selector,arabic,english])=>({selector,text:t(arabic,english)})),0,visible,sameAccess,t);
+      }finally{topic.disabled=false;}
+     };
+     menu.append(topic);
+    }
+    if(menu.children.length){
+     const title=document.createElement('h3');title.textContent=t('اختر إجراءً للتدريب','Choose a procedure');
+     list.before(title,menu);
+    }
     list.before(modules);
     add(t('اختر القسم من القائمة الجانبية. يشرح الدليل أدوات الشاشة الحالية.','Choose a section from the sidebar. This guide covers the current screen.'));
     for(const [selector,arabic,english] of steps){

@@ -155,6 +155,11 @@ test('An approved group agreement is available to financing requests in two comp
   const pending=await f.req('GET',route);
   assert.equal(pending.fundingState,'Approved');
   assert.equal(pending.funds.length,0);
+  if(process.env.AB_RECEIPT_BROWSER==='1'){
+   const {exerciseReceipt}=await import('./funding-receipt.browser.js');
+   await exerciseReceipt(f,receiver,request,fund,pay,cashBody);
+   return;
+  }
   const paymentKey=crypto.randomUUID();
   const delivery=await f.req('POST',pay,cashBody,200,paymentKey);
   assert.deepEqual(await f.req('POST',pay,cashBody,200,paymentKey),delivery);
@@ -163,11 +168,17 @@ test('An approved group agreement is available to financing requests in two comp
   await f.req('POST',route+'/investor-deposited-cash',cashBody,409);
   const firstFunding=(await f.admin.query('select id from ab.investor_funding_requests where request_id=$1',[request.id])).rows[0];
   assert.equal((await f.admin.query("select count(*)::int n from ab.finance_journals where source_key=$1 and status='Posted'",['vehicle-cash-draft:'+request.id])).rows[0].n,1);
+  const panel=async()=>(await f.req('GET','/api/central-dashboard')).custody;
+  const waiting=await panel();
+  assert.deepEqual(waiting.groups.filter((g:any)=>g.holderId===receiver.id).map((g:any)=>[g.pending,+g.amount]),[[true,10000]]);
+  assert.equal(waiting.totals.length,0);
+  assert.equal((await f.req('GET',route)).funds[0].canReceive,false);
   const receive='/api/vehicle-funds/'+delivery.id+'/receive',confirmation={confirm:true,receivedAmount:'10000'};
   await f.req('POST',receive,confirmation,403);
   await f.login(receiver.username,receiver.password);
   const delivered=(await f.req('GET',route)).funds;
   assert.equal(delivered.length,1);
+  assert.equal(delivered[0].canReceive,true);
   assert.equal(delivered[0].reference,'PAY-'+delivery.id);
   assert.ok(delivered[0].journalNumber);
   assert.equal(delivered[0].note,cashBody.evidence);
@@ -177,6 +188,9 @@ test('An approved group agreement is available to financing requests in two comp
   await f.req('POST',receive,confirmation,403);
   await f.login();
   assert.equal((await f.req('GET',route)).funds[0].note,cashBody.evidence);
+  const held=await panel();
+  assert.deepEqual(held.groups.filter((g:any)=>g.holderId===receiver.id).map((g:any)=>[g.pending,+g.amount]),[[false,10000]]);
+  assert.deepEqual(held.totals.map((g:any)=>+g.amount),[10000]);
   async function verifyAudit(requestId:string,deliveryId:string){
    const reference='PAY-'+deliveryId;
    const log=await f.admin.query(`select action,actor_id,created_at,fields from ab.audit_events
