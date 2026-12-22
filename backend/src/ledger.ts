@@ -1,3 +1,4 @@
+import {trainingItems,referenceFor,itemNumber,referenceCode,importItem,restrictDocuments} from './training-items.js';
 import {investorManager} from './investors.js';
 import {investorProfileData} from './investor-registry.js';
 import {registerWorkAmount,workAvailable,workTaxPolicy} from './work-amount.js';
@@ -107,7 +108,7 @@ async function definitionReview(c:any,cipher:any,m:any,items:any[],definitions:M
             return key==='companyRules'?(policies.get(row.id)||[]).map(rule=>JSON.stringify(rule)).sort():
                 row[key]??(key==='methods'?[...(row.details.methods||[])].sort():row.details[key]??null);
         };
-        return {nameAr:matches[0].name_ar,nameEn:matches[0].name_en,codes:matches.map(row=>row.code),
+        return {nameAr:matches[0].name_ar,nameEn:matches[0].name_en,codes:matches.map(row=>row.number??row.code),
             differences:fields.filter(key=>new Set(matches.map(row=>JSON.stringify(value(row,key)))).size>1)};
     });
 }
@@ -183,6 +184,21 @@ function canReadRegister(m:any,companyId:string,source:string){
     return !tab || L.tabRights[tab].some((right:string)=>financeRight(m,'ledger_'+right,companyId));
 }
 import {vehicleFundingCustody} from './vehicle-funding-custody.js';
+// Presentation only. Use the same sequence in account lists and reports,
+// independent of the viewer's company filter. Keep posting keys untouched.
+async function investorLabels(c:any,rows:any[]){
+    const pattern=/^(INV|IF)-([a-f0-9]{32})(?:[:-]([A-Z]{3}))?$/;
+    if(!rows.some(row=>pattern.test(row.code)))return;
+    const codes=(await c.query(`select code, row_number() over(partition by split_part(code,'-',1) order by created_at,id) n
+        from ab.finance_accounts where code ~ '^(IF|INV)-[a-f0-9]{32}$'`)).rows;
+    const seq=new Map(codes.map((x:any)=>[x.code,x.n]));
+    for(const row of rows){
+        const match=pattern.exec(row.code);
+        if(!match)continue;
+        const key=match[1]+'-'+match[2];
+        if(seq.has(key))row.code=match[1]+'-'+String(seq.get(key)).padStart(3,'0')+(match[3]?'-'+match[3]:'');
+    }
+}
 export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:string){
         const co = id.parse(companyId);
         const has=ledgerRights(m,co);
@@ -217,7 +233,8 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 const definitions=new Map<string,any>();
                 out[tab]=rows.flatMap((row:any)=>{
                     const {payload_cipher,catalogue_company_ids,...record}=row;
-                    const {mappingPending,...definition}=cipher.open(payload_cipher);
+                    const {mappingPending,trainingNumber,...definition}=cipher.open(payload_cipher);
+                    const ref=referenceFor(row.code,{trainingNumber});
                     if((row.category==='monthly_followup'&&!definition.companyIds?.includes(co))||
                         (definition.permission&&!financeRight(m,definition.permission,co)))return [];
                     definitions.set(row.id,{...definition,mappingPending});
@@ -226,10 +243,15 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                     const canEdit=row.category!=='monthly_followup'&&!override&&definition.companyIds?.includes(co)&&
                         definition.companyIds.every((id:string)=>financeRight(m,'ledger_view',id)&&canChangeItem(m,id));
                     const details={...definition,...(local&&row.category==='work_amount'?{refundable:local.refundable,payment:local.payment}:{}),...itemAccountMapping(local||{}),companyIds:canEdit?definition.companyIds:[co]};
-                    const mappingReady=postingReady(row.category,local,itemCharts);
-                    return [{...record,details,canEdit,mappingReady,mappingSource:override?'company':'group',
+                    const allowed=restrictDocuments(details,ref);
+                    const mappingReady=postingReady(row.category,local,itemCharts)&&!!(allowed.invoice||allowed.receipt||allowed.payment);
+                    const flags=ref||allowed;
+                    const display={number:itemNumber(row.code,{trainingNumber}),original:ref?.original,
+                        invoice:flags.invoice?'✓':'×',receipt:flags.receipt?'✓':'×',payment:flags.payment?'✓':'×'};
+                    return [{...record,...display,details:allowed,canEdit,mappingReady,mappingSource:override?'company':'group',
                         missingAccounts:mappingReady?[]:missingItemAccounts(local||definition,itemCharts,accountDefinitions)}];
                 });
+                out[tab].sort((a:any,b:any)=>(a.number??Infinity)-(b.number??Infinity));
                 out.itemDefinitionReview=await definitionReview(c,cipher,m,out[tab],definitions);
                 continue;
             }
@@ -255,17 +277,17 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                     where a.investor_id=p.id and (a.company_id=$3 or f.company_id=$3)))`,[[...investorCodes.keys()],m.actor.roleId==='owner',co])).rows;
             for(const profile of profiles){
                 const person=await investorProfileData(c,cipher,profile);
-                const short=profile.id.slice(0,8);
-                const number=profile.file_number||person.investorNumber||(profiles.some((x:any)=>x.id!==profile.id&&x.id.startsWith(short))?profile.id:short);
+                const number=profile.file_number||person.investorNumber;
                 for(const a of investorCodes.get(profile.id.replaceAll('-',''))||[]){
                     const capital=a.code.startsWith('INV-');
                     a.investorId=profile.id;
                     a.originalAr=a.name_ar;a.originalEn=a.name_en;
-                    a.name_ar=(capital?'رأس مال المستثمر':'التزام تمويل المركبات')+' — '+(person.nameAr||person.nameEn)+' ('+number+')';
-                    a.name_en=(capital?'Investor capital':'Vehicle financing payable')+' — '+(person.nameEn||person.nameAr)+' ('+number+')';
+                    a.name_ar=(capital?'رأس مال المستثمر':'التزام تمويل المركبات')+' — '+(person.nameAr||person.nameEn)+(number?' ('+number+')':'');
+                    a.name_en=(capital?'Investor capital':'Vehicle financing payable')+' — '+(person.nameEn||person.nameAr)+(number?' ('+number+')':'');
                 }
             }
         }
+        await investorLabels(c,[...out.finance_accounts,...out.finance_chart]);
         if(['deposit','deposit_verify','audit'].some(right=>financeRight(m,'ledger_'+right,co)))
             out.depositControl=await depositOverview(c,cipher,m,co);
         out.custodyRecipients=m.state.users.filter((u:any)=>custodyReceiver(m,co,u.id))
@@ -342,7 +364,9 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.get('/api/ledger/capabilities', call(async (c: any, m: any) => ({ available: !!(await c.query("select to_regclass('ab.finance_journals') ok")).rows[0].ok, companies: m.state.companies.filter((co: any) => L.canEnter(ledgerRights(m,co.id))).map((co:any)=>({...co,reportAccess:L.canOpen('reports',ledgerRights(m,co.id))})), rights: L.rights, ocr: true, ocrMode:'local-image-or-PDF-text-review-only',bankFeed: false, whatsapp: false, cloudMigrationsAppliedByThisFeature: false })));
     app.get('/api/ledger/register-view',route(async(c:any,m:any,s:any,req:any)=>{const q=z.object({companyId:id,source:z.enum(['finance_accounts','finance_items','finance_chart','finance_funds','finance_vouchers','finance_deposits','finance_custody_transfers','finance_journals','finance_periods','finance_cards','finance_card_charges','finance_statements','finance_intercompany','finance_kpi_facts','receipts','custody','invoices']),columns:z.string().max(2000),page:z.coerce.number().int().min(0).max(10000).default(0),...registerArgs,format:z.enum(['json','csv','excel','print']).default('json')}).strict().parse(req.query);const has=ledgerRights(m,q.companyId),custodySource=custodySources.has(q.source);
     requireOk(custodySource?L.canOpen('custody',has):has('view')&&canReadRegister(m,q.companyId,q.source));
-    if(q.format!=='json'){requireOk(has('report')||(custodySource&&has('custody_view')));need(m,q.format==='print'?'print':'export',q.companyId);}const book=await ledgerWorkbench(c,m,s,cipher,q.companyId),rows=q.source==='invoices'?await invoiceRegister(c,m,cipher,{companyId:q.companyId}):book[q.source],fields=q.columns.split(',');requireOk(fields.length<=30&&fields.every(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(k)&&!/(cipher|password|token)/i.test(k)&&(!rows.length||rows.some((r:any)=>Object.hasOwn(r,k)))),422,'invalidRegisterColumn');return registerResponse(rows,q,fields,q.source);}));
+    if(q.format!=='json'){requireOk(has('report')||(custodySource&&has('custody_view')));need(m,q.format==='print'?'print':'export',q.companyId);}const book=await ledgerWorkbench(c,m,s,cipher,q.companyId),rows=q.source==='invoices'?await invoiceRegister(c,m,cipher,{companyId:q.companyId}):book[q.source],fields=q.columns.split(',');requireOk(fields.length<=30&&fields.every(k=>/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(k)&&!/(cipher|password|token)/i.test(k)&&(!rows.length||rows.some((r:any)=>Object.hasOwn(r,k)))),422,'invalidRegisterColumn');const headers=q.source==='finance_items'&&['number,name_ar,invoice,receipt,payment','number,name_en,invoice,receipt,payment'].includes(q.columns)
+        ?fields[1]==='name_ar'?['رقم البند','اسم البند','الفاتورة','سند القبض','سند الصرف']:['ID','Being','Invoice','RV','PV']:fields;
+    return registerResponse(rows,q,fields,q.source,headers);}));
     app.get('/api/ledger/workbench',route(async(c:any,m:any,s:any,req:any)=>ledgerWorkbench(c,m,s,cipher,req.query.companyId)));
     app.get('/api/ledger/receipt-batches/:id', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_receipt_batches where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'view', r.company_id);
         requireOk((await visibleCustomerRows(c,m,[r])).length===1&&(!r.contracting_company_id||contractingRight(m,'view',r.company_id)),403,'denied');
@@ -581,9 +605,55 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(L.units(d.taxRate) === 0n || !!d.taxAccountId, 422, 'taxAccountRequired');
         return false;
     }
+    // Explicit one-time owner action. All changes share the ledger transaction.
+    app.post('/api/ledger/items/training-catalogue',route(async(c:any,m:any,s:any,req:any)=>{
+        requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+        z.object({confirm:z.literal(true)}).strict().parse(req.body);
+        const companies=m.state.companies.map((co:any)=>co.id);
+        requireOk(companies.length>0,409,'invalidReference');
+        for(const co of companies){need(m,'view',co);need(m,'item_manage',co);}
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':training-items']);
+        const existing=(await c.query('select * from ab.finance_items where tenant_id=$1 order by code for update',[s.tenant_id])).rows;
+        const scope=await catalogueScopeReady(c);
+        let created=0,linked=0;
+        const original=new Map([[1,'Installment'],[2,'Number Charge'],[10,'Work Amount'],[17,'Vehicle registration fee']]);
+        for(const ref of trainingItems){
+            const code=referenceCode(ref.number);
+            const row=existing.find((x:any)=>x.code===code);
+            const prior=row&&cipher.open(row.payload_cipher);
+            if(row&&referenceFor(code,prior))continue;
+            // Do not infer identity from similar names. Refuse ambiguous legacy imports.
+            if(original.has(ref.number)){
+                requireOk(row&&row.name_en===original.get(ref.number)&&row.category===(ref.number===10?'work_amount':ref.number===17?'registration':'general'),409,'catalogueIdentityConflict');
+            }else requireOk(!row,409,'catalogueIdentityConflict');
+            requireOk(!existing.some((x:any)=>x.id!==row?.id&&!referenceFor(x.code,cipher.open(x.payload_cipher))&&
+                (x.code===String(ref.number)||x.name_ar===ref.ar||[ref.en,ref.original].includes(x.name_en))),409,'catalogueIdentityConflict');
+            const key=row?.id||randomUUID();
+            const data={...(prior||{code,category:'general',priority:100,active:true,companyIds:companies,
+                invoice:ref.invoice,receipt:ref.receipt,payment:ref.payment,methods:['manual'],mappingPending:true,
+                recurrence:'none',recurrenceBinding:'explicit',annualMonth:0,recurringAmount:'0',taxRate:'0'}),
+                nameAr:ref.ar,nameEn:ref.en,trainingNumber:ref.number};
+            if(row){
+                await c.query('update ab.finance_items set name_ar=$2,name_en=$3,payload_cipher=$4 where id=$1',
+                    [key,ref.ar,ref.en,cipher.seal(data)]);
+                linked++;
+            }else{
+                await c.query('insert into ab.finance_items(id,tenant_id,code,name_ar,name_en,category,priority,active,payload_cipher,created_by'+
+                    (scope?',catalogue_company_ids':'')+')values($1,$2,$3,$4,$5,$6,100,true,$7,$8'+(scope?',$9':'')+')',
+                    [key,s.tenant_id,code,ref.ar,ref.en,data.category,cipher.seal(data),s.user_id,...(scope?[companies]:[])]);
+                created++;
+            }
+            for(const co of companies)await event(c,cipher,s,co,key,'training_item_linked',null,{number:ref.number,created:!row});
+        }
+        const vat=(await c.query("select * from ab.finance_accounts where code='2110' and lower(trim(name_en))='output vat payable' and kind='income' for update")).rows[0];
+        if(vat)await updateAccount(c,m,s,vat.id,{nameAr:vat.name_ar,nameEn:vat.name_en,active:vat.active,kind:'liability'});
+        return {created,linked};
+    }));
     app.post('/api/ledger/items', route(async (c: any, m: any, s: any, req: any) => {
         const {monthlyFollowup,...d}=itemRequest.parse(req.body);
-        if(!d.code){await c.query("insert into ab.vehicle_numbers(tenant_id,kind,next_number)select $1,'financial_item',coalesce(max(substring(code from 4)::bigint),0)+1 from ab.finance_items where code ~ '^FI-[0-9]{1,18}$' on conflict(tenant_id,kind)do update set next_number=greatest(ab.vehicle_numbers.next_number,excluded.next_number)",[s.tenant_id]);d.code='FI-'+String(await number(c,s.tenant_id,'financial_item')).padStart(6,'0');}d.recurrenceBinding='explicit';
+        requireOk(!d.code||!/^AB-REF-/i.test(d.code),422,'itemCodeImmutable');
+        if(d.code&&/^\d+$/.test(d.code))requireOk(!(await c.query("select 1 from ab.finance_items where code like 'AB-REF-%' limit 1")).rowCount,422,'itemCodeImmutable');
+        if(!d.code){await c.query("insert into ab.vehicle_numbers(tenant_id,kind,next_number)select $1,'financial_item',greatest(66,coalesce(max(substring(code from 4)::bigint),0)+1) from ab.finance_items where code ~ '^FI-[0-9]{1,18}$' on conflict(tenant_id,kind)do update set next_number=greatest(ab.vehicle_numbers.next_number,excluded.next_number)",[s.tenant_id]);d.code='FI-'+String(await number(c,s.tenant_id,'financial_item')).padStart(6,'0');}d.recurrenceBinding='explicit';
         const mappingPending=await validateItem(c, m, d, true);
         if(!mappingPending)await provisionSharedMapping(c,m,s,d);
         const key = randomUUID();
@@ -603,6 +673,11 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         requireOk(!d.code||d.code===old.code,409,'itemCodeImmutable');d.code=old.code;d.recurrenceBinding=before.recurrenceBinding||'legacy';requireOk(d.priority===old.priority,409,'priorityManagedSeparately');
         requireOk(before.companyIds?.length>0,403,'denied');
         for(const co of before.companyIds){need(m,'view',co);requireOk(canChangeItem(m,co));}
+        const ref=referenceFor(old.code,before);
+        if(ref){
+            requireOk((!d.invoice||ref.invoice)&&(!d.receipt||ref.receipt)&&(!d.payment||ref.payment),422,'documentItemNotAllowed');
+            Object.assign(d,{trainingNumber:ref.number});
+        }
         d.refundable??=before.refundable;
         const mappingPending=await validateItem(c, m, d);
         if(!mappingPending)await provisionSharedMapping(c,m,s,d);
@@ -803,7 +878,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {...row,canPrint:financeRight(m,'ledger_print',companyId),canDownload:financeRight(m,'ledger_export',companyId),description:details.description||'',externalReference:details.externalReference||''};
     }));
     app.post('/api/ledger/invoices', route(async (c: any, m: any, s: any, req: any) => { const d = invoiceSchema.parse(req.body); need(m, 'invoice_create', d.companyId); return invoice(c, cipher, m, s, d); }));
-    app.post('/api/ledger/invoices/adopt', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ invoiceId: id, itemId: id, issuedOn: day, confirmHistoricalClassification: z.literal(true) }).strict().parse(req.body), i = (await c.query('select * from ab.vehicle_invoices where id=$1', [d.invoiceId])).rows[0]; requireOk(i, 404, 'notFound'); need(m, 'invoice_create', i.company_id); need(m, 'journal_approve', i.company_id); requireOk(!(await c.query('select 1 from ab.vehicle_allocations where invoice_id=$1', [i.id])).rowCount && !(await c.query('select 1 from ab.vehicle_invoice_adjustments where invoice_id=$1', [i.id])).rowCount, 409, 'historicalAccountingReviewRequired'); const it = await item(c, cipher, m, d.itemId, i.company_id); await linkInvoice(c, cipher, m, s, i.id, it, d.issuedOn, 'vehicle:' + i.id); return { id: i.id }; }));
+    app.post('/api/ledger/invoices/adopt', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ invoiceId: id, itemId: id, issuedOn: day, confirmHistoricalClassification: z.literal(true) }).strict().parse(req.body), i = (await c.query('select * from ab.vehicle_invoices where id=$1', [d.invoiceId])).rows[0]; requireOk(i, 404, 'notFound'); need(m, 'invoice_create', i.company_id); need(m, 'journal_approve', i.company_id); requireOk(!(await c.query('select 1 from ab.vehicle_allocations where invoice_id=$1', [i.id])).rowCount && !(await c.query('select 1 from ab.vehicle_invoice_adjustments where invoice_id=$1', [i.id])).rowCount, 409, 'historicalAccountingReviewRequired'); const it = await item(c, cipher, m, d.itemId, i.company_id); requireOk(it.data.invoice,422,'documentItemNotAllowed'); await linkInvoice(c, cipher, m, s, i.id, it, d.issuedOn, 'vehicle:' + i.id); return { id: i.id }; }));
     app.get('/api/ledger/invoices', route(async (c: any, m: any, s: any, req: any) => {
         const q = z.object({ companyId: id, customerId: id.optional(), contractingCompanyId:id.optional(), vehicleId: id.optional(), currency: currency.optional() }).strict().parse(req.query);
         need(m, 'view', q.companyId);
@@ -2157,6 +2232,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             else
                 requireOk(!split.vehicleId && !split.invoiceId, 422, 'invalidReference');
             const it = await item(c, cipher, m, split.itemId, split.companyId), expense = await resolve(c, split.companyId, card.currency, it.data.expenseId);
+            requireOk(it.data.payment,422,'documentItemNotAllowed');
             requireOk(expense.kind === 'expense', 422, 'accountMappingRequired');
             if (split.invoiceId) {
                 const inv = (await invoices(c, { companyId: split.companyId, customerId: split.customerId, vehicleId: split.vehicleId, currency: card.currency })).find((x: any) => x.id === split.invoiceId && x.item_id === split.itemId);
@@ -2333,7 +2409,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             itemId=bill.item_id;targetInvoiceId=invoiceId;vehicleId=bill.vehicle_id||null;
         }
         if(values.itemCode){
-            const candidate=(await c.query('select id from ab.finance_items where code=$1 and active',[values.itemCode])).rows[0];
+            const candidate=await importItem(c,cipher,values.itemCode);
             requireOk(candidate&&(!itemId||candidate.id===itemId),422,'unmatchedItem');
             itemId=candidate.id;
         }
@@ -2387,7 +2463,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             const r = records[n], value: any = Object.fromEntries(Object.entries(d.mapping).map(([k, v]) => [k, v ? r[v] : '']));
             let error = '';
             try {
-                const it = (await c.query('select id from ab.finance_items where code=$1 and active', [value.itemCode])).rows[0], cu = (await c.query('select * from ab.customers where file_number=$1 and status=\'Active\'', [String(value.customerNumber).match(/^\d{1,15}$/) ? value.customerNumber : '0'])).rows[0];
+                const it = await importItem(c,cipher,value.itemCode), cu = (await c.query('select * from ab.customers where file_number=$1 and status=\'Active\'', [String(value.customerNumber).match(/^\d{1,15}$/) ? value.customerNumber : '0'])).rows[0];
                 requireOk(it && cu && customerCan(m, 'view', cu.company_id), 422, 'unmatchedCustomerOrItem');
                 let vid = null;
                 if (value.vehicleNumber) {
@@ -2515,6 +2591,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         let rows: any[] = [], scope = 'posted entries only; no inferred historical balances';
         if (['trial', 'balance', 'profit', 'cashflow', 'ledger', 'journal', 'vat', 'profitability','cost-centres'].includes(q.kind)) {
             const source = (await c.query(`select e.id,e.company_id,e.chart_id,a.code,a.name_ar,a.name_en,a.kind,ca.eliminate,ca.cash_flow,e.debit::text,e.credit::text,e.currency,coalesce(o.effective_on,j.effective_on)date,e.operation_id,e.journal_id,coalesce(o.created_by,j.created_by)actor_id,j.payload_cipher journal_payload,j.source_key journal_source from ab.finance_entries e join ab.finance_chart a on a.id=e.chart_id left join ab.finance_accounts ca on ca.id=a.definition_id left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.company_id=any($1::uuid[])and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)<=$2 and($3::text is null or e.currency=$3)and($4::uuid is null or coalesce(o.created_by,j.created_by)=$4)order by coalesce(o.effective_on,j.effective_on),e.id${q.kind==='cost-centres'?' limit 10001':''}`, [selected, q.to, q.currency || null, q.employeeId || null])).rows;
+            await investorLabels(c,source);
             if(q.kind==='cost-centres')requireOk(source.length<=10000,422,'registerTooLarge');
             const voucherItems = new Map((await c.query('select id,item_id from ab.finance_vouchers where company_id=any($1::uuid[])', [selected])).rows.map((r: any) => [r.id, r.item_id]));
             const splitItems = new Map((await c.query('select id,item_id from ab.finance_card_splits where company_id=any($1::uuid[])', [selected])).rows.map((r: any) => [r.id, r.item_id]));
