@@ -11,7 +11,7 @@ export async function dashboardCustody(c:any,m:any,cipher:any,scope:string[]|nul
   (!scope||scope.includes(co.id))&&(!owner||financeRight(m,'ledger_audit',co.id))
  ).map((co:any)=>[co.id,co]));
  const ids=[...companies.keys()];
- const entries:any[]=await openVehicleCustody(c,m,cipher,ids);
+ const entries:any[]=await openVehicleCustody(c,m,cipher,ids,true);
  if(ids.length&&(await c.query("select to_regclass('ab.finance_custody_moves') ok")).rows[0].ok){
   const {rows}=await c.query(`select r.id,r.company_id,b.holder_id,b.currency,r.kind,r.receipt_number::text,r.reference,
    b.amount::text,b.original::text,cu.file_number::text,b.moves
@@ -35,14 +35,15 @@ export async function dashboardCustody(c:any,m:any,cipher:any,scope:string[]|nul
  for(const entry of entries){
   const {holderId,companyId,currency,receiverAr,receiverEn,...detail}=entry;
   const user=users.get(holderId),company=companies.get(companyId);
-  const key=[holderId,companyId,currency].join(':');
-  const group=groups.get(key)||{companyAr:company.arabicName||company.englishName,companyEn:company.englishName||company.arabicName,
+  const key=[holderId,companyId,currency,!!entry.pending].join(':');
+  const group=groups.get(key)||{holderId,pending:!!entry.pending,companyAr:company.arabicName||company.englishName,companyEn:company.englishName||company.arabicName,
    holderAr:receiverAr||user?.nameAr||user?.fullName||user?.username||holderId,
    holderEn:receiverEn||user?.nameEn||user?.fullName||user?.username||holderId,
    currency,amount:'0',rows:[]};
   group.rows.push(detail);
   group.amount=V.money(V.units(group.amount)+V.units(entry.amount));
   groups.set(key,group);
+  if(entry.pending)continue;
   if(owner){
    const companyKey=companyId+':'+currency;
    const subtotal=byCompany.get(companyKey)||{ar:group.companyAr,en:group.companyEn,currency,amount:'0'};

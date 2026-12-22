@@ -1837,3 +1837,12 @@ dialog[data-unit-links] ul { list-style: none; padding: 0; }
 #wa .wa-lines input{min-width:7rem}
 #wa article{border-inline-start:4px solid #148572}
 .ld-section td{overflow-wrap:anywhere;white-space:normal}
+.report-templates button[aria-pressed=true],[data-approval-tabs] button[aria-pressed=true]{background:#07685c!important;color:white!important;border-color:#07685c;font-weight:700}
+.report-templates,[data-approval-tabs],.approval-table .register-search-row,.guide-procedures,.ve-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.approval-table td,.funding-task{overflow-wrap:anywhere;white-space:normal}
+.approval-table details{max-width:24rem}
+.funding-task{padding:1rem;border:1px solid #15857055;border-radius:.7rem}
+.funding-task .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem;margin-block:.8rem}
+.funding-task button{margin:.5rem}
+#guide-target[hidden]{display:none!important}
+#guide-step{pointer-events:auto}

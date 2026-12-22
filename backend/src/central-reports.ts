@@ -19,11 +19,18 @@ import {customerCan} from './customers.js';
   Active:'نشط',Inactive:'غير نشط',Paused:'متوقف مؤقتًا',Completed:'مكتمل',Cancelled:'ملغى',Pending:'قيد الانتظار',Cleared:'مؤكد',Unpaid:'غير مدفوعة',Paid:'مدفوعة',Partial:'مدفوعة جزئيًا',PartiallyPaid:'مدفوعة جزئيًا',Overdue:'متأخرة',Suspended:'موقوف',Archived:'مؤرشف',OnLeave:'في إجازة',Notice:'فترة الإنذار',Terminated:'منتهية الخدمة',Resigned:'مستقيل',Closed:'مغلق',Approved:'معتمد',Rejected:'مرفوض',Open:'مفتوح',InProgress:'قيد التنفيذ',Assigned:'مسندة',Draft:'مسودة',New:'جديد',Done:'منجز',Blocked:'متعثر',Failed:'فشل',Individual:'فرد',Company:'شركة',individual:'فرد',company:'شركة',loan:'قسط',finance:'تمويل',salik:'سالك',number_fee:'رسوم الأرقام',general:'عام',manual:'يدوي',work_amount:'مستحقات العمل',installment:'قسط',cash:'نقدًا',cheque:'شيك',clean:'سليم',Clean:'سليم',pending:'قيد الانتظار',infected:'مصاب',zero_denominator:'المقام صفر',available:'متاح'
  };
  const english:Record<string,string>={kpi:'KPI',gte:'Greater than or equal to',gt:'Greater than',lte:'Less than or equal to',lt:'Less than',eq:'Equal to',ratio:'Percentage',none:'No aggregation',collections:'Confirmed collections',documents:'Company documents'};
-function exportReport(columns:string[],rows:any[],format:string,name:string,locale?:string){
+Object.assign(words,{Accepted:'مقبول',AwaitingReceipt:'بانتظار الاستلام',Held:'بعهدة المستلم',Submitted:'مقدّم',Waiting:'بانتظار المتابعة',transfer:'تحويل بنكي',credit:'تسوية داخلية',service:'رسوم إدارية شهرية',admin:'رسوم إدارية',insurance:'تأمين',gps:'تتبع المركبة',financial:'مالي',Truck:'شاحنة',Sedan:'سيارة صالون',Bus:'حافلة'});
+function exportReport(columns:string[],rows:any[],format:string,name:string,locale?:string,companies:any[]=[]){
+ const regions=locale?new Intl.DisplayNames([locale],{type:'region',fallback:'none'}):null;
  const caption=(k:string)=>!locale?k:locale==='ar'?words[k]||k:english[k]||k.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').replace(/^./,v=>v.toUpperCase());
  const names=columns.map(caption);
  const values=rows.map(row=>Object.fromEntries(columns.map((k,i)=>{
   const v=row[k];
+  if(locale&&k==='companyName'&&v){
+   const matches=companies.filter(c=>row.companyId?c.id===row.companyId:[c.arabicName,c.englishName].includes(v));
+   if(matches.length===1)return [names[i],(locale==='ar'?matches[0].arabicName:matches[0].englishName)||v];
+  }
+  if(regions&&k==='nationality'&&/^[a-z]{2}$/i.test(v))return [names[i],regions.of(v.toUpperCase())||v];
   const translate=locale&&['status','kind','type','stage','mode','calculationState','relationship','emirate'].includes(k)&&Object.hasOwn(words,v);
   return [names[i],translate?caption(v):v];
  })));
@@ -64,11 +71,20 @@ async function reportRows(c:any,m:any,cipher:any,source:string):Promise<any[]>{
  requireOk(rows.length<=20000,422,'registerTooLarge');
  return rows.map(({company_id,...r}:any)=>({...r,companyId:company_id,companyName:companies.get(company_id)}));
 }
-const definition=z.object({source:sources,balance:z.enum(['outstanding','overdue']).optional(),columns:z.array(z.string().max(80)).min(1).max(30),search:z.string().max(200).default(''),grid:z.string().max(40000).default('{}'),companyId:z.uuid().optional(),from:z.iso.date().optional(),to:z.iso.date().optional(),groupBy:z.array(z.string().max(80)).max(5).default([]),aggregate:z.enum(['none','count','sum','average','ratio']).default('none'),presentation:z.enum(['table','bar','kpi']).default('table'),measure:z.string().max(80).optional(),denominator:z.string().max(80).optional()}).strict();
+const definition=z.object({views:z.array(z.object({search:z.string().max(200),grid:z.string().max(40000)}).strict()).max(10).optional(),source:sources,balance:z.enum(['outstanding','overdue']).optional(),columns:z.array(z.string().max(80)).min(1).max(30),search:z.string().max(200).default(''),grid:z.string().max(40000).default('{}'),companyId:z.uuid().optional(),from:z.iso.date().optional(),to:z.iso.date().optional(),groupBy:z.array(z.string().max(80)).max(5).default([]),aggregate:z.enum(['none','count','sum','average','ratio']).default('none'),presentation:z.enum(['table','bar','kpi']).default('table'),measure:z.string().max(80).optional(),denominator:z.string().max(80).optional()}).strict();
 const fieldDate=(r:any)=>r.dueOn||r.documentDate||r.receivedOn||r.createdAt||r.hiredOn;
 export async function runCentralReport(c:any,m:any,cipher:any,input:any){
  requireOk(has(m.actor,'view_reports'));
- const d=definition.parse(input),fields=fieldsBySource[d.source];requireOk(!d.from||!d.to||d.to>=d.from,422,'invalidPeriod');requireOk([...d.columns,...d.groupBy].every(k=>fields.includes(k)),422,'reportColumnDenied');
+ const d=definition.parse(input);
+ const result=await reportData(c,m,cipher,d);
+ for(const view of d.views||[]){
+  result.rows=filterRegister(result.rows,view,result.columns,{value:'number',count:'number'}).rows;
+ }
+ if(d.views?.length&&d.aggregate==='none')result.total=result.rows.length;
+ return result;
+}
+async function reportData(c:any,m:any,cipher:any,d:z.infer<typeof definition>){
+ const fields=fieldsBySource[d.source];requireOk(!d.from||!d.to||d.to>=d.from,422,'invalidPeriod');requireOk([...d.columns,...d.groupBy].every(k=>fields.includes(k)),422,'reportColumnDenied');
  if(['sum','average','ratio'].includes(d.aggregate))requireOk(d.measure&&fields.includes(d.measure)&&numericColumns.has(d.measure),422,'numericMeasureRequired');
  if(d.aggregate==='ratio')requireOk(d.denominator&&fields.includes(d.denominator)&&numericColumns.has(d.denominator),422,'numericDenominatorRequired');
  requireOk(!d.balance||d.source==='invoices',422,'reportColumnDenied');
@@ -87,7 +103,7 @@ export function registerCentralReports(app:any,call:any,cipher:any){
  app.get('/api/central-reports/catalog',route(async(c:any,m:any)=>({words,english,sources:sources.options.map(id=>({id,columns:fieldsBySource[id]})),ai:'notActivated',rawSql:false,externalDelivery:false})));
  app.post('/api/central-reports/preview',route(async(c:any,m:any,_s:any,req:any)=>runCentralReport(c,m,cipher,req.body)));
  app.post('/api/central-reports/export',route(async(c:any,m:any,s:any,req:any)=>{requireOk(has(m.actor,'export_reports'));const d=z.object({definition,locale:z.enum(['ar','en']).optional(),format:z.enum(['excel','csv','print','word']),resultGrid:z.string().max(40000).default('{}'),resultSearch:z.string().max(200).default('')}).strict().parse(req.body),r=await runCentralReport(c,m,cipher,d.definition);r.rows=filterRegister(r.rows,{search:d.resultSearch,grid:d.resultGrid},r.columns,{value:'number',count:'number'}).rows;await audit(c,s.tenant_id,s.user_id,'report_export','report',null,r.columns);
-  return exportReport(r.columns,r.rows,d.format,'report',d.locale);
+  return exportReport(r.columns,r.rows,d.format,'report',d.locale,m.state.companies);
  }));
  app.post('/api/central-reports',route(async(c:any,m:any,s:any,req:any)=>{const d=z.object({title:z.string().trim().min(1).max(200),definition}).strict().parse(req.body);await runCentralReport(c,m,cipher,d.definition);requireOk((await c.query("select to_regclass('ab.saved_reports') ok")).rows[0].ok,503,'reportsMigrationPending');const key=randomUUID();await c.query('insert into ab.saved_reports(id,tenant_id,owner_id,title,definition_cipher)values($1,$2,$3,$4,$5)',[key,s.tenant_id,s.user_id,d.title,cipher.seal(d.definition)]);await audit(c,s.tenant_id,s.user_id,'report_saved','report',key,['title','definition']);return {id:key,saved:true};}));
  app.get('/api/central-reports',route(async(c:any,m:any)=>{if(!(await c.query("select to_regclass('ab.saved_reports') ok")).rows[0].ok)return {available:false,rows:[]};const rows=(await c.query('select r.* from ab.saved_reports r where owner_id=$1 or $2 or ab.report_shared(r.id,$1) order by created_at desc',[m.actor.id,m.actor.roleId==='owner'])).rows;return {available:true,rows:rows.map((r:any)=>({id:r.id,title:r.title,ownerId:r.owner_id,createdAt:r.created_at,definition:cipher.open(r.definition_cipher)}))};}));
@@ -126,6 +142,6 @@ export function registerCentralReports(app:any,call:any,cipher:any){
  }));
  async function readRun(c:any,m:any,s:any,req:any){const r=(await c.query('select x.*,sc.report_id,sc.payload_cipher from ab.report_runs x join ab.report_schedules sc on sc.id=x.schedule_id where x.id=$1',[z.uuid().parse(req.params.id)])).rows[0];requireOk(r,404,'notFound');requireOk(r.user_id===m.actor.id||m.actor.roleId==='owner');requireOk(reportCompanyAllowed(m,cipher.open(r.payload_cipher).companyId));await get(c,m,r.report_id);if(r.status!=='available')return {status:r.status,rows:[],columns:[],generatedAt:r.created_at};const stored=cipher.open(r.result_cipher);requireOk(await centralDatasetProofAllowed(c,m,stored.scopeProof),403,'reportSnapshotPermissionsChanged');const currentIds=new Set((await reportRows(c,m,cipher,stored.scopeProof.source)).map(r=>r.id));requireOk(stored.scopeProof.recordIds.every((id:string)=>currentIds.has(id)),403,'reportSnapshotPermissionsChanged');await audit(c,s.tenant_id,s.user_id,'scheduled_report_read','report',r.report_id,['snapshot']);return {...stored,status:r.status,generatedAt:r.created_at,scheduledFor:r.due_at,reportId:r.report_id};}
  app.get('/api/central-reports/runs/:id',route(readRun));
- app.post('/api/central-reports/runs/:id/export',route(async(c:any,m:any,s:any,req:any)=>{requireOk(has(m.actor,'export_reports'));const d=z.object({locale:z.enum(['ar','en']).optional(),format:z.enum(['excel','csv','print','word']),grid:z.string().max(40000).default('{}'),search:z.string().max(200).default('')}).strict().parse(req.body),r=await readRun(c,m,s,req);requireOk(r.status==='available',409,'reportSnapshotUnavailable');const filtered=filterRegister(r.rows,{grid:d.grid,search:d.search},r.columns,{value:'number',count:'number'}).rows;await audit(c,s.tenant_id,s.user_id,'scheduled_report_export','report',r.reportId,r.columns);return exportReport(r.columns,filtered,d.format,'scheduled-report',d.locale);}));
+ app.post('/api/central-reports/runs/:id/export',route(async(c:any,m:any,s:any,req:any)=>{requireOk(has(m.actor,'export_reports'));const d=z.object({locale:z.enum(['ar','en']).optional(),format:z.enum(['excel','csv','print','word']),grid:z.string().max(40000).default('{}'),search:z.string().max(200).default('')}).strict().parse(req.body),r=await readRun(c,m,s,req);requireOk(r.status==='available',409,'reportSnapshotUnavailable');const filtered=filterRegister(r.rows,{grid:d.grid,search:d.search},r.columns,{value:'number',count:'number'}).rows;await audit(c,s.tenant_id,s.user_id,'scheduled_report_export','report',r.reportId,r.columns);return exportReport(r.columns,filtered,d.format,'scheduled-report',d.locale,m.state.companies);}));
 
 }

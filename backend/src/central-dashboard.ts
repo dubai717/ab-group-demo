@@ -49,19 +49,20 @@ export function registerCentralDashboard(app:any,call:any,cipher:any){
   const management=approvals?{eligible:dated.length,onTime:dated.filter((r:any)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(r.completedAt))<=r.dueOn).length,overdue:approvals.some((r:any)=>r.dueOn)?approvals.filter((r:any)=>r.pending&&r.dueOn&&r.dueOn<today()).length:null,returned:approvals.filter((r:any)=>r.state==='Returned').length}:null;
   // Only resolve file numbers for visible tasks. Do not expand related companies in a preview.
   const tasks=layout.sections.tasks||layout.sections.alerts?filtered.get('tasks')||[]:[];
+  const receiptIds=new Set<string>();
   const taskFiles=new Map<string,string>();
   if(tasks.length&&context.tables.has('customers')){
    const links=["when t.source_type in ('customer_data','collection_account') then t.source_id"];
    if(context.tables.has('vehicle_requests'))links.push("when t.source_type like 'vehicle_%' then (select customer_id from ab.vehicle_requests where id=t.source_id and company_id=t.company_id and tenant_id=t.tenant_id)");
    if(context.tables.has('customer_events'))links.push("when t.source_type in ('customer_followup','customer_service_request') then (select customer_id from ab.customer_events where id=t.source_id and company_id=t.company_id and tenant_id=t.tenant_id)");
    if(context.tables.has('vehicle_invoices'))links.push("when t.source_type='collection_invoice' then (select customer_id from ab.vehicle_invoices where id=t.source_id and company_id=t.company_id and tenant_id=t.tenant_id)");
-   const files=await c.query(`select t.id,cu.file_number::text,cu.company_id,h.user_id from ab.tasks t
+   const files=await c.query(`select t.id,t.source_type,cu.file_number::text,cu.company_id,h.user_id from ab.tasks t
     join ab.hr_employees h on h.id=t.employee_id and h.tenant_id=t.tenant_id
     join ab.customers cu on cu.tenant_id=t.tenant_id and cu.company_id=t.company_id and cu.id=case ${links.join(' ')} end
     where t.id=any($1::uuid[])`,[tasks.map(t=>t.id)]);
-   for(const row of files.rows)if(row.user_id===m.actor.id||customerCan(m,'view',row.company_id))taskFiles.set(row.id,row.file_number);
+   for(const row of files.rows)if(row.user_id===m.actor.id||customerCan(m,'view',row.company_id)){taskFiles.set(row.id,row.file_number);if(row.source_type==='vehicle_receipt')receiptIds.add(row.id);}
   }
-  const panelTask=(row:any)=>({...row,customerFileNumber:taskFiles.get(row.id)||null});
+  const panelTask=(row:any)=>({...row,...(receiptIds.has(row.id)?{fundingReceipt:true}:{}),customerFileNumber:taskFiles.get(row.id)||null});
   const openTasks=tasks.filter((r:any)=>!['Done','Completed','Cancelled','Closed'].includes(r.status));
   const urgent=(r:any)=>r.priority==='urgent'||r.dueOn&&r.dueOn<today();
   let alerts=openTasks.filter(urgent).slice(0,10).map(panelTask);

@@ -378,7 +378,7 @@
         function voucherActions(id){
             const row=book.pv?.rows.find(x=>x.id===id&&x.companyId===co);
             if(!row)return '';
-            return (row.editable?btn('pv-edit',t('استكمال السند','Complete voucher'),id):'')+
+            return (row.editable?btn('pv-edit',t('استكمال سند الصرف وإعداد الشيك','Complete voucher and prepare cheque'),id):'')+
                 (ABCentral.actor.roleId==='owner'&&!row.excluded&&row.status==='Pending'?btn('pv-approve',t('اعتماد','Approve'),id):'')+
                 (row.delivery?btn('delivery',t('توثيق التسليم','Record delivery'),id):'')+
                 (row.settle?btn('settle',t('تأكيد الصرف','Confirm payout'),id):'');
@@ -1561,11 +1561,22 @@
     const pvStatus=x=>({Pending:t('معلق','Pending'),Approved:t('معتمد','Approved'),Rejected:t('مرفوض','Rejected')})[x];
     const pvType=x=>({Manual:t('يدوي','Manual'),Refund:t('مسترد','Refund'),Linked:t('مرتبط','Linked')})[x];
     const pvBank=r=>[r.bank,r.bankAccountId?.slice(-6)].filter(Boolean).join(' · ');
+    function payoutBanks(row){
+        const visible=book.banks.filter(b=>!row.companyId||b.companyId===row.companyId);
+        const active=visible.filter(b=>b.status==='Active');
+        const eligible=active.filter(b=>!row.currency||b.currency===row.currency);
+        const reason=!visible.length?(ABCentral.actor.roleId==='owner'?
+            t('لا يوجد حساب بنكي مسجل لهذه الشركة. راجع الحسابات البنكية للشركة.','No bank account is registered for this company. Check company bank accounts.'):
+            t('لا توجد حسابات ظاهرة ضمن صلاحياتك لهذه الشركة. راجع مسؤول الحسابات.','No company bank accounts are visible to you. Check with the accounts administrator.')):
+            !active.length?t('لا يوجد حساب نشط لهذه الشركة.','This company has no active account.'):
+            !eligible.length?t('لا يوجد حساب نشط بعملة السند ','No active account in the voucher currency ')+row.currency:'';
+        return {eligible,reason};
+    }
     function chequeFields(row={}){
         const proof=proofField();
         if(row.documentVersionId&&!docs.some(d=>d.id===row.documentVersionId))
             proof.options=[...docs,{id:row.documentVersionId,name:t('المستند الحالي','Current evidence')}];
-        return [f('bankAccountId','الحساب البنكي','Bank account','select','',book.banks.filter(b=>b.status==='Active').map(b=>({...b,name:[b.accountName,b.accountNumber?.slice(-4)||b.id.slice(-6)].join(' · ')}))),
+        return [f('bankAccountId','الحساب البنكي','Bank account','select','',payoutBanks(row).eligible.map(b=>({...b,name:[b.accountName,b.accountNumber?.slice(-4)||b.id.slice(-6),b.currency].join(' · ')}))),
             f('chequeNumber','رقم الشيك','Cheque number'),f('written','تاريخ تحرير الشيك','Cheque date','date',now()),
             f('dueOn','تاريخ الاستحقاق','Due date','date',now()),proof,
             ...(row.chequeNumber?[f('bankStopConfirmed','أؤكد إيقاف الشيك السابق عند استبداله','I confirm the previous cheque was stopped if replaced','checkbox',false,null,false)]:[])];
@@ -2172,9 +2183,16 @@
                 if(action==='pv-edit'){
                     const r=book.pv.rows.find(x=>x.id===key);
                     drafts[action]={...r,reason:r.memo,written:r.written||now(),dueOn:r.dueOn||now()};
-                    dialog(t('تعديل السند والشيك','Edit voucher and cheque'),action,[...(r.type==='Manual'?pvManualFields(true):[]),...chequeFields(r)],
-                        '<p class="full">'+e('#'+r.number+' · '+r.beneficiary+' · '+r.amount+' '+r.currency)+'</p>'+
+                    const {reason,eligible}=payoutBanks(r);
+                    dialog(r.chequeNumber?t('تعديل السند والشيك','Edit voucher and cheque'):t('استكمال السند وإعداد الشيك','Complete voucher and prepare cheque'),action,[...(r.type==='Manual'?pvManualFields(true):[]),...chequeFields(r)],
+                        '<p class="full">'+e(workCompany(r.companyId))+' · '+t('طريقة الصرف · شيك','Payment method · Cheque')+' · '+e('#'+r.number+' · '+r.beneficiary+' · '+r.amount+' '+r.currency)+'</p>'+
+                        (reason?'<p class="full" role="alert">'+e(reason)+'</p>':'<p class="full">'+t('طابق رقم الشيك وتواريخه وأرفق المستند. الحفظ يجهّز الشيك فقط، ثم يلزم الاعتماد والتسليم وتأكيد الصرف.','Match the cheque number and dates and attach evidence. Saving prepares the cheque. Approval, delivery and bank settlement follow separately.')+'</p>')+
                         (r.type==='Manual'?'<p class="full">'+t('تغيير بيانات السند ينشئ رقماً بديلاً مرتبطاً بالأصل. تعديل الشيك وحده يُبقي رقم السند.','Changing voucher details creates a new linked voucher number. Cheque-only edits keep the voucher number.')+'</p>':''));
+                    const editor=document.querySelector('[data-ld-form="pv-edit"]');
+                    if(editor){
+                        editor.querySelector('[type=submit]').disabled=!!reason;
+                        if(!r.bankAccountId&&eligible.length===1)editor.elements.bankAccountId.value=eligible[0].id;
+                    }
                 }
                 if (action === 'intercompany-deposit')
                     dialog(t('تأكيد إيداع الشركة المستفيدة', 'Confirm beneficiary deposit'), action, [f('effectiveOn', 'تاريخ البنك', 'Bank date', 'date', now()), f('bankConfirmation', 'مرجع البنك', 'Bank confirmation'), proofField()]);

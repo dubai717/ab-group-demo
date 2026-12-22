@@ -16,7 +16,6 @@ const origin='http://127.0.0.1:3591';
  const first=await car('WORK-11'),second=await car('WORK-22'),another=await car('WORK-33',f.co2);
  await f.bill('20',f.items.loan,{vehicleId:first});
  const target=await f.bill('40',f.items.loan,{vehicleId:second});
-await f.app.close();
 const app=await build({pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects,scan:async()=>'clean'});
 const p=await browser.newPage();
 p.setDefaultTimeout(5500);
@@ -120,6 +119,36 @@ try{
  await p.locator('#wa').getByText(/Work Amount Settlement.*25/).first().waitFor();
  await p.click('[data-ld=work-rv]');
  await p.locator('dialog[open]').first().waitFor();
+ await p.evaluate("document.querySelector('dialog[open]').close()");
+ const settlement=p.locator('[data-wa=settlement]');
+ if(!await settlement.isVisible())await settlement.locator('../summary').click();
+ await settlement.locator('input[type=number]').first().fill('1');
+ await settlement.locator('[value=complete]').click();
+ await p.locator('#wa [data-ld=pv-edit]').first().click();
+ const editor=p.locator('[data-ld-form=pv-edit]');
+ await editor.waitFor();
+ assert.match(await editor.innerText(),/No bank account is registered/);
+ assert(await editor.locator('[type=submit]').isDisabled());
+ if(process.env.AB_CAPTURE_19)await p.screenshot({path:'work/ui19/cheque.png'});
+ const voucherId=await p.locator('#wa [data-ld=pv-edit]').first().getAttribute('data-id');
+ await f.login();
+ await f.bank(f.co2);
+ const eligible=await f.bank(companyId);
+ await p.setViewportSize({width:1440,height:900});
+ await p.goto(origin);
+ if(await p.locator('#username').isVisible()){
+  await p.fill('#username',f.username);await p.fill('#password',f.password);await p.click('#login-form [type=submit]');
+ }
+ await p.click('[data-page=financialManagement]');
+ await button.click();
+ await p.selectOption('#wa-client',f.client!);
+ await p.selectOption('#wa-vehicle',second);
+ await p.locator('#wa [data-ld=pv-edit][data-id="'+voucherId+'"]').click();
+ await editor.waitFor();
+ assert.equal(await editor.locator('[name=bankAccountId]').inputValue(),eligible.id);
+ assert.equal(await editor.locator('[name=bankAccountId] option:not([value=""])').count(),1);
+ assert(await editor.locator('[type=submit]').isEnabled());
+ if(process.env.AB_CAPTURE_19)await p.screenshot({path:'work/ui19/eligible.png'});
  console.log('PASS bilingual invoice, receipt, settlement and source document');
 } catch(err){console.error((await p.locator('body').innerText()).slice(-740));throw err;}
 finally{await browser.close();await app.close();await f.close();}

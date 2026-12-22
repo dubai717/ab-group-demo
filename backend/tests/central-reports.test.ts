@@ -13,6 +13,13 @@ test('Central dashboards and typed reports enforce original record scope and saf
    const r=await f.req('POST','/api/central-reports/preview',report);assert.equal(r.rows.length,1);assert.equal(r.rows[0].currency,'AED');assert.equal(r.rows[0].value,'300.000');
    const x=await f.req('POST','/api/central-reports/export',{definition:report,format:'excel'});assert.ok(x.data.includes('300.000'));assert.equal(x.rows.length,1);
   });
+  await t.test('saved aggregate view applies the same result filter to replays and exports',async()=>{
+   const api='/api/central-reports';
+   const definition={...report,views:[{search:'EUR',grid:'{}'}]};
+   const saved=await f.req('POST',api,{title:'EUR only',definition});
+   assert.equal((await f.req('GET',api+'/'+saved.id)).rows.length,0);
+   assert.equal((await f.req('POST',api+'/export',{definition,format:'excel'})).rows.length,0);
+  });
   await t.test('SQL strings and nonallowlisted fields cannot become report sources or columns',async()=>{
    await f.req('POST','/api/central-reports/preview',{...report,source:'ab.users; DROP TABLE'},422);
    await f.req('POST','/api/central-reports/preview',{...report,columns:['payload_cipher']},422);

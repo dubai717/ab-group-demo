@@ -31,10 +31,28 @@ const f=JSON.parse(require('node:fs').readFileSync('work/business-centers-browse
    await nav.nth(0).click();await page.waitForFunction(()=>document.querySelector('#guide-step strong').innerText.includes('1 /'));
    await nav.nth(2).click();
    assert.equal(await page.locator('#guide-target').count(),0);
+   await page.click('[data-current-guide]');
+   await page.locator('.guide-procedures button').first().waitFor();
+   if(process.env.AB_CAPTURE_19)await page.screenshot({path:'work/ui19/topics-'+lang+'.png'});
+   await page.locator('.guide-procedures button').first().click();
+   await page.waitForSelector('#guide-target');
+   await click('template');
+   await page.waitForSelector('#report-search');
+   await nav.nth(1).click();
+   await page.waitForFunction(()=>document.querySelector('#guide-step strong').innerText.includes('2 /'));
+   await check();
+   if(process.env.AB_CAPTURE_19)await page.screenshot({path:'work/ui19/guide-'+lang+'.png'});
+   await nav.nth(2).click();
    for(let i=0;i<8;i++){
     await page.locator('[data-report=template]').nth(i).click();
-    await page.waitForSelector('[data-report=save]');
+    await page.waitForSelector('[data-report=template][data-id="'+i+'"][aria-pressed=true]');
+    assert.equal(await page.locator('[data-report=template]').count(),8);
+    assert.equal(await page.locator('#central-report-center thead th').count(),await page.locator('#central-report-center tbody tr').first().locator('td').count()===1?await page.locator('#central-report-center thead th').count():await page.locator('#central-report-center tbody tr').first().locator('td').count());
     if(lang==='ar')assert(!/companyName|dueOn|documentDate|outstanding|customerName/.test(await page.locator('#central-report-center').innerText()));
+    if(i===0){
+     assert.notEqual(await page.locator('[data-report=template]').first().evaluate(el=>getComputedStyle(el).backgroundColor),await page.locator('[data-report=template]').nth(1).evaluate(el=>getComputedStyle(el).backgroundColor));
+     if(process.env.AB_CAPTURE_19)await page.screenshot({path:'work/ui19/reports-'+lang+'.png'});
+    }
     if(i===0){
      await click('save');await page.fill('dialog[open] [name=title]','Test '+lang);await submit();
      await page.waitForSelector('[data-report=schedule]');
@@ -46,7 +64,7 @@ const f=JSON.parse(require('node:fs').readFileSync('work/business-centers-browse
      await click('save');await page.fill('dialog[open] [name=title]','Edited '+lang);await submit();
      await page.waitForSelector('[data-report=schedule]');
     }
-    await click('library');await page.waitForSelector('[data-report=template]');
+    if(i===0||i===7){await click('library');await page.waitForSelector('[data-report=template]');}
    }
    console.log('PASS',lang,width);
   }
