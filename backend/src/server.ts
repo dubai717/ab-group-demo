@@ -1,3 +1,4 @@
+import {validateTrainingRoute,verifyTrainingRoute} from '../deploy/training-runtime.js';
 import {startResearchJobs} from './group-agent-research-jobs.js';
 
 import {remoteControl,markerPath} from '../reset/remote-control.js';
@@ -30,6 +31,7 @@ const local = process.env.APP_ENV === "local";
 if (!local && !origin.startsWith("https://")) throw Error("HTTPS required");
 if (local && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin))
   throw Error("Local cookie mode is loopback-only");
+if(!local)validateTrainingRoute(process.env);
 const keys = supabaseKeys();
 const pool = new Pool({
   ...databaseOptions(process.env.DATABASE_URL!, local),
@@ -53,6 +55,7 @@ if (
   role.owns_tables
 )
   throw Error("Web process cannot use owner/superuser/bypass-RLS credentials");
+if(!local)await verifyTrainingRoute(pool);
 const { auth, objects } = supabase(
   process.env.SUPABASE_URL!,
   keys.publishable,
@@ -78,7 +81,7 @@ const app = await build({
 });
 if(resetStore)configureMaintenance(installMaintenance(app,resetStore));
 app.get('/api/reset-capability',async()=>({enabled:resetEnabled,workerConfigured:!!resetWorker,maintenanceFencing:!!resetStore}));
-app.get('/api/release',async()=>releaseInfo(process.env));
+app.get('/api/release',async()=>({...releaseInfo(process.env),...(!local?{trainingDatabaseVerified:true}:{})}));
 await app.listen({
   host: local ? "127.0.0.1" : "0.0.0.0",
   port: Number(process.env.PORT || 3100),
