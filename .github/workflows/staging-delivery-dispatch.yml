@@ -31,7 +31,7 @@ jobs:
           }catch{console.log('RESULT: NO_MATCHING_SUCCESSFUL_CURRENT_SOURCE_CHECKS; NO_DEPLOYMENT');process.exitCode=1;}})();
           NODE
   backup-approval:
-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231')
+    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233')
     runs-on: ubuntu-latest
     environment: staging-owner-approval
     permissions:
@@ -43,6 +43,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "${{ inputs.mode == 'rehearse-233' }}" == true ]]; then
+            repo=repos/dubai717/ab-group-demo
+            staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
+            test "$staging" = f3becf364f7cbe188f869865babb6d6543f28c81
+            test "$(gh api "$repo/pulls/233" --jq 'select(.merged and .head.sha=="aebc7c9c35deb64b10d9188995c10da548796686" and .base.ref=="staging/ab-group-test") | .merge_commit_sha')" = "$staging"
+            test "$(gh api "$repo/git/commits/$staging" --jq .tree.sha)" = 335806932bb7f7397d11d0e6aaa2fd37679b54a9
+            exit 0
+          fi
           if [[ "${{ inputs.mode == 'verify-backup-231' }}" == true ]]; then
             repo=repos/dubai717/ab-group-demo
             staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
@@ -72,8 +80,8 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231') && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
-      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
+      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233') && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
+      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'rehearse-233' && 'f3becf364f7cbe188f869865babb6d6543f28c81' || inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -111,7 +119,7 @@ jobs:
         env:
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           AB_STAGING_AUTOMATION: controlled-test-only
-          AB_BACKUP_RETAIN_APPROVED: ${{ inputs.mode == 'verify-backup-231' && 'private-bucket-no-overwrite' || '' }}
+          AB_BACKUP_RETAIN_APPROVED: ${{ (inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233') && 'private-bucket-no-overwrite' || '' }}
           AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
@@ -122,6 +130,15 @@ jobs:
         run: |
           set -euo pipefail
           node --import tsx backend/deploy/backup-restore-drill.ts
+      - name: Select reviewed read-only analysis from the controller workflow revision
+        if: inputs.mode == 'rehearse-233'
+        run: git show "$GITHUB_SHA:backend/deploy/s01-020-restore-check.ts" > backend/deploy/s01-020-restore-check.ts
+      - name: Compare identifiers, custody links and installment setup on the restored local database only
+        if: inputs.mode == 'rehearse-233'
+        env:
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
+          DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
+        run: node --import tsx backend/deploy/s01-020-restore-check.ts
       - name: Rehearse only 042 on the restored copy and verify rollback
         if: inputs.mode == 'verify-backup-216'
         env:
@@ -571,7 +588,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy: checked staging release; approval-test: owner gate only; 231: retain encrypted backup and verify isolated restore; 216/219: legacy drills"
+        description: "deploy: checked staging release; approval-test: owner gate only; 233: isolated review only; 231: retain encrypted backup and verify isolated restore; 216/219: legacy drills"
         required: true
         default: deploy
         type: choice
@@ -581,6 +598,7 @@ on:
           - verify-backup-216
           - verify-backup-219
           - verify-backup-231
+          - rehearse-233
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
   AB_CONTROLLER_REF: 6dc6ca8fc1c381119f326b5876475f474bec8693
