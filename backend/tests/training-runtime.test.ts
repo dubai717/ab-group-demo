@@ -15,11 +15,26 @@ test('allow only reviewed training DB + existing auth and document origin',()=>{
  for(const bad of [{APP_ENV:'production'},{PUBLIC_ORIGIN:'https://other.example'},{SUPABASE_URL:'https://kjqtupegxnnvghxfonui.supabase.co'},{SUPABASE_BUCKET:'other'}])
    assert.throws(()=>validateTrainingRoute({...env,...bad}));
 });
-test('a TLS runtime with no imported cycle cannot start; context always rolled back',async()=>{
- for(const n of [0,1]){
+test('startup uses a read-only, transaction-local actor and destroys the connection even on error',async()=>{
+ for(const mode of ['clean','no-cycle','no-isolation','query-failed','rollback-failed']){
   const events:string[]=[];
-  const pool:any={connect:async()=>({connection:{stream:{encrypted:true,authorized:true}},query:async(sql:string)=>{events.push(sql);return {rowCount:n};},release:()=>events.push('release')})};
-  if(n)await verifyTrainingRoute(pool);else await assert.rejects(verifyTrainingRoute(pool),/TRAINING_CYCLE_NOT_VERIFIED/);
-  assert.deepEqual(events.slice(-2),['rollback','release']);
+  const pool:any={connect:async()=>({connection:{stream:{encrypted:true,authorized:true}},
+    query:async(sql:string,args?:string[])=>{
+      events.push(sql);
+      if(sql.includes('row_security_active'))return {rowCount:mode==='no-isolation'?0:1};
+      if(sql.includes("set_config('ab.actor'"))assert.deepEqual(args,['00000000-0000-4000-8000-000000000001']);
+      if(sql.includes('hr_actor_allowed')){
+        if(mode==='query-failed')throw Error('query');
+        return {rowCount:mode==='no-cycle'?0:1};
+      }
+      if(sql==='rollback'&&mode==='rollback-failed')throw Error('rollback');
+    },release:(destroy:boolean)=>events.push(destroy?'discard':'reuse')})};
+  if(mode==='clean')await verifyTrainingRoute(pool);
+  else await assert.rejects(verifyTrainingRoute(pool),new RegExp({'no-cycle':'TRAINING_CYCLE_NOT_VERIFIED','no-isolation':'TRAINING_ISOLATION_FAILED','query-failed':'query','rollback-failed':'rollback'}[mode]!));
+  assert.equal(events[0],'begin read only');
+  assert.match(events[1],/set_config\('ab.tenant',\$1,true\)/);
+  if(mode!=='no-isolation')assert.match(events[3],/set_config\('ab.actor',\$1,true\)/);
+  else assert.ok(!events.some(s=>s.includes("set_config('ab.actor'")));
+  assert.deepEqual(events.slice(-2),['rollback','discard']);
  }
 });

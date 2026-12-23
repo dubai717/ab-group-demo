@@ -18,6 +18,6 @@ async function run(){try{
  await import('../src/server.js');
  console.log('PASS: staging application listening; configuration values withheld');
 }catch(error){
- const label=error instanceof Error&&['AUTH_STORAGE_TARGET','DATABASE_URL_INVALID','DATABASE_TARGET_MISMATCH','TRAINING_CYCLE_NOT_VERIFIED'].includes(error.message)?error.message:connectionDiagnostic(error);
+ const label=error instanceof Error&&['AUTH_STORAGE_TARGET','DATABASE_URL_INVALID','DATABASE_TARGET_MISMATCH','TRAINING_CYCLE_NOT_VERIFIED','TRAINING_ISOLATION_FAILED'].includes(error.message)?error.message:connectionDiagnostic(error);
  console.log('STOP: staging startup; diagnostic='+label+'; details withheld');process.exitCode=1;}}
 if(/[/\\]server\.(ts|js)$/.test(process.argv[1]||''))await run();

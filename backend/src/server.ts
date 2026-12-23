@@ -1,4 +1,4 @@
-import {validateTrainingRoute,verifyTrainingRoute} from '../deploy/training-runtime.js';
+import {openRuntimePool} from '../deploy/training-runtime.js';
 import {startResearchJobs} from './group-agent-research-jobs.js';
 
 import {remoteControl,markerPath} from '../reset/remote-control.js';
@@ -10,8 +10,6 @@ import {releaseInfo} from '../deploy/release-info.js';
 import {startPersonnelJobs} from './personnel-jobs.js';
 import {startFinancialJobs} from './financial-jobs.js';
 import {startVehicleBilling} from './vehicle-jobs.js';
-import { Pool } from "pg";
-import { databaseOptions } from "./database.js";
 import { build } from "./app.js";
 import { supabase, supabaseKeys } from "./core.js";
 const required = [
@@ -31,31 +29,8 @@ const local = process.env.APP_ENV === "local";
 if (!local && !origin.startsWith("https://")) throw Error("HTTPS required");
 if (local && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin))
   throw Error("Local cookie mode is loopback-only");
-if(!local)validateTrainingRoute(process.env);
 const keys = supabaseKeys();
-const pool = new Pool({
-  ...databaseOptions(process.env.DATABASE_URL!, local),
-  max: 10,
-});
-// Suppress raw pool connection objects in unattended staging logs.
-pool.on("error", () => {
-  console.log("STOP: database connection lost; details withheld");
-  process.exitCode = 1;
-});
-const role = (
-  await pool.query(
-    "select current_user name,rolsuper,rolbypassrls,rolcreaterole,exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ab' and c.relowner=r.oid) owns_tables from pg_roles r where rolname=current_user",
-  )
-).rows[0];
-if (
-  role.name !== "ab_runtime" ||
-  role.rolsuper ||
-  role.rolbypassrls ||
-  role.rolcreaterole ||
-  role.owns_tables
-)
-  throw Error("Web process cannot use owner/superuser/bypass-RLS credentials");
-if(!local)await verifyTrainingRoute(pool);
+const pool=await openRuntimePool(process.env);
 const { auth, objects } = supabase(
   process.env.SUPABASE_URL!,
   keys.publishable,
