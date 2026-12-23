@@ -1,5 +1,5 @@
 // No remote database, Auth or bucket credentials in this step. Container removed by existing cleanup.
-import {readFile} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
 import {requireController} from './v2/context.mjs';
 import {cleanCandidate} from './training-copy.js';
@@ -27,6 +27,12 @@ async function rehearsal(){
     try{
       const second=await cleanCandidate(next,'ab-backup-drill-postgres',e.DATA_ENCRYPTION_KEY!);
       if(first.protectedHash!==second.protectedHash||first.cycle===second.cycle)throw Error();
+      if(e.TRAINING_EXPECTED_SCOPE){
+        if(!/^[a-f0-9]{64}$/.test(e.TRAINING_EXPECTED_SCOPE)||first.fingerprint!==e.TRAINING_EXPECTED_SCOPE)
+          throw Error('scope changed');
+        await writeFile('work/backups/training-candidate.json',JSON.stringify({archive:proof.archiveSha256,
+          database:first.database,cycle:first.cycle,protectedHash:first.protectedHash}),{flag:'wx',mode:0o600});
+      }
       console.log('ISOLATED_TRAINING_ONLY',JSON.stringify({scope:first.fingerprint,protected:first.protectedHash,
         identityLinks:5,repeatVerified:true,counts:first.report.map(r=>[r.table,r.before,r.after])}));
     }finally{await next.end();}

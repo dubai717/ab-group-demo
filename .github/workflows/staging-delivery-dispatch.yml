@@ -33,7 +33,7 @@ jobs:
   backup-approval:
     outputs:
       reviewed: ${{ steps.review.outputs.reviewed }}
-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal')
+    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import'))
     runs-on: ubuntu-latest
     environment: staging-owner-approval
     permissions:
@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "${{ inputs.mode == 'training-rehearsal' }}" == true ]]; then
+          if [[ "${{ (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import') }}" == true ]]; then
             repo=repos/dubai717/ab-group-demo
             staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
             test "$(gh api "$repo/pulls/236" --jq 'select(.merged and .head.sha=="49ccd8ed67041f0b3a15e718aa343edca08203cb" and .base.ref=="staging/ab-group-test") | .merge_commit_sha')" = "$staging"
@@ -91,8 +91,8 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal') && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
-      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'training-rehearsal' && needs.backup-approval.outputs.reviewed || inputs.mode == 'rehearse-233' && 'f3becf364f7cbe188f869865babb6d6543f28c81' || inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
+      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import')) && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
+      AB_STAGING_SOURCE_SHA: ${{ (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import') && needs.backup-approval.outputs.reviewed || inputs.mode == 'rehearse-233' && 'f3becf364f7cbe188f869865babb6d6543f28c81' || inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -126,11 +126,21 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Require reviewed scope and destination secrets before a fresh capture
+        if: inputs.mode == 'training-import'
+        env:
+          EXPECTED: ${{ inputs.training_scope }}
+          HAS_ADMIN: ${{ secrets.TRAINING_MIGRATION_DATABASE_URL != '' }}
+          HAS_RUNTIME: ${{ secrets.TRAINING_DATABASE_URL != '' }}
+        run: |
+          set -euo pipefail
+          test "$HAS_ADMIN" = true && test "$HAS_RUNTIME" = true || exit 1
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
       - name: Verify encrypted staging backup on disposable PostgreSQL only
         env:
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           AB_STAGING_AUTOMATION: controlled-test-only
-          AB_BACKUP_RETAIN_APPROVED: ${{ (inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal') && 'private-bucket-no-overwrite' || '' }}
+          AB_BACKUP_RETAIN_APPROVED: ${{ (inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import')) && 'private-bucket-no-overwrite' || '' }}
           AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
@@ -142,7 +152,7 @@ jobs:
           set -euo pipefail
           node --import tsx backend/deploy/backup-restore-drill.ts
       - name: Verify pinned training scripts before running without hosted credentials
-        if: inputs.mode == 'training-rehearsal'
+        if: (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import')
         run: |
           set -euo pipefail
           echo "3de04062c95da46bd3607f526525cea9751065556ac985a36b58b3b891625db9  candidate/backend/src/training-cycle.ts" | sha256sum --check
@@ -151,11 +161,24 @@ jobs:
           cp candidate/backend/deploy/training-copy.ts backend/deploy/
           git show "$GITHUB_SHA:backend/deploy/training-rehearsal.ts" > backend/deploy/training-rehearsal.ts
       - name: Verify clean candidates twice on disposable local PostgreSQL
-        if: inputs.mode == 'training-rehearsal'
+        if: (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import')
         env:
           AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
           DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
+          TRAINING_EXPECTED_SCOPE: ${{ inputs.mode == 'training-import' && inputs.training_scope || '' }}
         run: node --import tsx backend/deploy/training-rehearsal.ts
+      - name: Load reviewed destination-only import from main
+        if: inputs.mode == 'training-import'
+        run: git show "$GITHUB_SHA:backend/deploy/training-import.ts" > backend/deploy/training-import.ts
+      - name: Initialize only empty training project and verify runtime without changing routing
+        if: inputs.mode == 'training-import'
+        env:
+          NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
+          DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
+          TRAINING_MIGRATION_DATABASE_URL: ${{ secrets.TRAINING_MIGRATION_DATABASE_URL }}
+          TRAINING_DATABASE_URL: ${{ secrets.TRAINING_DATABASE_URL }}
+        run: node --import tsx backend/deploy/training-import.ts
       - name: Select reviewed read-only analysis from the controller workflow revision
         if: inputs.mode == 'rehearse-233'
         run: git show "$GITHUB_SHA:backend/deploy/s01-020-restore-check.ts" > backend/deploy/s01-020-restore-check.ts
@@ -626,6 +649,11 @@ on:
           - verify-backup-231
           - rehearse-233
           - training-rehearsal
+          - training-import
+      training_scope:
+        description: "Only for training-import. Exact reviewed scope digest from the isolated training-rehearsal."
+        required: false
+        type: string
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
   AB_CONTROLLER_REF: 6dc6ca8fc1c381119f326b5876475f474bec8693
