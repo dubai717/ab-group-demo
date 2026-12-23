@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateTrainingRoute,verifyTrainingRoute} from '../deploy/training-runtime.js';
-const db='postgresql://ab_runtime.kjqtupegxnnvghxfonui:synthetic@aws-0-ap-south-1.pooler.supabase.com:5432/postgres';
+import {randomUUID} from 'node:crypto';
+const fixture=new URL('postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres');
+fixture.username='ab_runtime.kjqtupegxnnvghxfonui';
+fixture.password=randomUUID();
+const db=fixture.href;
 const env={APP_ENV:'staging',PUBLIC_ORIGIN:'https://ab-group-demo.onrender.com',SUPABASE_URL:'https://gwcujfbckejzacdoobua.supabase.co',DATABASE_URL:db};
 test('allow only reviewed training DB + existing auth and document origin',()=>{
  validateTrainingRoute(env);
