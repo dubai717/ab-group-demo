@@ -20,7 +20,8 @@ export async function investorDepositAccount(c:any,cipher:any,m:any,s:any,agreem
   where tenant_id=$1 and id=$2 and company_id is null and currency=$3 and state='Active'`,[s.tenant_id,agreementId,currency])).rows[0];
  requireOk(agreement,422,'actualInvestorReceiptRequired');
  const definition=await ensureInvestorCapitalAccount(c,cipher,s,agreement.investor_id);
- const code=definition.code+'-'+currency;
+ // The cash receipt/refund constraints verify this technical chart key.
+ const code='INV-'+agreement.investor_id.replaceAll('-','')+'-'+currency;
  await c.query(`insert into ab.finance_chart
   (id,tenant_id,company_id,code,name_ar,name_en,kind,currency,created_by,definition_id)
   values($1,$2,$3,$4,'رأس مال المستثمر','Investor capital','liability',$5,$6,$7)

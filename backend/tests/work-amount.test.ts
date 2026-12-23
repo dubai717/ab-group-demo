@@ -22,7 +22,7 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   const loan=await f.bill('1250',f.items.loan,{vehicleId}),plate=await f.bill('400',f.items.salik,{vehicleId:otherVehicle});
   const api='/api/ledger/work-amount',post=(kind:string,data:any,code=200,key=randomUUID())=>f.req('POST',api+'/'+kind,{...scope,...data},code,key);
   const read=()=>f.req('GET',api+'?'+new URLSearchParams(scope));
-  const balances=async()=> (await f.admin.query(`select lower(split_part(c.code,':',1)) code,sum(e.debit-e.credit)::text n from ab.finance_chart c join ab.finance_entries e on e.chart_id=c.id where c.company_id=$1 group by c.code`,[companyId])).rows.reduce((a:any,r:any)=>({...a,[r.code]:Number(r.n)}),{});
+  const balances=async()=> (await f.admin.query(`select c.id,sum(e.debit-e.credit)::text n from ab.finance_chart c join ab.finance_entries e on e.chart_id=c.id where c.company_id=$1 group by c.id`,[companyId])).rows.reduce((a:any,r:any)=>({...a,[Object.keys(f.accounts).find(k=>f.accounts[k].charts[companyId]===r.id)||r.id]:Number(r.n)}),{});
   const original=await balances();
   const data={payerId,vehicleId,amount:'10000',issuedOn:date,retainTax:true,confirm:true};
   const otherClient=await f.req('GET',api+'?'+new URLSearchParams({companyId,customerId:f.client2!}));
@@ -84,11 +84,11 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   await post('settlement',partial,409);
   await f.req('POST','/api/ledger/cheques/'+batch.chequeId+'/resolve',{outcome:'Collected',effectiveOn:date,reason:'Test',bankConfirmation:'Bank confirmation'});
   const other=(await post('receipt',{...receipt,invoiceId:second.invoiceId,amount:'60',reference:'R3'})).receipts[0];
-  const bankBefore=await balances();
+  const bankBefore=await balances();assert.equal(bankBefore[bank.chartId],40);
   const split=await post('settlement',partial);
   await post('settlement',{...partial,reference:'Excess'},409);
   await post('settlement',{...partial,receiptId:other.id,reference:'S4'});
-  assert.equal((await balances())[Object.keys(bankBefore).find(k=>k.startsWith('bank'))!],40);
+  assert.equal((await balances())[bank.chartId],40);
   assert.equal((await read()).bills.find((b:any)=>b.id===target.id).outstanding,'70.000');
   await post('reverse',{settlementId:split.settlementId,effectiveOn:date,reason:'Correction',confirm:true});
   assert.equal((await read()).bills.find((b:any)=>b.id===target.id).outstanding,'95.000');
@@ -98,7 +98,7 @@ test('Work Amount uses cleared liability once, preserves tax, cash and receipt p
   const beforeTransfer=await balances();
   assert((await read()).transfers.some((x:any)=>x.id===transfer.id));
   await post('receipt',{...receipt,invoiceId:third.invoiceId,amount:'40',method:'transfer',reference:undefined,operationId:transfer.id});
-  const bankCode=Object.keys(beforeTransfer).find(k=>k.startsWith('bank'))!;
+  const bankCode=bank.chartId;
   assert.equal((await balances())[bankCode],beforeTransfer[bankCode]);
   assert.equal((await read()).transfers.length,0);
   await post('settlement',{...partial,reference:'STALE',expectedBalance:'15.000'},409);
