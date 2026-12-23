@@ -1,3 +1,4 @@
+import {investorNumbers,investorLabels,reservedInvestorCode} from './investor-numbers.js';
 import {trainingItems,referenceFor,itemNumber,referenceCode,importItem,restrictDocuments} from './training-items.js';
 import {investorManager} from './investors.js';
 import {investorProfileData} from './investor-registry.js';
@@ -186,19 +187,6 @@ function canReadRegister(m:any,companyId:string,source:string){
 import {vehicleFundingCustody} from './vehicle-funding-custody.js';
 // Presentation only. Use the same sequence in account lists and reports,
 // independent of the viewer's company filter. Keep posting keys untouched.
-async function investorLabels(c:any,rows:any[]){
-    const pattern=/^(INV|IF)-([a-f0-9]{32})(?:[:-]([A-Z]{3}))?$/;
-    if(!rows.some(row=>pattern.test(row.code)))return;
-    const codes=(await c.query(`select code, row_number() over(partition by split_part(code,'-',1) order by created_at,id) n
-        from ab.finance_accounts where code ~ '^(IF|INV)-[a-f0-9]{32}$'`)).rows;
-    const seq=new Map(codes.map((x:any)=>[x.code,x.n]));
-    for(const row of rows){
-        const match=pattern.exec(row.code);
-        if(!match)continue;
-        const key=match[1]+'-'+match[2];
-        if(seq.has(key))row.code=match[1]+'-'+String(seq.get(key)).padStart(3,'0')+(match[3]?'-'+match[3]:'');
-    }
-}
 export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:string){
         const co = id.parse(companyId);
         const has=ledgerRights(m,co);
@@ -287,7 +275,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 }
             }
         }
-        await investorLabels(c,[...out.finance_accounts,...out.finance_chart]);
+        await investorLabels(c,cipher,s.tenant_id,[...out.finance_accounts,...out.finance_chart]);
         if(['deposit','deposit_verify','audit'].some(right=>financeRight(m,'ledger_'+right,co)))
             out.depositControl=await depositOverview(c,cipher,m,co);
         out.custodyRecipients=m.state.users.filter((u:any)=>custodyReceiver(m,co,u.id))
@@ -376,6 +364,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     app.post('/api/ledger/preferences', route(async (c: any, m: any, s: any, req: any) => { const d = z.object({ companyId: id, tab: z.enum(['dashboard', 'invoices', 'collect', 'custody', 'deposits', 'vouchers', 'funds', 'cards', 'journals', 'reports', 'setup', 'import', 'closing', 'work', 'intercompany', 'reconciliation','priorities','compliance','entitlements','documents','receivables','cost-centres','taxes']), columns: z.array(z.string().max(60)).max(30).default([]) }).strict().parse(req.body); const has=ledgerRights(m,d.companyId);requireOk(has('view')||(['reports','custody'].includes(d.tab)&&L.canOpen(d.tab,has))); await c.query('insert into ab.settings values($1,$2,$3)on conflict(tenant_id,key)do update set value=excluded.value', [s.tenant_id, 'ledger-prefs:' + s.user_id, { cipher: cipher.seal(d) }]); return { saved: true }; }));
     async function prepareAllGroupCharts(c:any,m:any,s:any){
         requireOk(m.actor.roleId==='owner',403,'ownerOnly');
+        if((await c.query("select to_regclass('ab.investor_profiles') ok")).rows[0].ok)await investorNumbers(c,cipher,s.tenant_id,true);
         let installed=0;
         for(const co of m.state.companies){
             const accounts=await prepareGroupChart(c,s.tenant_id,co.id,s.user_id);
@@ -401,6 +390,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     app.post('/api/ledger/accounts', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({ code: z.string().trim().min(1).max(30), nameAr: text, nameEn: text, kind: accountNature, parentId: opt, eliminate: z.boolean().default(false), cashFlow: z.enum(['operating', 'investing', 'financing']).nullish(), companyIds: z.array(id).min(1).max(100), currency, bankAccountId: opt,scope:z.enum(['group','company']).optional() }).strict().parse(req.body);
+        requireOk(!reservedInvestorCode(d.code),422,'invalidReference');
         if(d.scope==='group'){
             requireOk(m.actor.roleId==='owner',403,'ownerOnly');
             requireOk(!d.bankAccountId,422,'invalidReference');
@@ -2591,7 +2581,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         let rows: any[] = [], scope = 'posted entries only; no inferred historical balances';
         if (['trial', 'balance', 'profit', 'cashflow', 'ledger', 'journal', 'vat', 'profitability','cost-centres'].includes(q.kind)) {
             const source = (await c.query(`select e.id,e.company_id,e.chart_id,a.code,a.name_ar,a.name_en,a.kind,ca.eliminate,ca.cash_flow,e.debit::text,e.credit::text,e.currency,coalesce(o.effective_on,j.effective_on)date,e.operation_id,e.journal_id,coalesce(o.created_by,j.created_by)actor_id,j.payload_cipher journal_payload,j.source_key journal_source from ab.finance_entries e join ab.finance_chart a on a.id=e.chart_id left join ab.finance_accounts ca on ca.id=a.definition_id left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.company_id=any($1::uuid[])and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)<=$2 and($3::text is null or e.currency=$3)and($4::uuid is null or coalesce(o.created_by,j.created_by)=$4)order by coalesce(o.effective_on,j.effective_on),e.id${q.kind==='cost-centres'?' limit 10001':''}`, [selected, q.to, q.currency || null, q.employeeId || null])).rows;
-            await investorLabels(c,source);
+            await investorLabels(c,cipher,s.tenant_id,source);
             if(q.kind==='cost-centres')requireOk(source.length<=10000,422,'registerTooLarge');
             const voucherItems = new Map((await c.query('select id,item_id from ab.finance_vouchers where company_id=any($1::uuid[])', [selected])).rows.map((r: any) => [r.id, r.item_id]));
             const splitItems = new Map((await c.query('select id,item_id from ab.finance_card_splits where company_id=any($1::uuid[])', [selected])).rows.map((r: any) => [r.id, r.item_id]));
