@@ -408,16 +408,25 @@ jobs:
       deployments: write
     outputs:
       deployment_id: ${{ steps.trigger.outputs.deployment_id }}
+      render_id: ${{ steps.trigger.outputs.render_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: 6dc6ca8fc1c381119f326b5876475f474bec8693
           fetch-depth: 0
           persist-credentials: false
+      - name: Test exact Render deployment verification from the protected workflow revision
+        run: |
+          set -euo pipefail
+          for file in render-verification.mjs render-verification.test.mjs; do
+            git show "$GITHUB_SHA:backend/deploy/$file" > "backend/deploy/$file"
+          done
+          node --test backend/deploy/render-verification.test.mjs
       - id: trigger
         name: Deploy exact tested commit and wait for matching live release
         env:
           RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           EXPECTED_HOOK_HASH: ${{ needs.policy.outputs.hook_hash }}
           EXPECTED_APP_HASH: ${{ needs.policy.outputs.app_sha }}
@@ -433,9 +442,20 @@ jobs:
            const api=async(path,method='GET',body)=>{const r=await fetch('https://api.github.com/repos/dubai717/ab-group-demo'+path,{method,headers:{authorization:'Bearer '+e.GH_TOKEN,accept:'application/vnd.github+json',...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(20000)});need(r.ok,'GITHUB_DEPLOYMENT_RECORD');return r.status===204?null:r.json();};
            stage='CURRENT_BRANCH';need((await api('/git/ref/heads/staging/ab-group-test')).object.sha===sha,'SUPERSEDED_COMMIT');
            stage='RECORD_RELEASE';const d=await api('/deployments','POST',{ref:sha,task:'ab-group-staging',environment:'supabase-test',auto_merge:false,required_contexts:[],production_environment:false,transient_environment:true,description:'AB Group tested staging release',payload:{abGroupStaging:true,origin,appSha:e.EXPECTED_APP_HASH,previousSha:e.PREVIOUS_SHA,controller:e.AB_CONTROLLER_REF,sourceRun:e.AB_SOURCE_RUN_ID}});need(Number.isSafeInteger(d.id),'DEPLOYMENT_ID');fs.appendFileSync(e.GITHUB_OUTPUT,'deployment_id='+d.id+'\n');await api('/deployments/'+d.id+'/statuses','POST',{state:'in_progress',environment_url:origin,description:'Tests, backup and schema gates passed; verifying the exact release'});
-           stage='SUBMIT_TESTED_COMMIT';u.searchParams.set('ref',sha);const submitted=await fetch(u,{method:'POST',redirect:'error',signal:AbortSignal.timeout(30000)});need(submitted.ok,'RENDER_SUBMISSION');await submitted.body?.cancel();
-           stage='WAIT_FOR_EXACT_LIVE_VERSION';const until=Date.now()+12*60*1000;let ready=false;
-           while(Date.now()<until){try{const r=await fetch(origin+'/api/release',{redirect:'error',headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(15000)});if(r.ok){const v=await r.json();if(v.environment==='staging'&&v.commit===sha&&v.projectOriginSha256==='9ea1a5dcb06a135b7c29d99699651b34d11f795d525b7861865c0c842fff954f'){const h=await fetch(origin+'/api/health',{redirect:'error',signal:AbortSignal.timeout(15000)}),app=await fetch(origin+'/app.js',{redirect:'error',signal:AbortSignal.timeout(15000)});ready=h.ok&&app.ok&&crypto.createHash('sha256').update(await app.text()).digest('hex')===e.EXPECTED_APP_HASH;await h.body?.cancel();if(ready)break;}}else await r.body?.cancel();}catch{}await new Promise(r=>setTimeout(r,10000));}
+           stage='SUBMIT_TESTED_COMMIT';
+           const {submit,verifier}=await import('./backend/deploy/render-verification.mjs');
+           const render=verifier(e.RENDER_API_KEY);
+           const renderId=await submit(u,sha,render);
+           fs.appendFileSync(e.GITHUB_OUTPUT,'render_id='+renderId+'\n');
+           console.log('RENDER_DEPLOY_ID='+renderId);
+           stage='WAIT_FOR_RENDER_DEPLOY_ID';
+           const deadline=Date.now()+12*60*1000;
+           while(!await render.live(renderId,sha)){
+             need(Date.now()<deadline,'RENDER_TIMEOUT');
+             await new Promise(r=>setTimeout(r,10000));
+           }
+           stage='WAIT_FOR_EXACT_LIVE_VERSION';const until=Date.now()+90*1000;let ready=false;
+           while(Date.now()<until){try{const r=await fetch(origin+'/api/release',{redirect:'error',headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(15000)});if(r.ok){const v=await r.json();if(v.trainingDatabaseVerified===true&&v.environment==='staging'&&v.commit===sha&&v.projectOriginSha256==='9ea1a5dcb06a135b7c29d99699651b34d11f795d525b7861865c0c842fff954f'){const h=await fetch(origin+'/api/health',{redirect:'error',signal:AbortSignal.timeout(15000)}),app=await fetch(origin+'/app.js',{redirect:'error',signal:AbortSignal.timeout(15000)});ready=h.ok&&app.ok&&crypto.createHash('sha256').update(await app.text()).digest('hex')===e.EXPECTED_APP_HASH;await h.body?.cancel();if(ready)break;}}else await r.body?.cancel();}catch{}await new Promise(r=>setTimeout(r,10000));}
            need(ready,'LIVE_VERSION_TIMEOUT');console.log('RESULT: EXACT_TESTED_COMMIT_LIVE_ON_PINNED_STAGING_PROJECT; AUTH_AND_BROWSER_SMOKE_STILL_REQUIRED');
            }catch(error){console.log('RESULT: STAGING_DEPLOY_STOP; STAGE='+stage+'; CODE='+(/^[A-Z_]+$/.test(error.message||'')?error.message:'WITHHELD')+'; HOOK_AND_PROVIDER_DETAILS_WITHHELD');process.exitCode=1;}})();
           NODE
@@ -491,6 +511,21 @@ jobs:
         run: |-
           node <<'NODE'
           (async()=>{try{const fs=require('node:fs'),crypto=require('node:crypto'),hash=b=>crypto.createHash('sha256').update(b).digest('hex'),origin='https://ab-group-demo.onrender.com';for(const file of ['investor-registry-ui.js','investors-ui.js','vehicles.js','dashboard-ui.js','user-management.js','central-client.js','contracting-companies-ui.js','data-import-ui.js','my-work-ui.js','customers.js','collection-ui.js','business-centers.js','personnel-ui.js','view-as-ui.js','register-tools.js','center-forms.js','finance-workbench.js','workspace-ui.js','attachment-viewer.js','ledger-ui.js','customer-requests-ui.js']){const r=await fetch(origin+'/'+file,{method:'GET',redirect:'error',headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(20000)});if(!r.ok||hash(Buffer.from(await r.arrayBuffer()))!==hash(fs.readFileSync('candidate/'+file)))throw Error();}for(const path of ['/api/investors/capabilities','/api/investor-registry/profiles']){const r=await fetch(origin+path,{method:'GET',redirect:'error',signal:AbortSignal.timeout(20000)});if(r.status!==401)throw Error();await r.body?.cancel();}console.log('CHECK: LIVE_INVESTOR_ASSET_BYTES_AND_UNAUTHENTICATED_DENIAL=PASS; GET_ONLY');}catch{console.log('RESULT: LIVE_INVESTOR_READONLY_VERIFICATION_STOP');process.exitCode=1;}})();
+          NODE
+      - name: Confirm the same Render deployment remains live after smoke
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_DEPLOY_ID: ${{ needs.release.outputs.render_id }}
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:backend/deploy/render-verification.mjs" > backend/deploy/render-verification.mjs
+          node --input-type=module <<'NODE'
+          import {verifier} from './backend/deploy/render-verification.mjs';
+          try {
+            const e=process.env;
+            if(!await verifier(e.RENDER_API_KEY).live(e.RENDER_DEPLOY_ID,e.AB_STAGING_SOURCE_SHA))throw Error();
+            console.log('VERIFIED_RENDER_DEPLOY_ID='+e.RENDER_DEPLOY_ID);
+          } catch {console.error('STOP: exact Render deployment no longer verifiable');process.exitCode=1;}
           NODE
     env:
       AB_STAGING_SOURCE_SHA: ${{ needs.source.outputs.sha }}
@@ -579,6 +614,23 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify Render deployment read access before requesting owner approval
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:backend/deploy/render-verification.mjs" > backend/deploy/render-verification.mjs
+          node --input-type=module <<'NODE'
+          import {verifier} from './backend/deploy/render-verification.mjs';
+          try {
+            if(!process.env.RENDER_API_KEY)throw Error('MISSING_KEY');
+            await verifier(process.env.RENDER_API_KEY).latest();
+            console.log('PASS: Render deployment metadata accessible');
+          } catch(e) {
+            console.error(e.message==='MISSING_KEY'?'STOP: RENDER_API_KEY_REQUIRED':'STOP: RENDER_READ_FAILED');
+            process.exitCode=1;
+          }
+          NODE
       - id: readiness
         name: Read-only ledger and actual runtime identity; no role impersonation
         env:
