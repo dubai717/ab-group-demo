@@ -31,7 +31,9 @@ jobs:
           }catch{console.log('RESULT: NO_MATCHING_SUCCESSFUL_CURRENT_SOURCE_CHECKS; NO_DEPLOYMENT');process.exitCode=1;}})();
           NODE
   backup-approval:
-    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233')
+    outputs:
+      reviewed: ${{ steps.review.outputs.reviewed }}
+    if: github.repository == 'dubai717/ab-group-demo' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'verify-backup-216' || inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal')
     runs-on: ubuntu-latest
     environment: staging-owner-approval
     permissions:
@@ -39,10 +41,19 @@ jobs:
       pull-requests: read
     steps:
       - name: Require the exact pre-release staging revision
+        id: review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "${{ inputs.mode == 'training-rehearsal' }}" == true ]]; then
+            repo=repos/dubai717/ab-group-demo
+            staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
+            test "$(gh api "$repo/pulls/236" --jq 'select(.merged and .head.sha=="49ccd8ed67041f0b3a15e718aa343edca08203cb" and .base.ref=="staging/ab-group-test") | .merge_commit_sha')" = "$staging"
+            test "$(gh api "$repo/git/commits/$staging" --jq .tree.sha)" = be9e2efc2c7c8615ced30e800266be53d6a2f701
+            echo "reviewed=$staging" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "${{ inputs.mode == 'rehearse-233' }}" == true ]]; then
             repo=repos/dubai717/ab-group-demo
             staging=$(gh api "$repo/git/ref/heads/staging/ab-group-test" --jq .object.sha)
@@ -80,8 +91,8 @@ jobs:
       group: ab-staging-schema-transaction
       cancel-in-progress: false
     env:
-      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233') && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
-      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'rehearse-233' && 'f3becf364f7cbe188f869865babb6d6543f28c81' || inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
+      AB_CONTROLLER_REF: ${{ (inputs.mode == 'verify-backup-219' || inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal') && '6dc6ca8fc1c381119f326b5876475f474bec8693' || 'a9dfaa300de25bc2aa8db04a74d92bae084a0545' }}
+      AB_STAGING_SOURCE_SHA: ${{ inputs.mode == 'training-rehearsal' && needs.backup-approval.outputs.reviewed || inputs.mode == 'rehearse-233' && 'f3becf364f7cbe188f869865babb6d6543f28c81' || inputs.mode == 'verify-backup-231' && '9bbfa481493c432514c65eb226f1a79bd9195d64' || inputs.mode == 'verify-backup-219' && '1d16fceb036a4456b314447db0c0aabe7df2ee95' || '87a53149772e41de41336a098f17326c8b85f8e2' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -119,7 +130,7 @@ jobs:
         env:
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
           AB_STAGING_AUTOMATION: controlled-test-only
-          AB_BACKUP_RETAIN_APPROVED: ${{ (inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233') && 'private-bucket-no-overwrite' || '' }}
+          AB_BACKUP_RETAIN_APPROVED: ${{ (inputs.mode == 'verify-backup-231' || inputs.mode == 'rehearse-233' || inputs.mode == 'training-rehearsal') && 'private-bucket-no-overwrite' || '' }}
           AB_BACKUP_DRILL_APPROVED: read-only-source-isolated-restore
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
@@ -130,6 +141,21 @@ jobs:
         run: |
           set -euo pipefail
           node --import tsx backend/deploy/backup-restore-drill.ts
+      - name: Verify pinned training scripts before running without hosted credentials
+        if: inputs.mode == 'training-rehearsal'
+        run: |
+          set -euo pipefail
+          echo "3de04062c95da46bd3607f526525cea9751065556ac985a36b58b3b891625db9  candidate/backend/src/training-cycle.ts" | sha256sum --check
+          echo "cc871152507fc7ee731470be59baafa1b1bcd43527deaaf0f3033b46e1000071  candidate/backend/deploy/training-copy.ts" | sha256sum --check
+          cp candidate/backend/src/training-cycle.ts backend/src/
+          cp candidate/backend/deploy/training-copy.ts backend/deploy/
+          git show "$GITHUB_SHA:backend/deploy/training-rehearsal.ts" > backend/deploy/training-rehearsal.ts
+      - name: Verify clean candidates twice on disposable local PostgreSQL
+        if: inputs.mode == 'training-rehearsal'
+        env:
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.backup-approval.result }}
+          DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
+        run: node --import tsx backend/deploy/training-rehearsal.ts
       - name: Select reviewed read-only analysis from the controller workflow revision
         if: inputs.mode == 'rehearse-233'
         run: git show "$GITHUB_SHA:backend/deploy/s01-020-restore-check.ts" > backend/deploy/s01-020-restore-check.ts
@@ -599,6 +625,7 @@ on:
           - verify-backup-219
           - verify-backup-231
           - rehearse-233
+          - training-rehearsal
 env:
   AB_CONTROLLER_VERIFIED: protected-v2
   AB_CONTROLLER_REF: 6dc6ca8fc1c381119f326b5876475f474bec8693
