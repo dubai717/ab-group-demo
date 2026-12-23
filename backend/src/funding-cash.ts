@@ -43,7 +43,7 @@ export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,
   requireOk(custodyAccountId,422,'fundingPrincipalMappingRequired');
   const custody=await chart(c,r.company_id,p.currency,custodyAccountId,'asset');
   requireOk(custody.id!==fund.chart_id,422,'fundingPrincipalMappingRequired');
-  const payable=await financingPayable(c,s,r.company_id,p.investorId,p.currency);
+  const payable=await financingPayable(c,cipher,s,r.company_id,p.investorId,p.currency);
   return journal(c,cipher,s,r.company_id,d.date,p.currency,cashDraftKey(r.id),
    [line(custody,amount),line(payable,-amount)],
    {reason,vehicleCashFunding:{...snapshot,ownerCustody:true,debitChartId:custody.id,creditChartId:payable.id,payableId:payable.id}},false);
@@ -61,7 +61,7 @@ export async function draftCashFunding(c:any,cipher:any,m:any,s:any,r:any,p:any,
  const cash=await chart(c,r.company_id,p.currency,fund.chart_id,'asset');
  const custody=await chart(c,r.company_id,p.currency,custodyAccountId,'asset');
  requireOk(custody.id!==cash.id,422,'fundingPrincipalMappingRequired');
- const transfer=depositedInvestorCash&&fund.groupFund?await localFinancing(c,s,r.company_id,p.investorId,p.currency,amount):null;
+ const transfer=depositedInvestorCash&&fund.groupFund?await localFinancing(c,cipher,s,r.company_id,p.investorId,p.currency,amount):null;
  const lines=[line(custody,amount),line(cash,-amount)];
  if(transfer)lines.push(line(transfer.held,amount),line(transfer.payable,-amount));
  return journal(c,cipher,s,r.company_id,d.date,p.currency,cashDraftKey(r.id),lines,

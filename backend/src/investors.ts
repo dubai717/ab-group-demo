@@ -1,4 +1,4 @@
-import {investorNumbers} from './investor-numbers.js';
+import {investorNumbers,investorLabels} from './investor-numbers.js';
 import {custodyReady} from './investor-custody.js';
 import {fundingDebt} from './investor-settlement.js';
 import {groupInvestorAgreementsReady,approvedInvestorBank,registerInvestorRegistry,investorRegistryReady,investorSeries,investorRecycledPrincipal,investorReleasedForFunding,investorFixedRegistrationShare,registryFundingSnapshot,recordInvestorFundingVersion,investorCurrentVersionInfo,investorProfileData,investorCapitalMovements,investorRegisterTotals} from './investor-registry.js';
@@ -263,6 +263,7 @@ export function registerInvestors(app:any,call:any,cipher:any){
  const canConfigure=!!company&&financeRight(m,'ledger_configure',company),canLinkCapital=a.company_id?financeRight(m,'finance_approve',a.company_id):m.actor.roleId==='owner';
  const canPayout=a.company_id?financeRight(m,'ledger_voucher_create',a.company_id):Object.keys(settings.companyAccounting||{}).some(co=>financeRight(m,'ledger_voucher_create',co));
  const charts=canConfigure?(await c.query('select id,code,name_ar,name_en,kind from ab.finance_chart where company_id=$1 and currency=$2',[company,a.currency])).rows:[];
+ await investorLabels(c,cipher,_s.tenant_id,charts);
  const items=canConfigure?(await financialItemChoices(c,cipher,m,company)).filter((item:any)=>item.payment)
   .map((item:any)=>({...item,name:item.nameAr||item.nameEn})):[];
  const operations=canLinkCapital&&(cfg||!a.company_id)?(await c.query("select o.id,o.reference,o.amount::text,o.effective_on from ab.finance_operations o join ab.finance_chart ch on ch.id=o.counterpart_id where ($1::uuid is null or o.company_id=$1) and o.currency=$2 and ($1::uuid is null and ch.kind='liability' or o.counterpart_id=$3) and o.status='Approved'and o.kind='receipt'and o.integration_refs->>'investorAgreementId'=$4 and not exists(select 1 from ab.investor_capital_links l where l.operation_id=o.id)",[a.company_id,a.currency,cfg?.capitalChartId??null,a.id])).rows:[];

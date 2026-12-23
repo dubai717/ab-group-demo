@@ -1,3 +1,4 @@
+import {investorKey} from './investor-numbers.js';
 import {recordCustody} from './investor-custody.js';
 import {randomUUID} from 'node:crypto';
 import {requireOk} from './core.js';
@@ -5,10 +6,10 @@ import {balance,bankPosting,chart,journal,line,L,ledgerRights} from './ledger-do
 import {centralCashFund,lockCentralCash} from './central-cash-fund.js';
 
 // Same-entity funding changes the classification of the debt, not its total.
-export async function localFinancing(c:any,s:any,co:string,investor:string,currency:string,amount:bigint){
- const code=investor.replaceAll('-','');
+export async function localFinancing(c:any,cipher:any,s:any,co:string,investor:string,currency:string,amount:bigint){
+ const code=await investorKey(c,cipher,s.tenant_id,investor,true);
  const held=(await c.query("select * from ab.finance_chart where company_id=$1 and code=$2 and active and kind='liability' for update",
-  [co,'INV-'+code+'-'+currency])).rows[0];
+  [co,code+'-'+currency])).rows[0];
  if(!held){
   const installed=(await c.query("select to_regclass('ab.investor_cash_receipts') ok")).rows[0].ok;
   if(installed)requireOk(!(await c.query('select 1 from ab.investor_cash_receipts where investor_id=$1 and company_id=$2 and currency=$3',[investor,co,currency])).rowCount,
@@ -16,10 +17,10 @@ export async function localFinancing(c:any,s:any,co:string,investor:string,curre
   return null;
  }
  requireOk(-await balance(c,held.id)>=amount,409,'investorCapitalAccountMismatch');
- return {held,payable:await financingPayable(c,s,co,investor,currency)};
+ return {held,payable:await financingPayable(c,cipher,s,co,investor,currency)};
 }
-export async function financingPayable(c:any,s:any,co:string,investor:string,currency:string){
- const key='IF-'+investor.replaceAll('-','');
+export async function financingPayable(c:any,cipher:any,s:any,co:string,investor:string,currency:string){
+ const key=await investorKey(c,cipher,s.tenant_id,investor,false);
  await c.query(`insert into ab.finance_accounts(id,tenant_id,code,name_ar,name_en,kind,cash_flow,created_by)
   values($1,$2,$3,'التزام تمويل مركبات','Vehicle financing payable','liability','financing',$4)
   on conflict(tenant_id,code) do nothing`,[randomUUID(),s.tenant_id,key,s.user_id]);
@@ -104,7 +105,7 @@ export async function closeDirectPayment(c:any,cipher:any,m:any,s:any,r:any,deta
  if(!debt?.central)return;
  const co=debt.central.companyId;
  requireOk(ledgerRights(m,co)('settle'),403,'denied');
- const code='INV-'+debt.investorId.replaceAll('-','')+'-'+r.currency;
+ const code=await investorKey(c,cipher,s.tenant_id,debt.investorId,true)+'-'+r.currency;
  const held=(await c.query("select id from ab.finance_chart where company_id=$1 and code=$2 and kind='liability' and active for update",[co,code])).rows[0];
  requireOk(held&&-await balance(c,held.id)>=L.units(r.amount),409,'investorCapitalAccountMismatch');
  await journal(c,cipher,s,co,date,r.currency,'principal-direct:'+r.id,

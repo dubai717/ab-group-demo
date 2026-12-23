@@ -98,7 +98,7 @@ export async function postInvestorCash(c:any,cipher:any,m:any,s:any,investor:str
   return {id,reference};
  }
  // External capital is new cash. Only internal replenishment targets the fund ceiling.
- const account=await investorDepositAccount(c,m,s,agreementId,co,currency);
+ const account=await investorDepositAccount(c,cipher,m,s,agreementId,co,currency);
  const liability=await chart(c,co,currency,account.chartId,'liability');
  const id=randomUUID(),info={groupFund:true,...(refund?{refundId:id}:{receiptId:id}),investorId:investor,fundId:f.id,agreementId,versionId,holderId:f.holder_id};
  const source=refund?'investor-cash-refund:':'investor-cash-receipt:';

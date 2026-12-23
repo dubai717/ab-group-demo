@@ -56,6 +56,8 @@ test('S01-020: group references, import, authorization, replay and posting bound
   const receipt=await checkImport('receipt','sourceKey,customerNumber,invoiceReference,itemCode,amount,currency,receivedOn\n'+
    [1,2,5,36].map(n=>'RV-'+n+','+customer+',,'+n+',25,AED,'+today()).join('\n'));
   assert.deepEqual(receipt.map((r:any)=>!r.error),[true,true,false,false]);
+  await f.req('POST','/api/ledger/vouchers',{companyId:f.co1,itemId:ids.get(1),amount:'25',currency:'AED',
+   issuedOn:today(),beneficiary:'Synthetic',reason:'Missing payment mapping',sourceKey:'isolated-installment-block'},403);
   const voucher=await checkImport('voucher','sourceKey,beneficiary,customerNumber,itemCode,amount,currency,issuedOn,reason\n'+
    [2,5,36].map(n=>'PV-'+n+',Synthetic beneficiary,,'+n+',25,AED,'+today()+',Test draft').join('\n'));
   assert.deepEqual(voucher.map((r:any)=>!r.error),[false,false,false]);
