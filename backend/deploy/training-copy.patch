@@ -1,0 +1,14 @@
+--- a/backend/deploy/training-copy.ts
++++ b/backend/deploy/training-copy.ts
+@@ -1 +1,2 @@
++import {insertRetained} from './training-guard.js';
+ // No web import. Only accept a restored, disposable local PostgreSQL database.
+@@ -21,2 +22,3 @@
+     const before=await inventory(s,cipher);
++    if(before.blockers.length)console.error('TRAINING_STOP stage=classification blocked_count='+before.blockers.length);
+     requireOk(!before.blockers.length,409,'unclassifiedTrainingRows');
+@@ -39,3 +41,3 @@
+         const body=(await s.query(`select json_agg(a)::text body from ${from} where ${where} and (${keep})`,args)).rows[0].body;
+-        await d.query(`insert into ab."${table}" (${columns}) select ${columns} from json_populate_recordset(null::ab."${table}",$1::json)`,[body]);
++        await insertRetained(d,table,columns,body);
+       }

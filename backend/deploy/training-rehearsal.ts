@@ -1,3 +1,5 @@
+import {diagnostic} from './training-guard.js';
+let stage='controller';
 // No remote database, Auth or bucket credentials in this step. Container removed by existing cleanup.
 import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
@@ -11,6 +13,7 @@ async function rehearsal(){
   if(e.GITHUB_EVENT_NAME!=='workflow_dispatch'||e.AB_CATALOGUE_OWNER_APPROVAL!=='success'||
     !/^[0-9a-f]{40}$/.test(e.AB_STAGING_SOURCE_SHA||'')||
     e.DATABASE_URL||e.MIGRATION_DATABASE_URL||e.SUPABASE_SECRET_KEY||e.BACKUP_ENCRYPTION_KEY)throw Error();
+  stage='proof';
   const proof=JSON.parse(await readFile('work/backups/restore-proof.json','utf8'));
   const age=Date.now()-Date.parse(proof.createdAt);
   if(!(proof.format==='AB-BACKUP-RESTORE-DRILL-1'&&proof.sourceCommit===e.AB_STAGING_SOURCE_SHA&&
@@ -19,14 +22,19 @@ async function rehearsal(){
   const local={host:'127.0.0.1',port:5547,user:'postgres',ssl:false,max:1,statement_timeout:30000};
   const pool=new Pool({...local,database:'ab_drill',options:'-c default_transaction_read_only=on -c search_path=pg_catalog'});
   try{
+    stage='identity_links';
     const auth=await pool.query(`select count(*)::int n from ab.users u join auth.users a on a.id=u.auth_id
       where u.tenant_id=$1 and a.deleted_at is null and lower(a.email)=lower(u.auth_email)`,[trainingTenant]);
     if(auth.rows[0].n!==5)throw Error();
+    stage='candidate_1';
     const first=await cleanCandidate(pool,'ab-backup-drill-postgres',e.DATA_ENCRYPTION_KEY!);
     const next=new Pool({...local,database:first.database,options:'-c default_transaction_read_only=on'});
     try{
+      stage='candidate_2';
       const second=await cleanCandidate(next,'ab-backup-drill-postgres',e.DATA_ENCRYPTION_KEY!);
+      stage='compare';
       if(first.protectedHash!==second.protectedHash||first.cycle===second.cycle)throw Error();
+      stage='scope';
       if(e.TRAINING_EXPECTED_SCOPE){
         if(!/^[a-f0-9]{64}$/.test(e.TRAINING_EXPECTED_SCOPE)||first.fingerprint!==e.TRAINING_EXPECTED_SCOPE)
           throw Error('scope changed');
@@ -38,4 +46,4 @@ async function rehearsal(){
     }finally{await next.end();}
   }finally{await pool.end();}
 }
-rehearsal().catch(()=>{console.error('STOP: isolated training verification failed. No cutover.');process.exitCode=1;});
+rehearsal().catch((error:unknown)=>{console.error('TRAINING_STOP stage='+stage+' reason='+diagnostic(error));console.error('STOP: isolated training verification failed. No cutover.');process.exitCode=1;});
