@@ -357,13 +357,16 @@ test('An approved group agreement is available to financing requests in two comp
   const session18=(await f.admin.query("select tenant_id,id user_id from ab.users where role_id='owner' limit 1")).rows[0];
   const {financingPayable}=await import('../src/investor-settlement.js');
   const {ensureInvestorCapitalAccount}=await import('../src/investor-capital-account.js');
-  await ensureInvestorCapitalAccount(f.admin,session18,p.id);
-  const held18=await financingPayable(f.admin,session18,f.co1,p.id,'AED');
-  assert.equal((await financingPayable(f.admin,session18,f.co1,p.id,'AED')).id,held18.id);
+  await ensureInvestorCapitalAccount(f.admin,cipher,session18,p.id);
+  const held18=await financingPayable(f.admin,cipher,session18,f.co1,p.id,'AED');
+  assert.equal((await financingPayable(f.admin,cipher,session18,f.co1,p.id,'AED')).id,held18.id);
   await account18('2110','income','Output VAT Payable');
   await f.req('POST','/api/ledger/accounts/prepare-group',{});
   const chart18=(await f.req('GET','/api/ledger/workbench?companyId='+f.co1)).finance_accounts;
   assert.equal(chart18.find((x:any)=>x.code==='2110').kind,'liability');
+  const codes18=chart18.filter((x:any)=>x.investorId===p.id).map((x:any)=>x.code).sort();
+  assert.match(codes18[0],/^22[0-9]{2,}$/);
+  assert.equal(codes18[1],'23'+codes18[0].slice(2));
   assert.equal(chart18.filter((x:any)=>x.investorId===p.id&&x.name_ar.includes('مستثمر مجموعة تجريبي')).length,2);
   const mapping18=await f.req('POST','/api/ledger/items',{code:'FI-000001',nameAr:'القسط',nameEn:'Instalment',category:'general',companyIds:[f.co1,f.co2],
    invoice:true,receipt:true,payment:false,methods:['manual'],receivableId:f.accounts.ar.id,revenueId:f.accounts.income.id});

@@ -24,7 +24,7 @@ test('Investor serials survive account removal, reversed financing order, curren
             assert.equal(index[two],2);
             const rows=['IF-'+two+'-AED','INV-'+one,'INV-'+two,'IF-'+one+':USD','2106'].map(code=>({code}));
             await investorLabels(client,cipher,tenant,rows);
-            assert.deepEqual(rows.map(x=>x.code),['IF-002-AED','INV-001','INV-002','IF-001-USD','2106']);
+            assert.deepEqual(rows.map(x=>x.code),['2302','2201','2202','2301','2106']);
             await client.query('delete from ab.finance_accounts where tenant_id=$1 and code=$2',[tenant,'INV-'+two]);
             await insert(three);
             const next=await investorNumbers(client,cipher,tenant,true);

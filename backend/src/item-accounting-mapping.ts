@@ -95,7 +95,7 @@ export async function prepareGroupChart(c:any,tenantId:string,companyId:string,a
         join lateral (select distinct currency from ab.finance_chart chart
             where chart.tenant_id=$1 and chart.definition_id=account.id and chart.active
               and chart.kind=account.kind and chart.bank_account_id is null) source on true
-        where account.tenant_id=$1 and account.active and account.code !~ '^(INV|IF)-[a-f0-9]{32}$' and ($4::uuid[] is null or account.id=any($4::uuid[]))
+        where account.tenant_id=$1 and account.active and account.code !~ '^((INV|IF)-[a-f0-9]{32}|(22|23)[0-9]{2,})$' and ($4::uuid[] is null or account.id=any($4::uuid[]))
           and not exists(select 1 from ab.settings policy where policy.tenant_id=$1
               and policy.key='ledger-account-local:'||account.id::text)
           and not exists(select 1 from ab.finance_chart bank where bank.tenant_id=$1

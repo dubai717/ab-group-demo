@@ -1,4 +1,4 @@
-import {investorNumbers,investorLabels,reservedInvestorCode} from './investor-numbers.js';
+import {investorNumbers,investorLabels,accountCode,investorCode} from './investor-numbers.js';
 import {trainingItems,referenceFor,itemNumber,referenceCode,importItem,restrictDocuments} from './training-items.js';
 import {investorManager} from './investors.js';
 import {investorProfileData} from './investor-registry.js';
@@ -252,12 +252,20 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
         }
         // Resolve display names on read. Never rewrite journal snapshots or the account key.
         const investorCodes=new Map<string,any[]>();
+        const indexed=new Map<string,string>();
+        if([...out.finance_accounts,...out.finance_chart].some(a=>/^(22|23)\d{2,}(?:[:-][A-Z]{3})?$/.test(a.code))){
+            for(const [ref,n] of Object.entries(await investorNumbers(c,cipher,s.tenant_id))){
+                indexed.set(investorCode(n,true),ref);
+                indexed.set(investorCode(n,false),ref);
+            }
+        }
         for(const a of [...out.finance_accounts,...out.finance_chart]){
             const match=/^(INV|IF)-([a-f0-9]{32})(?:[:-][A-Z]{3})?$/.exec(a.code);
-            if(!match)continue;
-            const group=investorCodes.get(match[2])||[];
+            const ref=match?.[2]||indexed.get(a.code.split(/[:-]/)[0]);
+            if(!ref)continue;
+            const group=investorCodes.get(ref)||[];
             group.push(a);
-            investorCodes.set(match[2],group);
+            investorCodes.set(ref,group);
         }
         if(investorCodes.size&&investorManager(m,co)&&(await c.query("select to_regclass('ab.investor_profiles') ok")).rows[0].ok){
             const profiles=(await c.query(`select p.* from ab.investor_profiles p where p.id=any($1::uuid[])
@@ -267,7 +275,7 @@ export async function ledgerWorkbench(c:any,m:any,s:any,cipher:any,companyId:str
                 const person=await investorProfileData(c,cipher,profile);
                 const number=profile.file_number||person.investorNumber;
                 for(const a of investorCodes.get(profile.id.replaceAll('-',''))||[]){
-                    const capital=a.code.startsWith('INV-');
+                    const capital=a.code.startsWith('INV-')||a.code.startsWith('22');
                     a.investorId=profile.id;
                     a.originalAr=a.name_ar;a.originalEn=a.name_en;
                     a.name_ar=(capital?'رأس مال المستثمر':'التزام تمويل المركبات')+' — '+(person.nameAr||person.nameEn)+(number?' ('+number+')':'');
@@ -390,7 +398,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
     }));
     app.post('/api/ledger/accounts', route(async (c: any, m: any, s: any, req: any) => {
         const d = z.object({ code: z.string().trim().min(1).max(30), nameAr: text, nameEn: text, kind: accountNature, parentId: opt, eliminate: z.boolean().default(false), cashFlow: z.enum(['operating', 'investing', 'financing']).nullish(), companyIds: z.array(id).min(1).max(100), currency, bankAccountId: opt,scope:z.enum(['group','company']).optional() }).strict().parse(req.body);
-        requireOk(!reservedInvestorCode(d.code),422,'invalidReference');
+
         if(d.scope==='group'){
             requireOk(m.actor.roleId==='owner',403,'ownerOnly');
             requireOk(!d.bankAccountId,422,'invalidReference');
@@ -401,6 +409,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         }
         if (d.parentId)
             requireOk((await c.query('select 1 from ab.finance_accounts where id=$1', [d.parentId])).rowCount, 422, 'invalidReference');
+        d.code=await accountCode(c,s.tenant_id,d.kind,d.code);
         const key = randomUUID();
         await c.query('insert into ab.finance_accounts(id,tenant_id,code,name_ar,name_en,kind,parent_id,eliminate,cash_flow,created_by)values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [key, s.tenant_id, d.code, d.nameAr, d.nameEn, d.kind, d.parentId, d.eliminate, d.cashFlow, s.user_id]);
         if(d.scope==='company')await c.query('insert into ab.settings values($1,$2,$3)',
