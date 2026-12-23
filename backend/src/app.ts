@@ -1,3 +1,4 @@
+import {trainingOwner,inventory} from './training-cycle.js';
 import {canAttachSlip} from './deposit-control.js';
 import {registerReportConsent} from "./whatsapp-reports.js";
 import {worker,queueInbound,type Transport} from "./whatsapp-worker.js";
@@ -285,6 +286,11 @@ export async function build(options: Options) {
         return result;
       },s.viewAs||dashboardProjection?{readOnly:true,auditActor:s.viewAs?.ownerId||s.user_id}:undefined);
     };
+  app.get('/api/training-reset',call(async(c,m,s,req)=>{
+    requireOk(trainingOwner(m.actor,s)&&req.query?.asUserId===undefined,403,'denied');
+    const last=(await c.query("select value from ab.settings where tenant_id=$1 and key='training-cycle-v1'",[s.tenant_id])).rows[0]?.value;
+    return {...await inventory(c,cipher),last};
+  }));
   registerPermissionAdmin(app,call,cipher);registerSecurityRoles(app,call,cipher);
   registerFinance(app,call,cipher);
   (options as any).requestCreators={};
@@ -514,6 +520,7 @@ export async function build(options: Options) {
       return {
         actor: {...m.actor,canEnterLedger:m.state.companies.some((co:any)=>L.canEnter(ledgerRights(m,co.id))),canViewPersonnel:m.state.companies.some((co:any)=>hrRight(m,'view',co.id))},
         viewAs:s.viewAs||null,
+        trainingResetAvailable:trainingOwner(m.actor,s),
         resetTestDatabaseAvailable: options.resetEnabled===true&&m.actor.roleId==='owner'&&m.actor.username==='trial_4db27b82b8bf',
         testUsersAvailable: options.testUsersEnabled===true&&m.actor.roleId==='owner',
         audit: ownAudit,

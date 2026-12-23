@@ -559,7 +559,9 @@ function renderSidebarNavigation(items, user) {
   };
 
   const groups = sidebarGroups.map(({id,labels,pages})=>{
-    const children = pages.map(renderPage).join('');
+    let children = pages.map(renderPage).join('');
+    if(id==='systemSettings'&&window.ABCentral?.enabled&&window.ABCentral.trainingResetAvailable&&window.ABCentral.actor?.id===user.id)
+      children+='<button type="button" class="nav-item" data-training-cycle>'+sidebarIcon(id)+'<span>'+(getLocale()==='ar'?'إعادة تهيئة البيانات التجريبية':'Reset Training Data')+'</span></button>';
     if (!children) return '';
     const open = sidebarState.expanded.has(id);
     const label = labels[getLocale()==='ar'?0:1];
@@ -573,7 +575,69 @@ function renderSidebarNavigation(items, user) {
   return sidebarMainPages.map(renderPage).join('')+groups.join('');
 }
 
+async function showTrainingCycle() {
+  const label=(ar,en)=>getLocale()==='ar'?ar:en;
+  const dialog=document.createElement('dialog');
+  dialog.className='training-cycle';
+  const add=(tag,content,parent=dialog)=>{
+    const el=document.createElement(tag);
+    el.textContent=content;
+    parent.append(el);
+    return el;
+  };
+  const close=add('button',label('إغلاق','Close'));
+  close.onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  add('h2',label('إعادة تهيئة البيانات التجريبية','Reset Training Data'));
+  const info=add('p',label('جارٍ حصر السجلات…','Checking records…'));
+  document.body.append(dialog);
+  dialog.showModal();
+  try {
+    const result=await window.ABCentral.api('training-reset');
+    info.textContent=label('معاينة ضمن صلاحيات المالك. ستبقى الدورة السابقة في النسخة المعزولة. لا يتم نقل الجلسات المفتوحة.','Owner preview. The previous cycle stays in the isolated archive. Open sessions are not copied.');
+    const names={
+      users:'حسابات المستخدمين',hr_employees:'الموظفون',companies:'الشركات',company_licenses:'الرخص',finance_items:'البنود المحاسبية',
+      finance_accounts:'دليل الحسابات',finance_chart:'روابط الحسابات',finance_funds:'تعريفات الصناديق',finance_custody_routes:'مسارات التسليم',
+      finance_custody_transfers:'تحويلات العهد',bank_accounts:'الحسابات البنكية',finance_journals:'القيود',finance_receipts:'سندات القبض',
+      finance_vouchers:'سندات الصرف',investor_profiles:'المستثمرون',vehicles:'المركبات',customers:'العملاء',vehicle_requests:'طلبات المركبات',
+      vehicle_invoices:'الفواتير',tasks:'المهام',documents:'المستندات',settings:'الإعدادات',permission_grants:'الصلاحيات',departments:'الوحدات الإدارية'
+    };
+    const main=add('div','');
+    function table(rows,parent){
+      const table=add('table','',parent);
+      const head=add('tr','',add('thead','',table));
+      for(const text of [label('السجل','Records'),label('الآن','Current'),label('يبقى','Retain'),label('يُعزل','Archive')])add('th',text,head);
+      const body=add('tbody','',table);
+      for(const r of rows){
+        const tr=add('tr','',body);
+        const name=r.table.replaceAll('_',' ');
+        for(const text of [label(names[r.table]||name,name),r.before,r.keep,r.exclude])add('td',text,tr);
+      }
+    }
+    table(result.rows.filter(r=>names[r.table]),main);
+    const more=add('details','');
+    add('summary',label('بقية الجداول','Other tables'),more);
+    table(result.rows.filter(r=>!names[r.table]),more);
+    if(result.last){
+      const previous=add('details','');
+      add('summary',label('تقرير الدورة السابقة','Previous cycle report')+' — '+result.last.cycle,previous);
+      table(result.last.report.map(r=>({...r,keep:r.after})),previous);
+    }
+    if(result.blockers.length)add('p',label('تتطلب مراجعة محمية — ','Protected review required — ')+result.blockers.join(', '));
+    add('p',label('بصمة المعاينة','Preview fingerprint'));
+    add('code',result.fingerprint);
+    add('p',label('يلزم التحقق من النسخة المشفّرة والاستعادة ومطابقة الكشف قبل اعتماد الانتقال في GitHub. لا يغيّر فتح البوابة أي سجل.','Verify the encrypted backup, restore and scope before approving the switch in GitHub. Opening the gate changes no records.'));
+    const link=add('a',label('فتح مسار الاعتماد المحمي','Open protected workflow'));
+    link.href='https://github.com/dubai717/ab-group-demo/actions/workflows/staging-delivery-dispatch.yml';
+    link.target='_blank';link.rel='noopener noreferrer';
+  } catch {
+    info.textContent=label('تعذر الحصر. لم يتم إجراء أي تغيير.','Inventory unavailable. No changes made.');
+  }
+}
+
 function bindSidebarGroups() {
+  const cycle=document.querySelector('[data-training-cycle]');
+  if(cycle)cycle.onclick=showTrainingCycle;
   document.querySelectorAll('[data-sidebar-group]').forEach(button=>{
     button.onclick = ()=>{
       const id = button.dataset.sidebarGroup;
