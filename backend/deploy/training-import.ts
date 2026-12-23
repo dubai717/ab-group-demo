@@ -1,3 +1,5 @@
+import {diagnostic,insertRetained} from './training-guard.js';
+let stage='controller';
 // Installed by main in the pinned backup controller. Never accepts a source URL.
 import {readFile} from 'node:fs/promises';
 import {Pool,PoolClient} from 'pg';
@@ -65,7 +67,7 @@ async function populate(s:PoolClient,d:PoolClient,ddl:string,key:string,protecte
       const {where,args,from}=scope(table);
       const cols=(await s.query("select string_agg(quote_ident(attname),',' order by attnum) names from pg_attribute where attrelid=$1::regclass and attnum>0 and not attisdropped and attgenerated='' and attidentity=''",['ab.'+table])).rows[0].names;
       const rows=(await s.query(`select json_agg(a)::text body from ${from} where ${where}`,args)).rows[0].body;
-      await d.query(`insert into ab."${table}" (${cols}) select ${cols} from json_populate_recordset(null::ab."${table}",$1::json)`,[rows]);
+      await insertRetained(d,table,cols,rows);
     }
     const after=await inventory(d,cipher);
     check(!after.blockers.length&&after.fingerprint===source.fingerprint&&after.protectedHash===protectedHash);
@@ -77,6 +79,7 @@ async function populate(s:PoolClient,d:PoolClient,ddl:string,key:string,protecte
 }
 async function run(){
   const cfg=config();
+  stage='proof';
   const proof=JSON.parse(await readFile('work/backups/restore-proof.json','utf8'));
   const receipt=JSON.parse(await readFile('work/backups/training-candidate.json','utf8'));
   const age=Date.now()-Date.parse(proof.createdAt);
@@ -88,19 +91,23 @@ async function run(){
   const admin=new Pool({...databaseOptions(cfg.administratorUri),max:1,statement_timeout:60000});
   const web=new Pool({...databaseOptions(cfg.runtimeUri),max:1});
   try{
+    stage='schema';
     const dump=await docker(['exec','-i','ab-backup-drill-postgres','pg_dump','-U','postgres','--schema=ab','--schema-only','--no-owner',receipt.database]);
     const ddl=dump.toString('utf8').replace(/^\\(?:un)?restrict [a-zA-Z0-9]+$/gm,'').replace(/^SET (?:row_security|statement_timeout|lock_timeout|transaction_timeout|idle_in_transaction_session_timeout) = [^;]+;$/gm,'');
     check(!/^\\/m.test(ddl)&&ddl.includes('CREATE SCHEMA ab;'));
     const s=await local.connect();
     try{
       await s.query('begin isolation level repeatable read read only');
+      stage='target';
       const d=await admin.connect();
       try{
         assertVerifiedDatabaseTls(d);
+        stage='populate';
         await populate(s,d,ddl,process.env.DATA_ENCRYPTION_KEY!,receipt.protectedHash,receipt.cycle,cfg.password);
       }finally{d.release();}
     }finally{s.release();}
     console.log('TRAINING_IMPORT_COMMITTED: verified protected content and access policies. No routing change.');
+    stage='runtime';
     const runtime=await web.connect();
     try{
       assertVerifiedDatabaseTls(runtime);
@@ -117,4 +124,4 @@ async function run(){
     }finally{runtime.release();}
   }finally{await Promise.all([local.end(),admin.end(),web.end()]);}
 }
-run().catch(()=>{console.error('STOP: training import or verification incomplete. Keep current routing.');process.exitCode=1;});
+run().catch((error:unknown)=>{console.error('TRAINING_STOP stage='+stage+' reason='+diagnostic(error));console.error('STOP: training import or verification incomplete. Keep current routing.');process.exitCode=1;});

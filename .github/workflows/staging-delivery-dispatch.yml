@@ -159,6 +159,9 @@ jobs:
           echo "cc871152507fc7ee731470be59baafa1b1bcd43527deaaf0f3033b46e1000071  candidate/backend/deploy/training-copy.ts" | sha256sum --check
           cp candidate/backend/src/training-cycle.ts backend/src/
           cp candidate/backend/deploy/training-copy.ts backend/deploy/
+          git show "$GITHUB_SHA:backend/deploy/training-guard.ts" > backend/deploy/training-guard.ts
+          git show "$GITHUB_SHA:backend/deploy/training-copy.patch" | git apply --whitespace=error -
+          grep -Fq 'await insertRetained(d,table,columns,body);' backend/deploy/training-copy.ts
           git show "$GITHUB_SHA:backend/deploy/training-rehearsal.ts" > backend/deploy/training-rehearsal.ts
       - name: Verify clean candidates twice on disposable local PostgreSQL
         if: (inputs.mode == 'training-rehearsal' || inputs.mode == 'training-import')
