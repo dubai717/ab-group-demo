@@ -251,12 +251,25 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             'invoices collect work vouchers custody deposits intercompany',
             'dashboard funds cards reconciliation closing',
             'reports receivables cost-centres documents',
-            'setup journals taxes priorities import',
+            'setup journals taxes priorities',
         ];
         for (const id of expectedGroups.flatMap(group => group.split(' '))) {
             await tab(id);
             await navigation.locator('[aria-current=true][data-id="' + id + '"]').waitFor();
             await p.locator('#ld-body').waitFor();
+            assert.equal(await navigation.locator('[data-id=import]').count(),0);
+            const section={invoices:'invoice',collect:'receipt',vouchers:'voucher',deposits:'deposit'}[id];
+            const trigger=p.locator('#ld-body [data-ld=section-import]');
+            if(section){
+                await trigger.waitFor();
+                assert.equal(await trigger.getAttribute('data-id'),section);
+                await trigger.click();
+                await p.locator('details:has([data-ld-form=import-preview]) > summary').click();
+                await p.locator('[data-ld-form=import-preview]').waitFor();
+                assert.equal(await p.locator('#ld-import-type').count(),0);
+                await trigger.click();
+                await p.locator('[data-ld-form=import-preview]').waitFor({state:'detached'});
+            }else assert.equal(await trigger.count(),0);
         }
         const headings = {
             ar: ['الفوترة', 'الرقابة', 'التقارير', 'الإعدادات المحاسبية'],
