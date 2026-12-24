@@ -159,6 +159,8 @@ jobs:
           echo "cc871152507fc7ee731470be59baafa1b1bcd43527deaaf0f3033b46e1000071  candidate/backend/deploy/training-copy.ts" | sha256sum --check
           cp candidate/backend/src/training-cycle.ts backend/src/
           cp candidate/backend/deploy/training-copy.ts backend/deploy/
+          git show "$GITHUB_SHA:backend/src/owner-identity.ts" > backend/src/owner-identity.ts
+          echo "8d93794ed20c0181ba82706a1230baae11d63674339f67eabe93fec4682ebb3f  backend/src/owner-identity.ts" | sha256sum --check
           git show "$GITHUB_SHA:backend/deploy/training-guard.ts" > backend/deploy/training-guard.ts
           git show "$GITHUB_SHA:backend/deploy/training-copy.patch" | git apply --whitespace=error -
           grep -Fq 'await insertRetained(d,table,columns,body);' backend/deploy/training-copy.ts
@@ -635,9 +637,12 @@ jobs:
         run: |
           set -euo pipefail
           git show "$AB_STAGING_SOURCE_SHA:backend/deploy/training-runtime.ts" > backend/deploy/training-runtime.ts
+          git show "$GITHUB_SHA:backend/src/owner-identity.ts" > backend/src/owner-identity.ts
+          echo "8d93794ed20c0181ba82706a1230baae11d63674339f67eabe93fec4682ebb3f  backend/src/owner-identity.ts" | sha256sum --check
+          git show "$AB_STAGING_SOURCE_SHA:backend/src/owner-identity.ts" | cmp - backend/src/owner-identity.ts
           git show "$AB_STAGING_SOURCE_SHA:backend/src/training-cycle.ts" > backend/src/training-cycle.ts
           echo "22ed9699f30ad9f22bc1fe56a7d4164237f2cc9e6bbed8fd987d381456035885  backend/deploy/training-runtime.ts" | sha256sum --check
-          echo "3de04062c95da46bd3607f526525cea9751065556ac985a36b58b3b891625db9  backend/src/training-cycle.ts" | sha256sum --check
+          echo "91d8b28177abf433436b95e4b200392c105a576f2d239920ae9fc856c8a7effb  backend/src/training-cycle.ts" | sha256sum --check
           for file in database test-users; do
             git show "$AB_STAGING_SOURCE_SHA:backend/src/$file.ts" | cmp - "backend/src/$file.ts"
           done
