@@ -89,3 +89,14 @@ test('verifier rejects a rehashed but internally inconsistent manifest',()=>{
   }
  }finally{rmSync(temp,{recursive:true,force:true});}
 });
+
+test('single MDB binary fields keep raw OLE wrappers and direct image bytes associated with the file',()=>{
+ const r=row(315),ole=Buffer.from([208,207,17,224,161,177,26,225]);
+ r['Costomer PIC']=Buffer.from('BMsample');r['Passport Copy']=ole;
+ const m=prepareAccess(source([r]));
+ assert.equal(m.summary.unresolved,1);
+ const wrapper=m.attachments.find(x=>x.field==='Passport Copy');
+ assert.equal(wrapper.fileNumber,315);
+ assert.equal(wrapper.sha256,sha(ole));
+ assert.equal(m.attachments.find(x=>x.field==='Costomer PIC').detectedFormat,'bmp');
+});

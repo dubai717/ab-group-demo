@@ -15,7 +15,7 @@ Deployment requires training migration 044 and TRAINING_IMPORT_STORAGE_SECRET fo
 
 ## Local preparation notes from the preflight stage
 
-identifiers, archives, source-file fingerprints, or extracted files belong in
+No identifiers, archives, source-file fingerprints, or extracted files belong in
 Git, GitHub Actions, artifacts, logs, or public file storage.
 
 ## Implemented, local only
@@ -37,8 +37,8 @@ Git, GitHub Actions, artifacts, logs, or public file storage.
   for every chunk and file, and manifest digest. Verify complete files and
   association before exposing the output folder. No outbound requests.
   The digest detects corruption, not malicious rewriting of the bundle.
-- Explicit input ceilings: 1 GiB Access file, 10,000 records, 20,000 attachments,
-  128 MiB maximum decoded attachment, 2 GiB cumulative extracted bytes. Exceeding
+- Explicit input ceilings: 2 GiB Access file, 10,000 records, 20,000 attachments,
+  2 GiB total upload including metadata. Exceeding
   a limit must stop or preserve the encoded wrapper for manual review; no silent
   skipping. The original Access file remains authoritative.
 
@@ -60,7 +60,9 @@ backup separately. CLI stdout prints aggregate counts only; errors intentionally
 omit source names, paths and data. The audit is limited to records and their
 linked attachments, not unrelated tables or deleted/unlinked records.
 
-## Remaining protected application work and acceptance gates
+## Historical preflight checklist and revision history
+
+The following snapshots describe earlier commits. Use the instructions at the top of this page for current behavior.
 
 1. Design a group-level customer ownership and authorization model so that
    customers with no residence-company remain legitimately unaffiliated.
@@ -94,7 +96,7 @@ The local tool alone cannot expand the existing production workbench limits or
 allow staff to see the imported records. Do not use the existing general import
 screen for this entire legacy dataset.
 
-## Revision 2 — section-local, owner-only source intake (draft)
+### Revision 2 — section-local, owner-only source intake (draft)
 
 Owner direction: do not create a new migration UI or general-purpose import
 module. Keep the existing import action in Customers and Vehicles and use
@@ -171,7 +173,7 @@ storage capacity or PostgreSQL/browser end-to-end readiness for the real data.
   owner deployment approval. Do not use real data in CI or import before an
   independently verified private destination and dry run.
 
-## Revision 3 — verified binary document boundary and textual preview (draft)
+### Revision 3 — verified binary document boundary and textual preview (draft)
 
 - Inspection of the independent training deployment found a service with
   512 MiB RAM, no attached persistent disk, and a training Storage project

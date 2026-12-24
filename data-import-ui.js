@@ -59,6 +59,9 @@
  function preparedPanel(dialog,status,run,setStatus,after){
   const panel=document.createElement('section');
   panel.innerHTML='<h3>'+t('حزمة عملاء Access المجهّزة','Prepared Access customer bundle')+'</h3>';
+  const help=document.createElement('p');
+  help.textContent=t('لملفات MDB وACCDB القديمة، اختر مجلد التصدير المتحقق منه كاملًا مع المرفقات. لاستئناف الرفع أعد اختيار المجلد نفسه. لا يلزم تحديد شركة.','For legacy MDB and ACCDB, select the complete verified export folder including attachments. Re-select that folder to resume. No company is required.');
+  panel.append(help);
   dialog.querySelector('h2').after(panel);
   if(!status||status.state!=='sealed'){
    const pick=document.createElement('input');pick.type='file';pick.setAttribute('webkitdirectory','');
@@ -99,7 +102,9 @@
   const vehicles=kind==='vehicles';
   const panel=document.createElement('details'),title=document.createElement('summary');
   title.textContent=vehicles?t('حزمة المركبات التاريخية JSONL','Historical vehicle JSONL bundle'):t('المستندات التاريخية دون حركة مالية','Historical documents without posting');
-  panel.append(title);host.prepend(panel);
+  const help=document.createElement('p');
+  help.textContent=t('سجل واحد في كل سطر JSONL. استخدم معرّف الشركة المحددة في حقل companyId. ','One record per JSONL line. Use the selected company ID for companyId. ')+(companyId||t('اختر الشركة أولًا','Select a company first'));
+  panel.append(title,help);host.prepend(panel);
   const note=document.createElement('p');note.setAttribute('role','status');
   const output=document.createElement('div');output.style.overflowX='auto';
   const input=document.createElement('input');input.type='file';input.accept='.jsonl';

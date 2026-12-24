@@ -55,8 +55,15 @@ export function prepareAccess(input, writeChunk=()=>{}) {
     records.push(record);
     for (const field of attachmentFields) {
       if (row[field]===null) continue;
-      if (!Array.isArray(row[field])) throw new Error('Unexpected attachment field type');
-      for (const [ordinal, entry] of row[field].entries()) {
+      // MDB may expose one binary/OLE value instead of an ACCDB complex field.
+      // Retain opaque wrappers verbatim and never execute or extract embedded code.
+      const binary=row[field];
+      const entries=Buffer.isBuffer(binary)?[{
+        extraction:['unknown','empty'].includes(format(binary))?'unresolved-wrapper':'decoded',
+        data:binary,rawMetadata:{}
+      }]:binary;
+      if (!Array.isArray(entries)) throw new Error('Unexpected attachment field type');
+      for (const [ordinal, entry] of entries.entries()) {
         if (attachments.length>=20000) throw new Error('Attachment limit exceeded');
         if (!['decoded','missing','unresolved-wrapper'].includes(entry.extraction)) throw new Error('Unclassified attachment');
         const data = entry.data;

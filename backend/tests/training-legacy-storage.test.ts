@@ -189,3 +189,19 @@ test('owner HTTP login through resumable vehicle upload, preview, commit, regist
   await call('/begin',{files:[{name:'vehicle.jsonl',size:b.length}]},409);
  }finally{await app.close();await f.close();}
 });
+
+test('private bucket bootstrap accepts only explicit absence and verifies the resulting policy',async()=>{
+ for(const code of [403,404]){
+  const f=fake();let created=false;
+  const open=()=>TrainingLegacyStorage.open({...f.config,createPrivate:true},async(url,init)=>{
+   if(created)return f.request(url,init);
+   if(init?.method==='POST'){
+    assert.equal(code,404);assert.equal(JSON.parse(String(init.body)).public,false);
+    created=true;return Response.json({});
+   }
+   return Response.json({message:'Bucket not found',statusCode:String(code)},{status:400});
+  });
+  if(code===403)await assert.rejects(open,/legacyStorageUnavailable/);else await open();
+  assert.equal(created,code===404);
+ }
+});

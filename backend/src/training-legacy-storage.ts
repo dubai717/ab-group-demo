@@ -5,7 +5,7 @@ import {intakeKinds,sourceChunkBytes} from './legacy-source-intake.js';
 
 // Separate from the original project's Auth/document client. The prepared
 // chunks can fit the existing 512 MiB web service without reading the Access
-// database into memory. No bucket creation, public URLs or upserts.
+// database into memory. Only explicitly approved private provisioning. No public URLs or upserts.
 const trainingOrigin='https://kjqtupegxnnvghxfonui.supabase.co';
 export const legacyDocumentBucket='ab-legacy-training-private';
 const maxCipherBytes=sourceChunkBytes+28;
@@ -50,8 +50,17 @@ export class TrainingLegacyStorage {
   const store=new TrainingLegacyStorage(config.secret,key,request);
   if(config.createPrivate){
    const existing=await store.call('bucket/'+legacyDocumentBucket,'GET');
-   await existing.body?.cancel();
-   if(existing.status===404){
+   // Storage may wrap a missing bucket as HTTP 400 with a 404 envelope.
+   let absent=existing.status===404;
+   if(existing.status===400){
+    const body=await readBounded(existing,4096);
+    try{
+     const error=JSON.parse(body.toString());
+     absent=String(error.statusCode)==='404'&&
+       (error.code==='NoSuchBucket'||error.message==='Bucket not found');
+    }catch{ /* Unknown errors must never initiate provisioning. */ }
+   }else await existing.body?.cancel();
+   if(absent){
     const made=await request(trainingOrigin+'/storage/v1/bucket',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
      headers:{apikey:config.secret,...(!config.secret.startsWith('sb_secret_')?{Authorization:'Bearer '+config.secret}:{}),'content-type':'application/json'},
      body:JSON.stringify({id:legacyDocumentBucket,name:legacyDocumentBucket,public:false,file_size_limit:5*1024**2,allowed_mime_types:['application/octet-stream']})});

@@ -12,6 +12,7 @@ import {LegacySourceIntake} from '../src/legacy-source-intake.ts';
 import {initialImportMigration} from '../deploy/business-centers-catalog.mjs';
 import {scalarFields,attachmentFields,exportBundle} from '../legacy-import/prepare.mjs';
 
+const large=process.env.AB_LARGE_FIXTURE==='1';
 const temp=await mkdtemp(join(tmpdir(),'ab-ui-')),folder=join(temp,'test');
 const f=await businessCentersFixture(),origin='http://127.0.0.1:3654',objects=new Map();
 let browser,app;
@@ -25,17 +26,17 @@ try{
   if(init.method==='POST'){assert(!objects.has(path));objects.set(path,init.body);return Response.json({});}
   return new Response(objects.get(path),{status:objects.has(path)?200:404});
  });
- const legacySourceIntake=LegacySourceIntake.training(storage,f.secret.key,32*1024**2);
+ const legacySourceIntake=LegacySourceIntake.training(storage,f.secret.key,(large?256:32)*1024**2);
  app=await build({origin,pool:f.runtime,auth:f.auth,objects:f.objects,key:f.secret.key,secureCookies:false,legacySourceIntake});
  await app.listen({host:'127.0.0.1',port:3654});
  const keys=[...scalarFields,...attachmentFields];
  const row={...Object.fromEntries(keys.map(k=>[k,null])),'Costomer ID':717031,'Costomer Stute':'Terminated',
   'Costomer Name':'Synthetic historical','Costomer Mobil NO':'004-OLD','Visa Branch':'Historic name',
-  'Costomer PIC':[{extraction:'decoded',data:Buffer.concat([Buffer.from('BM'),randomBytes(9*1024**2)]),rawMetadata:{FileName:'sample.bmp'}}]};
- exportBundle({columns:keys.map(name=>({name,type:'fixture'})),rows:[row],sourceSha256:'b'.repeat(64),sourceBytes:10000000,tableName:'Costomer'},folder);
+  'Costomer PIC':[{extraction:'decoded',data:Buffer.concat([Buffer.from('BM'),randomBytes((large?129:9)*1024**2)]),rawMetadata:{FileName:'sample.bmp'}}]};
+ exportBundle({columns:keys.map(name=>({name,type:'fixture'})),rows:[row],sourceSha256:'b'.repeat(64),sourceBytes:large?140000000:10000000,tableName:'Costomer'},folder);
  browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const p=await browser.newPage({viewport:{width:1440,height:980}}),errors=[];
- p.setDefaultTimeout(12000);
+ p.setDefaultTimeout(large?120000:12000);
  p.on('pageerror',e=>errors.push(e.message));p.on('dialog',d=>d.accept());
  p.on('response',r=>{if(r.status()>=400)console.log('HTTP',r.status(),new URL(r.url()).pathname);});
  const click=selector=>p.locator(selector).first().click(),byName=name=>p.getByRole('button',{name,exact:true}).first().click();
