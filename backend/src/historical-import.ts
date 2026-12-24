@@ -1,3 +1,4 @@
+import {wholeImport,scanFields} from './whole-import.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {requireOk,security,sha} from './core.js';
@@ -14,7 +15,7 @@ const line=z.object({companyId:z.uuid(),kind:kinds,sourceKey:key,date:z.iso.date
  customerNumber:file.optional(),vehicleNumber:file.optional(),
  links:z.array(z.object({kind:kinds,reference:key}).strict()).max(100).optional(),
  raw:z.record(z.string(),z.unknown()).optional()}).strict();
-const input=z.object({companyId:z.uuid(),manifestDigest:z.string().length(64),confirmed:z.literal(true).optional(),token:z.string().optional()}).strict();
+const input=z.object({companyId:z.uuid(),manifestDigest:z.string().length(64),...scanFields}).strict();
 type Cipher=ReturnType<typeof security>;
 const digest=(value:string)=>sha(originalReference(value));
 export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake,cipher:Cipher,kindValue:string,id:string,body:unknown){
@@ -26,9 +27,10 @@ export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake
  const p={tenant:s.tenant_id,actor:s.user_id,kind};
  const source=await store.inTransaction(c).reader(p,z.uuid().parse(id),d.manifestDigest);
  requireOk(source.name.endsWith('.jsonl'),422,'historicalSourceRequired');
- const state=(await c.query('select company_id,next_byte,imported_rows from ab.initial_sources where id=$1 and current_source for update',[id])).rows[0];
+ const state=(await c.query('select state_cipher,company_id,next_byte,imported_rows from ab.initial_sources where id=$1 and current_source for update',[id])).rows[0];
  requireOk(state&&(!state.company_id||state.company_id===co),409,'companyMismatch');
- const start=Number(state.next_byte),seen=new Set(),docs=[];
+ const scan=await wholeImport(c,cipher,id,d,state,source.size);
+ const start=scan.start,seen=new Set(),docs=[];
  const buf=await source.read(start,Math.min(source.size-start,1024*1024));
  let pos=0;
  while(pos<buf.length&&docs.length<50){
@@ -63,13 +65,13 @@ export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake
  requireOk(docs.length,422,'emptyBatch');
  const last=start+pos===source.size;
  const token=cipher.digest(JSON.stringify([p,id,co,d.manifestDigest,start,docs]));
- if(!d.confirmed)return {token,last,previous:state.imported_rows,rows:docs.map(({v})=>v)};
- requireOk(d.token===token,409,'reviewLatestBatch');
+ const result=await scan.page(start+pos,token,docs.map(({v})=>v),[...seen] as string[]);
+ if(!d.confirmed)return result;
  for(const doc of docs)await c.query(`insert into ab.initial_documents(id,tenant_id,company_id,source_id,kind,reference_digest,customer_id,vehicle_id,payload_cipher,actor_id)
  values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[randomUUID(),p.tenant,co,id,kind,doc.ref,doc.customer,doc.vehicle,cipher.seal({...doc.v,related:doc.related}),p.actor]);
  await c.query('update ab.initial_sources set company_id=$2,next_byte=$3,imported_rows=imported_rows+$4,current_source=$5 where id=$1',[id,co,start+pos,docs.length,!last]);
  await recordBatch(c,s,kind,id);
- return {saved:docs.length,total:state.imported_rows+docs.length,last};
+ return result;
 }
 export function registerHistory(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher){
  const base='/api/legacy-source-intake/:kind';

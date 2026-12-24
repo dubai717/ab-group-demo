@@ -1,4 +1,5 @@
-import {randomUUID,createHash, timingSafeEqual} from 'node:crypto';
+import {wholeImport,scanFields} from './whole-import.js';
+import {randomUUID,createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {z} from 'zod';
 import {requireOk,security} from './core.js';
@@ -16,15 +17,16 @@ const frame=z.object({fileNumber:z.number().int().positive(),raw:z.record(z.stri
  bytes:z.number().int().nonnegative(),sha256:hash.nullable(),extraction:z.enum(['missing','decoded','unresolved-wrapper']),
  originalMetadata:z.record(z.string(),scalar),detectedFormat:z.string().nullable()
  }).strict()).max(256)}).strict();
-const input=z.object({manifestDigest:hash,token:z.string().max(256).optional(),confirmed:z.literal(true).optional()}).strict();
+const input=z.object({manifestDigest:hash,...scanFields}).strict();
 type Cipher=ReturnType<typeof security>;
 export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cipher:Cipher,id:string,body:unknown){
  const d=input.parse(body),p={tenant:s.tenant_id,actor:s.user_id,kind:'customers' as const};
  const file=await store.inTransaction(c).reader(p,z.uuid().parse(id),d.manifestDigest);
  requireOk(file.name.endsWith('.abpack'),422,'preparedSourceRequired');
- const state=(await c.query('select next_byte, imported_rows from ab.initial_sources where tenant_id=$1 and id=$2 and current_source for update',[p.tenant,id])).rows[0];
+ const state=(await c.query('select state_cipher,next_byte, imported_rows from ab.initial_sources where tenant_id=$1 and id=$2 and current_source for update',[p.tenant,id])).rows[0];
  requireOk(state,409,'staleImport');
- const start=Number(state.next_byte),batch=[],seen=new Set<number>();
+ const scan=await wholeImport(c,cipher,id,d,state,file.size);
+ const start=scan.start,batch=[],seen=new Set<number>();
  let pos=start;
  while(pos<file.size&&batch.length<25&&pos-start<4*1024*1024){
   const n=(await file.read(pos,4)).readUInt32BE();pos+=4;
@@ -52,8 +54,8 @@ export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cip
  const rows=batch.map(({mapped,attachments})=>({number:mapped.originalFileNumber,name:mapped.candidate.fullName,
     status:mapped.candidate.status,residence:mapped.candidate.residencyEmployer,phone:mapped.candidate.phone?.number,
     attachments:attachments.length,missing:attachments.filter(a=>a.extraction!=='decoded').length,issues:mapped.issues}));
- if(!d.confirmed)return {token,rows,conflicts,previous:state.imported_rows,last:pos===file.size};
- requireOk(!conflicts.length&&d.token&&Buffer.byteLength(d.token)===Buffer.byteLength(token)&&timingSafeEqual(Buffer.from(token),Buffer.from(d.token)),409,'reviewLatestBatch');
+ const result=await scan.page(pos,token,rows,[...seen].map(String),conflicts,rows.reduce((n,r)=>n+r.attachments,0),batch.reduce((n,r)=>n+r.attachments.filter(a=>!a.bytes).length,0));
+ if(!d.confirmed)return result;
  for(const {mapped,attachments,source} of batch){
   const v=mapped.candidate,customer=randomUUID();
   const profile={fullName:v.fullName,nationality:v.nationality,birthDate:v.birthDate,residencyEmployer:v.residencyEmployer,
@@ -68,7 +70,7 @@ export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cip
  }
  await c.query('update ab.initial_sources set next_byte=$2,imported_rows=imported_rows+$3,current_source=$4 where id=$1',[id,pos,batch.length,pos<file.size]);
  await recordBatch(c,s,p.kind,id);
- return {saved:batch.length,total:state.imported_rows+batch.length,last:pos===file.size};
+ return result;
 }
 export function registerPrepared(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher){
  app.post('/api/legacy-source-intake/customers/:id/records',route(async(c:any,m:any,s:any,r:any)=>{

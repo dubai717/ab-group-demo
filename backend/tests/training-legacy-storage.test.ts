@@ -205,3 +205,47 @@ test('private bucket bootstrap accepts only explicit absence and verifies the re
   assert.equal(created,code===404);
  }
 });
+
+test('customer approval covers every page and rejects early approval, cursor replay and cross-page duplicates',async()=>{
+ const f=await personnelFixture(),transport=fake(),tenant=f.org.tenant,actor=f.org.user;
+ const p={tenant,actor,kind:'customers' as const},s={tenant_id:tenant,user_id:actor};
+ const tx=<T>(fn:(c:any)=>Promise<T>)=>transaction(f.runtime,tenant,actor,fn);
+ try{
+  const sql=initialImportMigration().sql;
+  await assert.rejects(f.admin.query(sql),/training cycle required/);
+  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[tenant,{cycle:randomUUID()}]);
+  await f.admin.query(sql);
+  const open=async()=>LegacySourceIntake.training(await TrainingLegacyStorage.open(transport.config,transport.request),f.secret.key,20*1024**2);
+  const store=await open(),cipher=security(f.secret.key);
+
+  async function stage(duplicate:boolean){
+   const frame=Buffer.concat(Array.from({length:26},(_,i)=>{
+    const fileNumber=900000+(duplicate&&i===25?0:i);
+    const raw={...Object.fromEntries(scalarFields.map(k=>[k,null])),'Costomer ID':fileNumber,'Costomer Name':'Synthetic '+i};
+    const meta=Buffer.from(JSON.stringify({raw,fileNumber,source:sha('synthetic'),attachments:[]}));
+    const header=Buffer.alloc(4);header.writeUInt32BE(meta.length);
+    return Buffer.concat([header,meta]);
+   }));
+   const {id}=await tx(c=>store.inTransaction(c).begin(p,{files:[{name:'customers.abpack',size:frame.length}]}));
+   await tx(c=>store.inTransaction(c).chunk(p,id,{file:0,index:0,digest:sha(frame),base64:frame.toString('base64')}));
+   const {manifestDigest}=await tx(c=>store.inTransaction(c).seal(p,id));
+   const call=(args:any)=>tx(c=>preparedCustomers(c,s,store,cipher,id,{manifestDigest,...args}));
+   const first=await call({});
+   assert.equal(first.rows.length,25);assert.equal(first.token,undefined);assert.ok(first.cursor);
+   await assert.rejects(call({confirmed:true}),/reviewLatestBatch/);
+   return {call,id,cursor:first.cursor};
+  }
+  const bad=await stage(true);
+  await assert.rejects(bad.call({cursor:bad.cursor}),/duplicate/);
+  await tx(c=>store.inTransaction(c).cancel(p,bad.id));
+  const {call,id,cursor}=await stage(false);
+  const result=await call({cursor});assert.equal(result.expected,26);assert.ok(result.token);
+  await assert.rejects(call({cursor}),/reviewLatestBatch/);
+  const count=async()=>(await f.admin.query('select id from ab.customers where initial_source_id=$1',[id])).rowCount;
+  assert.equal(await count(),0);
+  const approved={confirmed:true,token:result.token};
+  assert.equal((await call(approved)).total,25);
+  assert.equal((await call(approved)).total,26);
+  await assert.rejects(call(approved));assert.equal(await count(),26);
+ }finally{await f.close();}
+});

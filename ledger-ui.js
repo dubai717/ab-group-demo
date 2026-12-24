@@ -683,8 +683,8 @@
                     ['line','reference','amount','reason'])+'</section>';
         }).join('');
         return controls+upload+preview+(importJob.completed
-            ?'<p>'+e(t('الدفعة معتمدة','Batch completed'))+'</p>'
-            :rows.some(r=>!r.error)&&allowed(importRights[importType])?btn('import-commit',t('اعتماد السجلات الصحيحة','Commit valid records')):'');
+            ?'<p>'+e(t('الدفعة معتمدة 100%','Batch completed 100%'))+'</p>'
+            :rows.some(r=>!r.error)&&allowed(importRights[importType])?btn('import-commit',t('اعتماد الاستيراد الكامل للسجلات الصحيحة','Approve full import of valid records')):'');
     }
     const collectionFieldLabels={currency:['العملة','Currency'],custodyAccountId:['حساب عهدة النقد','Cash custody account'],
         chequeTransitAccountId:['الشيكات قيد التحصيل','Cheques in transit'],customerCreditAccountId:['أمانات العملاء','Customer credit account'],
@@ -2326,7 +2326,7 @@
  function bind() {
         if(importPanelKind&&document.querySelector('[data-ld-form=import-preview]'))
         {
-            DataImportUI.bindHistory(document.querySelector('#ld-body'),importPanelKind,co,importSourceStatus);
+            DataImportUI.bindHistory(document.querySelector('#ld-body'),importPanelKind,co,importSourceStatus,value=>{importSourceStatus=value;});
             DataImportUI.bindLifecycle(document.querySelector('#ld-body'),importPanelKind);
         }
         if (app.state.currentPage !== 'financialManagement')
