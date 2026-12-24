@@ -1,3 +1,4 @@
+import {activeOwnerWhere,ownerParams} from '../src/owner-identity.js';
 import {z} from 'zod';
 import {randomBytes} from 'node:crypto';
 // Approved test-fixture creation only. Never reset or update a real owner.
@@ -18,7 +19,7 @@ try{
  for(const pool of [admin,runtime]){const c=await pool.connect();try{assertVerifiedDatabaseTls(c);}finally{c.release();}}
  const role=(await runtime.query("select current_user name,rolsuper,rolbypassrls,rolcreaterole from pg_roles where rolname=current_user")).rows[0];requireOk(role.name==='ab_runtime'&&!role.rolsuper&&!role.rolbypassrls&&!role.rolcreaterole,403,'denied');
  requireOk((await validateStagingLedger((await admin.query('select name,sha256 from public.ab_schema_migrations order by name')).rows)).length===0,409,'schemaChanged');
- const owner=(await admin.query("select * from ab.users where username=$1 and role_id='owner' and status='Active'",['trial_4db27b82b8bf'])).rows;requireOk(owner.length===1,409,'controllerNotMatched');const before=JSON.stringify(owner[0]);
+ const owner=(await admin.query("select * from ab.users where "+activeOwnerWhere,ownerParams())).rows;requireOk(owner.length===1,409,'controllerNotMatched');const before=JSON.stringify(owner[0]);
  const keys=supabaseKeys(),provider=supabase(url.origin,keys.publishable,keys.secret,'ab-private-test');
  const app=await build({pool:runtime,key:process.env.DATA_ENCRYPTION_KEY||'',origin:'https://ab-group-demo.onrender.com',secureCookies:true,auth:provider.auth,objects:provider.objects,testUsersEnabled:true,serveFrontend:false});await app.ready();
  stage='PROVISION_AND_ACTUAL_BACKEND_ROLE_TESTS';

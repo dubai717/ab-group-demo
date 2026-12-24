@@ -1,3 +1,4 @@
+import {activeOwnerWhere,ownerParams} from '../src/owner-identity.js';
 import {resetSchemaPreflight} from './schema-preflight.js';
 import {restoreHostedApplication,restoreProviders,verifyRecovery} from './recovery.js';
 import {restoreArchive} from '../src/backup.js';
@@ -5,7 +6,7 @@ import {trustedResetContext} from './context.js';
 // Privileged Actions job only. The example workflow is NOT activated during development.
 import {Pool} from 'pg';import {readFile} from 'node:fs/promises';import {randomUUID} from 'node:crypto';
 import {databaseOptions,assertVerifiedDatabaseTls} from '../src/database.js';import {security,sha,requireOk,supabaseKeys,ApiError} from '../src/core.js';
-import {collectPlan,publicPlan,projectHash,controlPrefix} from './plan.js';import {primaryOwner} from './schema.js';import {remoteControl,markerPath} from './remote-control.js';import {managedProviders} from './providers.js';import {executeReset} from './execute.js';import {main as backup,docker} from '../deploy/backup-restore-drill.js';
+import {collectPlan,publicPlan,projectHash,controlPrefix} from './plan.js';import {remoteControl,markerPath} from './remote-control.js';import {managedProviders} from './providers.js';import {executeReset} from './execute.js';import {main as backup,docker} from '../deploy/backup-restore-drill.js';
 const qi=(s:string)=>'"'+s.replaceAll('"','""')+'"';
 export function workerContext(e:NodeJS.ProcessEnv){
  requireOk(trustedResetContext(e),403,'workerNotArmed');
@@ -16,7 +17,7 @@ async function main(){let pool:Pool|undefined,held=false,started=false,c:any,sto
  const e=process.env;cfg=workerContext(e);const keys=supabaseKeys(),cipher=security(e.DATA_ENCRYPTION_KEY||'');store=remoteControl(cfg.endpoint,keys.secret,e.DATA_ENCRYPTION_KEY!);const providers=managedProviders(cfg.endpoint,keys.secret);
  stage='LIVE_CAPABILITY';const r=await fetch('https://ab-group-demo.onrender.com/api/release',{redirect:'error',signal:AbortSignal.timeout(20000)}),release=await r.json() as any;requireOk(r.ok&&release.environment==='staging'&&release.projectOriginSha256===projectHash&&(cfg.mode==='recover'||release.commit===e.GITHUB_SHA),403,'workerReleaseMismatch');const cap=await(await fetch('https://ab-group-demo.onrender.com/api/reset-capability',{redirect:'error',signal:AbortSignal.timeout(20000)})).json() as any;requireOk(cfg.mode==='recover'||(cap.enabled&&cap.workerConfigured&&cap.maintenanceFencing),403,'maintenanceUnavailable');
  pool=new Pool({...databaseOptions(cfg.uri),max:2,statement_timeout:60000});pool.on('error',()=>{});c=await pool.connect();assertVerifiedDatabaseTls(c);
- const rows=(await c.query("select id,tenant_id,auth_id from ab.users where username=$1 and role_id='owner' and status='Active'",[primaryOwner])).rows;requireOk(rows.length===1,403,'primaryOwnerRequired');owner=rows[0];
+ const rows=(await c.query("select id,tenant_id,auth_id from ab.users where "+activeOwnerWhere,ownerParams())).rows;requireOk(rows.length===1,403,'primaryOwnerRequired');owner=rows[0];
  if(cfg.mode==='recover'){
   requireOk(e.RESET_RECOVERY_APPROVAL===cfg.id,403,'recoveryApprovalRequired');const m=await store.get(markerPath);requireOk(m?.active&&m.id===cfg.id,403,'recoveryStateMismatch');await c.query('select pg_advisory_lock(91717,1)');held=true;
   const sealed=await store.get(controlPrefix+'requests/'+cfg.id+'/recovery.enc');requireOk(sealed?.sealed,409,'recoveryDescriptorMissing');const d=security(e.BACKUP_ENCRYPTION_KEY!).open(sealed.sealed);requireOk(d.owner.auth_id===owner.auth_id&&d.owner.id===owner.id&&/^ab-group-backups\/v1\/.+\/database\.abbackup$/.test(d.archivePath),403,'recoveryIdentityMismatch');
