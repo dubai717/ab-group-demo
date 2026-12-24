@@ -59,9 +59,8 @@ const fs=require('node:fs');
         },{companyId:f.companyId,customerId:f.customerId,itemId:created.id});
         const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
         const upload=async(type,header,values)=>{
-            await tab('import');
-            const pick=page.locator('#ld-import-type [value='+type+']');
-            if(!await pick.isChecked())await pick.check();
+            await tab(({invoice:'invoices',receipt:'collect',voucher:'vouchers',deposit:'deposits'})[type]);
+            await page.locator('[data-ld=section-import][data-id='+type+']').click();
             const form=page.locator('[data-ld-form=import-preview]');
             const details=page.locator('details').filter({has:form});
             await details.locator(':scope > summary').click();

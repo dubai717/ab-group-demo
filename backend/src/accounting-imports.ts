@@ -1,3 +1,4 @@
+import {requireImportOwner} from './legacy-source-intake.js';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {z} from 'zod';
@@ -46,6 +47,7 @@ const publicRows=(rows:Row[])=>rows.map(({values,...row})=>row);
 export function registerAccountingImports(app:any,route:any,cipher:any,handle:Handler){
     const base='/api/ledger/accounting-imports';
     app.get(base+'/template',route(async(_c:any,m:any,_s:any,req:any)=>{
+        requireImportOwner(m);
         const d=z.object({companyId:id,type:accountingTypes,format}).strict().parse(req.query);
         need(m,'invoice_import',d.companyId);
         const keys=fields[d.type];
@@ -57,6 +59,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
             mime:d.format==='csv'?'text/csv;charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
     }));
     app.post(base,route(async(c:any,m:any,s:any,req:any)=>{
+        requireImportOwner(m);
         const d=z.object({companyId:id,type:z.enum(['receipt','voucher','deposit']),format,
             name:z.string().min(1).max(200),base64:z.string().min(4).max(7000000)}).strict().parse(req.body);
         need(m,'invoice_import',d.companyId);
@@ -103,6 +106,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         return {id:key,rows:publicRows(rows)};
     }));
     app.post(base+'/:id/commit',route(async(c:any,m:any,s:any,req:any)=>{
+        requireImportOwner(m);
         const {companyId}=z.object({companyId:id}).strict().parse(req.body);
         need(m,'invoice_import',companyId);
         await accountingImportLock(c,s);

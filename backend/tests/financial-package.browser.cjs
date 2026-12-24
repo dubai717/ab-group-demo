@@ -26,7 +26,7 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                     await scoped.locator('.fp-item-detail').waitFor();
                     assert.equal(await scoped.locator('[data-fp=item-edit]').count(),actor.permission==='ledger_item_edit'?1:0);
                     assert.equal(await scoped.locator('[data-fp=item-remove]').count(),actor.permission==='ledger_item_edit'?1:0);
-                    for(const [tab,control] of [['import','[data-ld-form=import-preview]'],
+                    for(const [tab,control] of [['collect','[data-ld=section-import]'],
                         ['vouchers','[name=signedEvidence]'],['deposits','[data-ld=deposit-confirm]']]){
                         const link=scoped.locator('.ld-navigation [data-id='+tab+']');
                         await link.click();
@@ -51,13 +51,11 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             if(path)fs.mkdirSync(path,{recursive:true});
             const customer=await p.evaluate(async id=>(await ABCentral.api('customers?limit=100')).rows.find(row=>row.id===id).fileNumber,f.customerId);
             const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
-            const picker=p.locator('#ld-import-type');
             for(const lang of ['ar','en']){
                 await p.evaluate(locale=>setLocale(locale),lang);
-                await tab('import');
-                assert.deepEqual(await picker.locator('input').evaluateAll(options=>options.map(x=>x.value)),
-                    ['invoice','receipt','voucher','deposit']);
-                await picker.locator('[value=receipt]').check();
+                await tab('collect');
+                await p.locator('[data-ld=section-import][data-id=receipt]').click();
+                assert.equal(await p.locator('.ld-navigation [data-id=import]').count(),0);
                 await p.locator('[data-ld=import-template][data-id=xlsx]').waitFor();
                 if(path)await p.locator('#ld-body').screenshot({path:path+'/type-'+lang+'.png'});
                 for(const format of ['csv','xlsx']){
@@ -80,11 +78,12 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                     ?['السجلات الصحيحة (1)','السجلات المكررة (1)','الأخطاء (1)']:['Valid records (1)','Duplicates (1)','Errors (1)']);
                 await preview.last().getByRole('cell',{name:/مرجع الفاتورة غير مطابق|Invoice reference does not match/}).waitFor();
                 if(path)await p.locator('#ld-body').screenshot({path:path+'/preview-'+lang+'.png'});
-                await picker.locator('[value=invoice]').check();
+                await tab('invoices');
+                await p.locator('[data-ld=section-import][data-id=invoice]').click();
                 assert.equal(await preview.count(),0);
             }
             assert.deepEqual(errors,[]);
-            console.log('PASS accounting import type chooser, CSV and Excel downloads, bilingual preview and row reasons.');
+            console.log('PASS owner-only section accounting import, CSV and Excel downloads, bilingual preview and row reasons.');
             return;
         }
         await require('./company-tax.browser.cjs')(p,f);

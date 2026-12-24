@@ -467,9 +467,7 @@ test('accounting imports retain legacy invoice mapping and use the original rece
         await f.req('POST','/api/users/'+importer.id+'/grants',{action,scope:{type:'company',id:f.co1},delegable:false});
     }
     await f.login(importer.username,importer.password);
-    const prepared=await upload('receipt',receipts+'\n');
-    assert.notEqual(prepared.id,receipt.id);
-    assert.equal(prepared.rows[0].error,undefined);
+    await f.req('POST','/api/ledger/accounting-imports',{type:'receipt',...payload(receipts+'\n')},403);
     await commit(receipt.id,f.co1,403);
     await f.login(f.username,f.password);
     await approve(f,['priority']);

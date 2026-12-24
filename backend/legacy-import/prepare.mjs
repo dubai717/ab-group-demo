@@ -10,7 +10,7 @@ export const sha = data => createHash('sha256').update(data).digest('hex');
 const chunkSize = 4 * 1024 * 1024;
 const maxTotal = 2 * 1024 ** 3;
 const repo = realpathSync(new URL('../../', import.meta.url));
-function safeValue(value) {
+export function safeValue(value) {
   if (value === undefined) throw new Error('Missing field value');
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -19,7 +19,7 @@ function safeValue(value) {
   if (Buffer.isBuffer(value)) return { $accessBinary: value.toString('base64') };
   throw new Error('Unsupported scalar type; export stopped without dropping it');
 }
-function format(data) {
+export function format(data) {
   if (!data?.length) return 'empty';
   if (data[0]===0xff && data[1]===0xd8 && data[2]===0xff) return 'jpeg';
   if (data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'png';

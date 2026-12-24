@@ -1,3 +1,4 @@
+import {LegacySourceIntake} from './legacy-source-intake.js';
 import {openRuntimePool} from '../deploy/training-runtime.js';
 import {startResearchJobs} from './group-agent-research-jobs.js';
 
@@ -37,11 +38,19 @@ const { auth, objects } = supabase(
   keys.secret,
   process.env.SUPABASE_BUCKET || "ab-private-test",
 );
+// A separately provisioned and access-controlled private persistent volume is
+// mandatory. Never silently use the existing Auth project's object bucket or /tmp.
+const legacyRoot=process.env.LEGACY_IMPORT_PRIVATE_ROOT;
+if(legacyRoot&&!local&&process.env.LEGACY_IMPORT_PRIVATE_VOLUME_APPROVED!=='true')throw Error('LEGACY_IMPORT_PRIVATE_VOLUME_NOT_APPROVED');
+const legacySourceIntake=legacyRoot?await LegacySourceIntake.open(legacyRoot,
+  local?'ab-group-local-legacy-source-v1':'ab-group-training-legacy-source-v1',
+  process.env.DATA_ENCRYPTION_KEY!,Number(process.env.LEGACY_IMPORT_MAX_BYTES||2*1024**3)):undefined;
 const resetEnabled=resetEnvironment(process.env);
 const resetStore=resetEnabled?remoteControl(process.env.SUPABASE_URL!,keys.secret,process.env.DATA_ENCRYPTION_KEY!):undefined;
 const resetWorker=resetStore&&process.env.RESET_WORKER_GITHUB_TOKEN?actionsGateway(pool,process.env.DATA_ENCRYPTION_KEY!,process.env.RESET_WORKER_GITHUB_TOKEN,resetStore):undefined;
 const app = await build({
   reportSchedules:true,
+  legacySourceIntake,
   pool,
   key: process.env.DATA_ENCRYPTION_KEY!,
   origin,

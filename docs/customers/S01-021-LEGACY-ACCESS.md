@@ -81,3 +81,80 @@ linked attachments, not unrelated tables or deleted/unlinked records.
 The local tool alone cannot expand the existing production workbench limits or
 allow staff to see the imported records. Do not use the existing general import
 screen for this entire legacy dataset.
+
+## Revision 2 — section-local, owner-only source intake (draft)
+
+Owner direction: do not create a new migration UI or general-purpose import
+module. Keep the existing import action in Customers and Vehicles and use
+individual actions in Invoices, Receipts (collection), Payment Vouchers and
+the existing deposit register. Shared implementation is internal only.
+Each register is to be initially imported once per independent environment,
+with multiple batches and resumption before final owner reconciliation.
+
+Implemented in this revision:
+
+- Owner-only authorization for current customer, vehicle and invoice/receipt/
+  voucher/deposit import routes, including the older synthetic paths, source
+  downloads and template/report endpoints. Check current owner identity before
+  generic request-dedup replay; delegated import permissions alone are insufficient.
+- Existing customer and vehicle action hidden from non-owners, and financial
+  import actions moved to their respective sections. Existing small import
+  workbench behavior retained for regression testing; it is not suitable for a
+  full historical migration.
+- Verified, resumable 4 MiB source transfer per register; bounded to 2 GiB or
+  an explicitly lower configured quota. Each part is SHA-256 checked, encrypted
+  with authenticated encryption and bound to tenant, owner, section, session,
+  file and index. Reject wrong, missing, conflicting or corrupt parts. File
+  bytes are streamed only to explicitly authorized downstream consumers;
+  sealed manifest is not a database commit. Resume re-checks previously sent
+  part hashes against the owner's selected file. No client localStorage.
+- An optional **explicitly private, persistent, encrypted-access volume**
+  (not ordinary Auth-project storage) must exist before the new API is enabled.
+  The deployment configuration is intentionally unset. The root must already
+  exist, have restrictive OS permissions (0700), and contain a scope file named
+  `scope` with the exact environment marker. Set `LEGACY_IMPORT_PRIVATE_ROOT`
+  only after independent destination, retention, disk-capacity and backup
+  review. Local scope is `ab-group-local-legacy-source-v1`; the protected
+  training runtime uses `ab-group-training-legacy-source-v1`. Staging additionally requires explicit
+  `LEGACY_IMPORT_PRIVATE_VOLUME_APPROVED=true` after this review. The default
+  is fail-closed. The application must not provision a storage resource or
+  enable a paid service automatically.
+- Local, read-only Access inspection for vehicle and financial source tables;
+  requires explicit original reference field, preserves text/leading zeros,
+  original amount/date/notes, linked attachment metadata and byte digests.
+  Source maximum 2 GiB; up to 10,000 media-bearing or 100,000 text-only rows
+  in the standalone reader. The listener never parses a whole large Access
+  file in an HTTP request. The local tool needs a sufficiently provisioned
+  private machine. The fixed 45-field customer schema is unchanged.
+
+Synthetic checks cover restart/resume, tampering, partial uploads, changed
+chunk content, tenant/section/owner isolation and the same chunk endpoint for
+large vehicle/customer and financial sources. Local tests do not establish
+storage capacity or PostgreSQL/browser end-to-end readiness for the real data.
+
+### Explicit remaining gates (do not merge or deploy as completed)
+
+- Connect sealed source to durable, bounded format-specific extraction and
+  owner preview, including large Access and XLSX / CSV. Store actual legacy
+  originals through a verified training-only restricted document path; an
+  encrypted source upload alone is not an imported customer or document.
+- Implement the group-scope, no-residence-company customer model, legacy
+  field/status/phone preservation and original document classification with
+  scanning / review. Do not pretend legacy status hints are canonical values.
+- Add vehicle source schema mapping once the real source is available;
+  validate old number, customer association, company, registration, original
+  documents, and prohibit any new financing or billing side effect.
+- For historical accounts, retain original reference, serial and accounting
+  dates and reconcile original balances and joins. Existing invoice import
+  derives issue date from today and receipt/voucher workflows can simulate or
+  create new money movements; they must not be used as assumed historic
+  postings without dedicated historical mapping and reconciliation.
+- Introduce a **separate, per-environment and per-register finalization marker**
+  only after all company datasets, accepted exceptions and reconciled records
+  have been verified. A sealed uploaded file or first completed batch is NOT
+  a finalization marker. Disallow new initial jobs after finalization, permit
+  secure read-only results; repair/reopen requires an independently approved
+  procedure. This finalization and source-to-register consumer remain open.
+- Run full synthetic DB and browser regression on protected CI, then obtain
+  owner deployment approval. Do not use real data in CI or import before an
+  independently verified private destination and dry run.
