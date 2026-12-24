@@ -401,14 +401,8 @@ jobs:
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
         run: |
-          node --input-type=module <<'NODE'
-          try {
-            const r=await fetch('https://api.render.com/v1/services/srv-dbkedmou01pc73de5fh0/env-vars?limit=100',{
-              headers:{authorization:'Bearer '+process.env.RENDER_API_KEY},redirect:'error',signal:AbortSignal.timeout(20000)
-            });
-            if(!r.ok||!(await r.json()).some(({envVar:v})=>v?.key==='TRAINING_IMPORT_STORAGE_SECRET'&&v.value?.trim()))throw Error();
-          } catch { console.error('STOP TRAINING_STORAGE_CONFIG_UNVERIFIED');process.exitCode=1; }
-          NODE
+          git show "$GITHUB_SHA:backend/deploy/training-storage.mjs" > backend/deploy/training-storage.mjs
+          node backend/deploy/training-storage.mjs
       - name: Verify encrypted backup, restore, rehearse and apply only training 044
         if: needs.policy.outputs.training_044 == 'true'
         env:
@@ -669,6 +663,16 @@ jobs:
             process.exitCode=1;
           }
           NODE
+      - name: Verify training storage integration before requesting owner approval
+        if: needs.policy.outputs.training_044 == 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          for file in training-storage.mjs training-storage.test.mjs; do
+            git show "$GITHUB_SHA:backend/deploy/$file" > "backend/deploy/$file"
+          done
+          env -u RENDER_API_KEY node --test backend/deploy/training-storage.test.mjs
+          node backend/deploy/training-storage.mjs --diagnose-237
       - name: Pin the candidate startup code before accessing the training credential
         run: |
           set -euo pipefail
