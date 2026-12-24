@@ -1,3 +1,5 @@
+import {recordBatch,ensureOpen} from './import-lifecycle.js';
+import {requireImportOwner} from './legacy-source-intake.js';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {z} from 'zod';
@@ -33,7 +35,12 @@ const optional=new Set(['vehicleNumber','plate','invoiceReference','receiptRefer
 
 export const originalReference=(input:string)=>input.normalize('NFKC').trim().toLowerCase();
 export const referenceKey=(company:string,type:NewType,source:string)=>'accounting-import:'+company+':'+type+':'+sha(originalReference(source));
+export async function historicalReference(c:any,company:string,type:AccountingType,source:string){
+    if(!(await c.query("select to_regclass('ab.initial_documents') ok")).rows[0].ok)return false;
+    return (await c.query('select 1 from ab.initial_documents where company_id=$1 and kind=$2 and reference_digest=$3',[company,type,sha(originalReference(source))])).rowCount===1;
+}
 export async function importedReference(c:any,company:string,type:NewType,source:string){
+    if(await historicalReference(c,company,type,source))return {historical:true};
     return (await c.query('select value from ab.settings where key=$1',[referenceKey(company,type,source)])).rows[0]?.value;
 }
 export async function accountingImportLock(c:any,s:any){
@@ -46,6 +53,7 @@ const publicRows=(rows:Row[])=>rows.map(({values,...row})=>row);
 export function registerAccountingImports(app:any,route:any,cipher:any,handle:Handler){
     const base='/api/ledger/accounting-imports';
     app.get(base+'/template',route(async(_c:any,m:any,_s:any,req:any)=>{
+        requireImportOwner(m);
         const d=z.object({companyId:id,type:accountingTypes,format}).strict().parse(req.query);
         need(m,'invoice_import',d.companyId);
         const keys=fields[d.type];
@@ -57,6 +65,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
             mime:d.format==='csv'?'text/csv;charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
     }));
     app.post(base,route(async(c:any,m:any,s:any,req:any)=>{
+        requireImportOwner(m);
         const d=z.object({companyId:id,type:z.enum(['receipt','voucher','deposit']),format,
             name:z.string().min(1).max(200),base64:z.string().min(4).max(7000000)}).strict().parse(req.body);
         need(m,'invoice_import',d.companyId);
@@ -103,6 +112,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         return {id:key,rows:publicRows(rows)};
     }));
     app.post(base+'/:id/commit',route(async(c:any,m:any,s:any,req:any)=>{
+        requireImportOwner(m);
         const {companyId}=z.object({companyId:id}).strict().parse(req.body);
         need(m,'invoice_import',companyId);
         await accountingImportLock(c,s);
@@ -112,6 +122,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         requireOk(Object.hasOwn(permission,type),404,'notFound');
         need(m,permission[type],companyId);
         if(batch.status==='Completed')return saved.result;
+        await ensureOpen(c,s,type);
         const result={created:[] as any[],duplicate:0,rejected:0,rows:[] as ReturnType<typeof publicRows>};
         for(const row of saved.rows as Row[]){
             let error=row.error;
@@ -137,6 +148,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         await c.query("update ab.finance_invoice_imports set status='Completed',payload_cipher=$2 where id=$1",
             [batch.id,cipher.seal({...saved,result})]);
         await event(c,cipher,s,companyId,batch.id,'accounting_import_committed',null,{type,created:result.created.length,duplicate:result.duplicate,rejected:result.rejected});
+        if(result.created.length)await recordBatch(c,s,type,batch.id);
         return result;
     }));
 }

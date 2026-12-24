@@ -1,3 +1,7 @@
+import {registerHistory} from './historical-import.js';
+import {registerPrepared} from './prepared-customers.js';
+import {ensureOpen,registerLifecycle} from './import-lifecycle.js';
+import {registerLegacySourceIntake,type LegacySourceIntake} from './legacy-source-intake.js';
 import {trainingOwner,inventory} from './training-cycle.js';
 import {canAttachSlip} from './deposit-control.js';
 import {registerReportConsent} from "./whatsapp-reports.js";
@@ -85,6 +89,7 @@ import {startReportSchedules} from './report-jobs.js';
 import {internalReviewTick,scheduleOperations} from './communication-operations.js';
 export interface Options {
   reportSchedules?:boolean;
+  legacySourceIntake?:LegacySourceIntake;
   communicationTransport?:Transport & {push?:BackgroundPush};
   communicationSandbox?: { tenant: string; actor: string; numberId: string; secret: string; verifyToken?:string; push?:BackgroundPush; emulator?:ReturnType<typeof cloudApi> };
   pool: Pool;
@@ -244,7 +249,21 @@ export async function build(options: Options) {
       if(req.body)req.body=normalizeContactPayload(req.body);
       return transaction(pool, s.tenant_id, s.user_id, async (c) => {
         // Personnel exports are never cached. Manual invoice replays recheck scope and read the invoice itself.
-        const key = /^\/api\/communication\/[a-f0-9-]+\/(translate|agent-preview)$/.test(req.url.split("?")[0]) || s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
+        const importPath=req.routeOptions.url||req.url;
+        const importEndpoint=/^\/api\/(?:legacy-source-intake|data-imports|customer-imports|vehicle-imports|ledger\/(?:invoice-imports|accounting-imports))(?:\/|\?|$)/.test(importPath);
+        if(importEndpoint){
+          const requester=(await c.query('select role_id,status from ab.users where tenant_id=$1 and id=$2',[s.tenant_id,s.user_id])).rows[0];
+          requireOk(requester?.role_id==='owner'&&requester.status==='Active'&&!s.viewAs&&!dashboardProjection,403,'ownerOnly');
+          if(req.method==='POST'&&!importPath.endsWith('/lifecycle')){
+            const segment=importPath.split('/')[2];
+            const kinds:Record<string,string>={'customer-imports':'customers','vehicle-imports':'vehicles'};
+            const kind=segment==='ledger'?(importPath.includes('/invoice-imports')?'invoice':
+              importPath.endsWith('/commit')?null:(req.body as any)?.type):
+              kinds[segment]||(req.params as any).kind||importPath.split('/')[3];
+            if(kind)await ensureOpen(c,s,kind);
+          }
+        }
+        const key = req.url.startsWith('/api/legacy-source-intake/') || /^\/api\/communication\/[a-f0-9-]+\/(translate|agent-preview)$/.test(req.url.split("?")[0]) || s.viewAs || dashboardProjection || req.method === "GET" || req.url.split("?")[0] === "/api/ledger/invoices/manual" || isReadOnlyPost(req.url.split("?")[0]) ? undefined : req.headers["idempotency-key"];
         const fingerprint = cipher.digest(
           req.method + req.url + JSON.stringify(req.body || null),
         );
@@ -294,6 +313,10 @@ export async function build(options: Options) {
   registerPermissionAdmin(app,call,cipher);registerSecurityRoles(app,call,cipher);
   registerFinance(app,call,cipher);
   (options as any).requestCreators={};
+  registerLegacySourceIntake(app,call,options.legacySourceIntake);
+  registerLifecycle(app,call,options.legacySourceIntake);
+  registerPrepared(app,call,options.legacySourceIntake,cipher);
+  registerHistory(app,call,options.legacySourceIntake,cipher);
   registerCustomers(app,call,cipher,options);
   registerCollectionFollowup(app,call,cipher);
   registerDocumentCenter(app,call,cipher,options);

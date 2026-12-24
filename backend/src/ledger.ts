@@ -1,3 +1,5 @@
+import {recordBatch} from './import-lifecycle.js';
+import {requireImportOwner} from './legacy-source-intake.js';
 import {investorNumbers,investorLabels,accountCode,investorCode} from './investor-numbers.js';
 import {trainingItems,referenceFor,itemNumber,referenceCode,importItem,restrictDocuments} from './training-items.js';
 import {investorManager} from './investors.js';
@@ -17,7 +19,7 @@ import {collectionTaskGrant} from './collector-access.js';
 import {canTrackCollections,collectionAccountsReady,closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
 import { postingItem,postingReady,approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
-import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
+import {registerAccountingImports, historicalReference, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
 import {registerReceivables,receivables} from './receivables.js';
@@ -2443,6 +2445,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return {ids:result.receipts.map((receipt:any)=>receipt.id),status:deferred?'Pending':'Cleared'};
     });
     app.post('/api/ledger/invoice-imports', route(async (c: any, m: any, s: any, req: any) => {
+        requireImportOwner(m);
         const d = z.object({ companyId: id, name: z.string().min(1).max(200), format: z.enum(['csv', 'xlsx']), base64: z.string().min(4).max(7000000), mapping: z.object({ sourceKey: text, customerNumber: text, vehicleNumber: z.string().max(100).default(''), plate: z.string().max(100).default(''), itemCode: text, amount: text, currency: text, dueOn: text }).strict() }).strict().parse(req.body);
         need(m, 'invoice_import', d.companyId);
         const bytes = Buffer.from(d.base64, 'base64');
@@ -2478,7 +2481,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
                 const parsed = invoiceSchema.parse({ companyId: d.companyId, customerId: cu.id, vehicleId: vid, itemId: it.id, issuedOn: today(), dueOn: value.dueOn, currency: value.currency, amount: value.amount, sourceKey: value.sourceKey });
                 const itemRow = await item(c, cipher, m, it.id, d.companyId);
                 requireOk(itemRow.data.invoice && itemRow.data.methods.includes('bulk'), 403, 'denied');
-                if (seen.has(value.sourceKey) || (await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [d.companyId, value.sourceKey])).rowCount)
+                if (seen.has(value.sourceKey) || await historicalReference(c,d.companyId,'invoice',value.sourceKey) || (await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [d.companyId, value.sourceKey])).rowCount)
                     error = 'duplicate';
                 seen.add(value.sourceKey);
                 rows.push({ line: n + 1, data: parsed, error });
@@ -2494,6 +2497,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
         return { id: key, rows, originalStoredEncrypted: true };
     }));
     app.post('/api/ledger/invoice-imports/:id/commit', route(async (c: any, m: any, s: any, req: any) => {
+        requireImportOwner(m);
         await accountingImportLock(c,s);
         const r = (await c.query('select * from ab.finance_invoice_imports where id=$1 for update', [id.parse(req.params.id)])).rows[0];
         requireOk(r?.status === 'Preview', 409, 'invalidTransition');
@@ -2510,7 +2514,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
                     result.rejected++;
                 continue;
             }
-            if ((await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [r.company_id, row.data.sourceKey])).rowCount) {
+            if (await historicalReference(c,r.company_id,'invoice',row.data.sourceKey)||(await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [r.company_id, row.data.sourceKey])).rowCount) {
                 result.duplicate++;
                 result.rows.push({line:row.line,reference:row.data.sourceKey,error:'duplicate'});
                 continue;
@@ -2525,11 +2529,12 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             }
             await c.query('release savepoint invoice_import_row');
         }
+        if(result.created.length)await recordBatch(c,s,'invoice',r.id);
         await c.query("update ab.finance_invoice_imports set status='Completed',payload_cipher=$2 where id=$1", [r.id,cipher.seal({...d,result})]);
         await event(c, cipher, s, r.company_id, r.id, 'invoice_import_committed', null, result);
         return result;
     }));
-    app.get('/api/ledger/invoice-imports/:id/source', route(async (c: any, m: any, s: any, req: any) => { const r = (await c.query('select * from ab.finance_invoice_imports where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'invoice_import', r.company_id); const d = cipher.open(r.payload_cipher); await event(c, cipher, s, r.company_id, r.id, 'invoice_import_source_read', null, { sourceHash: r.source_hash }); return { name: d.name, base64: d.originalBase64 }; }));
+    app.get('/api/ledger/invoice-imports/:id/source', route(async (c: any, m: any, s: any, req: any) => { requireImportOwner(m); const r = (await c.query('select * from ab.finance_invoice_imports where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(r, 404, 'notFound'); need(m, 'invoice_import', r.company_id); const d = cipher.open(r.payload_cipher); await event(c, cipher, s, r.company_id, r.id, 'invoice_import_source_read', null, { sourceHash: r.source_hash }); return { name: d.name, base64: d.originalBase64 }; }));
     app.get('/api/ledger/statements/:id', route(async (c: any, m: any, s: any, req: any) => { const st = (await c.query('select * from ab.finance_statements where id=$1', [id.parse(req.params.id)])).rows[0]; requireOk(st, 404, 'notFound'); need(m, 'reconcile', st.company_id); requireOk(financeRight(m,'finance_sensitive',st.company_id)); const lines = (await c.query('select * from ab.finance_statement_lines where statement_id=$1 order by line_no', [st.id])).rows; const charges = st.card_id ? (await c.query('select ch.* from ab.finance_card_charges ch where ch.card_id=$1 and ch.paid_on between $2 and $3', [st.card_id, st.period_from, st.period_to])).rows : []; const matches = st.card_id ? (await c.query('select line_id,charge_id,voucher_id from ab.finance_card_matches where statement_id=$1', [st.id])).rows : []; const entries = st.bank_account_id ? (await c.query("select e.*,coalesce(o.effective_on,j.effective_on)effective_on from ab.finance_entries e left join ab.finance_operations o on o.id=e.operation_id left join ab.finance_journals j on j.id=e.journal_id where e.bank_account_id=$1 and(o.status='Approved'or j.status='Posted')and coalesce(o.effective_on,j.effective_on)between $2 and $3", [st.bank_account_id, st.period_from, st.period_to])).rows : []; const paymentVouchers = st.card_id ? (await c.query("select v.id,v.company_id,v.amount,o.effective_on from ab.finance_vouchers v join ab.finance_card_settlements x on x.voucher_id=v.id join ab.finance_operations o on o.id=v.operation_id where x.card_id=$1 and v.status='Paid'and o.effective_on between $2 and $3", [st.card_id, st.period_from, st.period_to])).rows.filter((x: any) => financeRight(m, 'ledger_view', x.company_id)) : []; const hidden=await hiddenFinancialSources(c,m,[st.company_id],cipher);requireOk(![...entries,...charges,...paymentVouchers].some((r:any)=>[r.id,r.operation_id,r.journal_id].some(id=>hidden.has(id))),403,'denied');return { statement: st, lines, entries, paymentVouchers, charges: charges.map((x: any) => ({ ...x, payload_cipher: undefined })), matches, ocr: false, manualReviewAvailable: true }; }));
     async function closeReview(c: any, co: string, month: string) {
         const end = new Date(month + 'T00:00:00Z');

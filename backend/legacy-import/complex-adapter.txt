@@ -1,0 +1,56 @@
+// Adapted from mdb-reader 3.2.0 data/complex/index.js (MIT, Andi Pätzold).
+// See dependency LICENSE. Local standalone adapter; no changes to the server parser.
+import { inflateSync } from 'node:zlib';
+import { Table } from '../../Table.js';
+import { ColumnTypes } from '../../types.js';
+import { resolveFlatTableForComplexColumn } from './utils.js';
+
+const fields = new Set(['FileName','FileType','FileData','FileURL','FileTimeStamp','FileFlags']);
+const cache = new WeakMap();
+const maxDocument = 128 * 1024 * 1024;
+function decode(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) throw new Error('Invalid wrapper');
+  const type = buffer.readInt32LE(0), end = buffer.readInt32LE(4);
+  if (end < 4 || end > maxDocument) throw new Error('Invalid wrapper size');
+  let content = buffer.subarray(8);
+  if (type === 1) content = inflateSync(content, {maxOutputLength: maxDocument});
+  else if (type !== 0) throw new Error('Unsupported wrapper');
+  if (content.length < 4) throw new Error('Invalid header');
+  const start = content.readInt32LE(0);
+  // The pinned upstream reader bounds the declared end by the content length.
+  // Refuse inconsistent lengths instead of silently truncating an attachment.
+  if (start < 4 || start >= end || end > content.length) throw new Error('Inconsistent attachment length');
+  return content.subarray(start, end);
+}
+export function readComplex(buffer, column, database) {
+  if (!column.complex) throw new Error('Invalid complex column');
+  const fk = buffer.readInt32LE(0);
+  if (fk <= 0) throw new Error('Invalid attachment reference');
+  let tables = cache.get(database);
+  if (!tables) cache.set(database, tables = new Map());
+  const key = column.complex.tableDefinitionPage + ':' + column.complex.typeId;
+  if (!tables.has(key)) {
+    const { tableName, firstPage } = resolveFlatTableForComplexColumn(database, column);
+    const flat = new Table(tableName, database, firstPage);
+    const fkColumns = flat.getColumns().filter(c => c.type === ColumnTypes.Long && !c.autoLong && !fields.has(c.name));
+    if (fkColumns.length !== 1) throw new Error('Ambiguous attachment reference');
+    const grouped = new Map();
+    const records = flat.getData({rowLimit: 20001});
+    if (records.length > 20000) throw new Error('Attachment count limit exceeded');
+    for (const row of records) {
+      const ref = row[fkColumns[0].name];
+      const list = grouped.get(ref) ?? [];
+      list.push(row);
+      grouped.set(ref, list);
+    }
+    tables.set(key, grouped);
+  }
+  return (tables.get(key).get(fk) ?? []).map(row => {
+    const entry = { name: row.FileName, type: row.FileType, url: row.FileURL, timestamp: row.FileTimeStamp, flags: row.FileFlags };
+    // Include all attachment table fields other than the byte payload.
+    entry.rawMetadata = Object.fromEntries(Object.entries(row).filter(([name]) => name !== 'FileData'));
+    if (row.FileData == null) return { ...entry, data: null, extraction: 'missing' };
+    try { return { ...entry, data: decode(row.FileData), extraction: 'decoded' }; }
+    catch { return { ...entry, data: row.FileData, extraction: 'unresolved-wrapper' }; }
+  });
+}

@@ -125,3 +125,14 @@ export function communicationReviewMigration(root='.'){
  need(envelope,'COMMUNICATION_REVIEW_TRANSACTION_ENVELOPE');
  return {name:path.split('/').at(-1),path,sha256,tables:[],sql:envelope[1]};
 }
+
+const initialImportPath='supabase/proposed/044_initial_import.sql';
+export const initialImportName=initialImportPath.split('/').at(-1);
+export function initialImportMigration(root='.'){
+ const sha256='581a31c941857b1c89215374614cb6a4d347fa8957efc49283ea79ae1cd7c602';
+ const body=readFileSync(root+'/'+initialImportPath,'utf8');
+ need(createHash('sha256').update(body).digest('hex')===sha256,'INITIAL_IMPORT_SQL_HASH');
+ const envelope=/^-- [^\n]+\nBEGIN;\n([\s\S]+)\nCOMMIT;\n$/.exec(body);
+ need(envelope,'INITIAL_IMPORT_TRANSACTION_ENVELOPE');
+ return {name:initialImportName,path:initialImportPath,sha256,tables:['initial_sources','initial_documents'],sql:envelope[1]};
+}

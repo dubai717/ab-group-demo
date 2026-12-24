@@ -1,7 +1,7 @@
 /* Central financial UI. Drafts are memory-only; saving is acknowledged only by server commit. */
 (function (root) {
     'use strict';
-    let preferencesLoaded = false;
+    let preferencesLoaded = false, importPanelKind=null, importSourceStatus=null;
     let cap = null, book = null, co = '', tab = 'dashboard', actor = '', epoch = 0, busy = false, notice = '', customers = [], vehicles = [], docs = [], bills = [], report = null, preview = null, selected = '', drafts = {}, context = null, importJob = null, importType = 'invoice';
     const invoiceDrafts = new Map();
     const manual = () => { if (!invoiceDrafts.has(co)) invoiceDrafts.set(co, {}); return invoiceDrafts.get(co); };
@@ -13,7 +13,7 @@
         { titles: ['الفوترة', 'Billing'], tabs: ['invoices', 'collect', 'work', 'vouchers', 'custody', 'deposits', 'intercompany'] },
         { titles: ['الرقابة', 'Control'], tabs: ['dashboard', 'funds', 'cards', 'reconciliation', 'closing'] },
         { titles: ['التقارير', 'Reports'], tabs: ['reports', 'receivables', 'cost-centres', 'documents'] },
-        { titles: ['الإعدادات المحاسبية', 'Accounting settings'], tabs: ['setup', 'journals', 'taxes', 'priorities', 'import'] },
+        { titles: ['الإعدادات المحاسبية', 'Accounting settings'], tabs: ['setup', 'journals', 'taxes', 'priorities'] },
     ];
 
     const words = {line:['السطر','Row'], reference:['المرجع الأصلي','Original reference'], reason:['السبب','Reason'],cost_centre_id:['مرجع مركز التكلفة','Cost centre reference'],cost_centre_name_ar:['مركز التكلفة بالعربية','Arabic cost centre'],cost_centre_name_en:['مركز التكلفة بالإنجليزية','English cost centre'],income:['الإيرادات','Income'],expense:['المصروفات','Expenses'],net:['الصافي','Net'],company_id:['الشركة','Company'], id: ['المرجع', 'Reference'], invoiceNumber: ['رقم الفاتورة', 'Invoice number'], receipt_number: ['رقم السند', 'Receipt number'], number: ['الرقم', 'Number'], amount: ['المبلغ', 'Amount'], paid: ['المحصل', 'Paid'], outstanding: ['المستحق', 'Outstanding'], status: ['الحالة', 'Status'], currency: ['العملة', 'Currency'], kind: ['النوع', 'Type'], name: ['الاسم', 'Name'], name_ar: ['الاسم العربي', 'Arabic name'], name_en: ['الاسم الإنجليزي', 'English name'], code: ['الرمز', 'Code'], balance: ['الرصيد', 'Balance'], refill: ['التغذية المطلوبة', 'Refill required'], actual: ['المستلم فعلياً', 'Actually received'], debit: ['مدين', 'Debit'], credit: ['دائن', 'Credit'], net: ['الصافي', 'Net'], company_id: ['الشركة', 'Company'], holder_id: ['الموظف', 'Employee'], dueOn: ['الاستحقاق', 'Due date'], last_four: ['آخر أربعة أرقام', 'Last four'], payment_state: ['حالة التحصيل', 'Collection state'], Active: ['نشط', 'Active'], Pending: ['معلق', 'Pending'], Approved: ['معتمد', 'Approved'], Paid: ['مسدد', 'Paid'], Review: ['للمراجعة', 'Review'], Cleared: ['محصل فعلياً', 'Cleared'], Returned: ['مرتجع', 'Returned'], Partial: ['مسدد جزئياً', 'Partial'], Unpaid: ['غير مسدد', 'Unpaid'], Posted: ['مرحل', 'Posted'], Draft: ['مسودة', 'Draft'], Cancelled: ['ملغى', 'Cancelled'], Corrected: ['مصحح', 'Corrected'] };
@@ -159,7 +159,7 @@
                 if (!context && preserveTab!==true && cap.companies.some(c => c.id === p.companyId)) {
                     co = p.companyId;
                     if (labels[p.tab])
-                        tab = ['compliance','entitlements'].includes(p.tab)?'setup':p.tab;
+                        tab = p.tab==='import'?'invoices':['compliance','entitlements'].includes(p.tab)?'setup':p.tab;
                 }
             }
             if (!co || !cap.companies.some(c => c.id === co))
@@ -204,7 +204,7 @@
             }
         }
     }
-    function reset() { workVehicle='';workCustomer='';workData=null;workParties=[]; pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
+    function reset() { importPanelKind=null;importSourceStatus=null;workVehicle='';workCustomer='';workData=null;workParties=[]; pvCompanies=null; handoverAttempts.clear(); collectionScreens.clear(); invoiceDrafts.clear(); ReceivablesUI.reset();FinancialPackageUI.reset();epoch++; preferencesLoaded = false; cap = book = null; co = ''; actor = ''; busy = false; customers = []; vehicles = []; docs = []; bills = []; report = preview = importJob = context = null; importType='invoice'; drafts = {}; notice = ''; tab = 'dashboard'; }
     const packageContext=()=>({workTaxSetup,co,book,api,refresh,customers,vehicles,docs,scope:registerScope(),company:cap?.companies?.find(r=>r.id===co)});
     function depositValues(heads,rows){
         return rows.map(row=>'<dl class="deposit-values">'+row.map((value,i)=>
@@ -654,18 +654,19 @@
         }
         return message(error);
     }
-    function accountingImportPanel(){
-        if(!allowed('invoice_import'))return '<p>'+e(message('denied'))+'</p>';
+    function accountingImportPanel(sectionOnly=false){
+        if(ABCentral.actor?.roleId!=='owner'||ABCentral.viewAs||!allowed('invoice_import'))return '<p>'+e(message('denied'))+'</p>';
         const choose=`<fieldset id="ld-import-type" class="ld-import-types">
             <legend>${t('نوع المستند','Document type')}</legend>
             ${Object.entries(importTypes).map(([id,names])=>`<label><input type="radio" name="accountingImportType" value="${id}"
                 ${id===importType?'checked':''}> ${e(t(...names))}</label>`).join('')}
             </fieldset><div class="fw-actions">${btn('import-template',t('قالب Excel','Excel template'),'xlsx')}
                 ${btn('import-template',t('قالب CSV','CSV template'),'csv')}</div>`;
-        const fields=[f('file','ملف CSV أو Excel','CSV or Excel file','file')];
+        const fields=[f('file','ملف Access أو CSV أو Excel','Access, CSV or Excel file','file')];
         if(importType==='invoice')fields.push(...importFields.map(k=>f(k,label(k),k,'text',k,null,!['vehicleNumber','plate'].includes(k))));
+        const controls=sectionOnly?'<div class="fw-actions">'+btn('import-template',t('قالب Excel','Excel template'),'xlsx')+btn('import-template',t('قالب CSV','CSV template'),'csv')+(importSourceStatus?btn('import-cancel-source',t('إلغاء ملف المصدر المحفوظ','Cancel staged source')):'')+'</div>':choose;
         const upload=form('import-preview',t('رفع الملف ومعاينته','Upload and preview'),fields,t('معاينة','Preview'),'invoice_import');
-        if(!importJob)return choose+upload;
+        if(!importJob)return controls+upload;
         const changed=new Map((importJob.result?.rows||[]).map(row=>[row.line,row]));
         const rows=importJob.rows.map(r=>({...r,...changed.get(r.line)}));
         const groups=[
@@ -681,7 +682,7 @@
                     reason:r.error?importRowReason(r.error):t('صالح','Valid')})),
                     ['line','reference','amount','reason'])+'</section>';
         }).join('');
-        return choose+upload+preview+(importJob.completed
+        return controls+upload+preview+(importJob.completed
             ?'<p>'+e(t('الدفعة معتمدة','Batch completed'))+'</p>'
             :rows.some(r=>!r.error)&&allowed(importRights[importType])?btn('import-commit',t('اعتماد السجلات الصحيحة','Commit valid records')):'');
     }
@@ -828,7 +829,7 @@
     function setup() { const a = defs(), charts = accountOptions(); return groupSetup(a)+form('config-bank',t('بنك الإيداع لهذه الشركة','Deposit bank for this company'),[
         f('depositBankAccountId','حساب الإيداع المعتمد (اختياري)','Approved deposit account (optional)','select',book.config.depositBankAccountId||'',book.banks,false)
     ],t('حفظ بنك الشركة','Save company bank'),'configure')+form('account', t('حساب عام للمجموعة أو حساب خاص للشركة', 'Group account or company-specific account'), [...(ABCentral.actor.roleId==='owner'?[f('scope','نطاق الحساب','Account scope','select','group',[{id:'group',name:t('المجموعة','Group')},{id:'company',name:t('الشركة فقط','Company only')}])]:[]),f('code', 'الرمز', 'Code'), f('nameAr', 'الاسم العربي', 'Arabic name'), f('nameEn', 'الاسم الإنجليزي', 'English name'), f('kind', 'الطبيعة', 'Nature', 'select', 'asset', choice(['asset', 'liability', 'equity', 'income', 'expense'])), f('parentId', 'حساب رئيسي (اختياري)', 'Parent (optional)', 'select', '', a, false), f('currency', 'العملة', 'Currency', 'text', 'AED'), f('bankAccountId', 'ربط حساب بنكي (اختياري)', 'Map existing bank (optional)', 'select', '', book.banks, false), f('eliminate', 'حساب متبادل بين الشركات', 'Intercompany elimination account', 'checkbox', false)], undefined, 'account_manage') + form('config', t('استثناء العهدة والتقويم للشركة', 'Company custody and calendar exception'), [f('currency', 'العملة', 'Currency', 'text', 'AED'), f('custodyAccountId', 'حساب عهدة النقد', 'Cash custody account', 'select', book.config.custodyAccountId || '', charts), f('chequeTransitAccountId', 'حساب الشيكات قيد التحصيل', 'Cheque transit account', 'select', book.config.chequeTransitAccountId || '', charts), f('customerCreditAccountId', 'أمانات وأرصدة العملاء الدائنة', 'Customer credit/liability', 'select', book.config.customerCreditAccountId || '', charts), f('automaticFinanceJobs', 'تمكين الجدولة للشركة بعد تفعيل عامل الخادم', 'Enable company scheduling after server worker activation', 'checkbox', book.config.automaticFinanceJobs || false), f('depositDays', 'مهلة الإيداع بأيام العمل', 'Deposit working days', 'number', book.config.depositDays || 1), f('workdays','أيام العمل (0 الأحد إلى 6 السبت)','Workdays (0 Sunday to 6 Saturday)','text',(book.config.workdays||[1,2,3,4,5]).join(',')), f('holidays', 'العطلات: تاريخ واحد في كل سطر', 'Holidays: one date per line', 'textarea', (book.config.holidays || []).join('\n'), null, false)], undefined, 'configure'); }
-    const canOpen = (key, has = allowed) => (key!=='work'||book?.workAllowed!==false)&&L.canOpen(key,has);
+    const canOpen = (key, has = allowed) => (key!=='import'||ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs)&&(key!=='work'||book?.workAllowed!==false)&&L.canOpen(key,has);
     function renderNavigation() {
         return `<nav class="ld-navigation" dir="${getLocale() === 'ar' ? 'rtl' : 'ltr'}" aria-label="${t('أقسام الإدارة المالية', 'Financial management sections')}">
             ${navigationGroups.map(({ titles, tabs }) => ({titles,tabs:tabs.filter(key=>canOpen(key))}))
@@ -855,7 +856,9 @@
             return `<section class="content-panel"><h2>${t('الإدارة المالية', 'Financial management')}</h2><p>${message('ledgerSchemaPending')}</p></section>`;
         if (!book)
             return `<section class="content-panel"><p role="alert">${e(notice || t('لا توجد شركة مفوضة', 'No authorized company'))}</p></section>`;
-        const registerContent=body();return `<section class="content-panel ld-section"><h2>${t('الإدارة المالية والتحصيل والخزينة', 'Finance, collections and treasury')}</h2><div class="fw-actions" ${tab==='work'?'hidden':''}><label>${t('الشركة القانونية', 'Legal company')}<select class="input" id="ld-company">${opts(cap.companies.map(company=>({...company,name:[t(company.arabicName||company.englishName,company.englishName||company.arabicName),company.tradeLicenseNumber].filter(Boolean).join(' — ')})), co)}</select></label>${btn('reload', t('تحديث', 'Refresh'))}</div>${renderNavigation()}<p id="ld-notice" role="status" aria-live="polite">${e(notice)}</p>${registerContent.includes('data-ft-table')?FinancialTables.search(registerScope()):''}<div id="ld-body">${registerContent}</div><div id="ld-dialog"></div></section>`;
+        const sectionType=({invoices:'invoice',collect:'receipt',vouchers:'voucher',deposits:'deposit'})[tab];
+        const ownerImport=sectionType&&ABCentral.actor?.roleId==='owner'&&!ABCentral.viewAs&&allowed('invoice_import');
+        const registerContent=(ownerImport?'<div class="fw-actions">'+btn('section-import',importPanelKind===sectionType?t('إغلاق الاستيراد','Close import'):t('استيراد البيانات','Import data'),sectionType)+'</div>':'')+(ownerImport&&importPanelKind===sectionType?accountingImportPanel(true):'')+body();return `<section class="content-panel ld-section"><h2>${t('الإدارة المالية والتحصيل والخزينة', 'Finance, collections and treasury')}</h2><div class="fw-actions" ${tab==='work'?'hidden':''}><label>${t('الشركة القانونية', 'Legal company')}<select class="input" id="ld-company">${opts(cap.companies.map(company=>({...company,name:[t(company.arabicName||company.englishName,company.englishName||company.arabicName),company.tradeLicenseNumber].filter(Boolean).join(' — ')})), co)}</select></label>${btn('reload', t('تحديث', 'Refresh'))}</div>${renderNavigation()}<p id="ld-notice" role="status" aria-live="polite">${e(notice)}</p>${registerContent.includes('data-ft-table')?FinancialTables.search(registerScope()):''}<div id="ld-body">${registerContent}</div><div id="ld-dialog"></div></section>`;
     }
     function dialog(title, key, fields, extra = '') { document.querySelector('#ld-dialog').innerHTML = '<h3>' + e(title) + '</h3>' + form(key, title, fields, undefined, null, extra).replace('<details class="ld-form-section"', '<details open class="ld-form-section"'); bindForms(); document.querySelector('#ld-dialog').scrollIntoView({ block: 'nearest' }); }
     const serialize = form => {
@@ -1103,8 +1106,14 @@
         if (key === 'import-preview') {
             const company=co,type=importType;
             const file = fd.get('file');
-            if (!file || !file.size || file.size > 5e6)
-                throw Error('invalidFile');
+            if (!file || !file.size)throw Error('invalidFile');
+            if(ABCentral.actor?.roleId!=='owner'||ABCentral.viewAs)throw Error('ownerOnly');
+            if(file.size>5e6||/\.(mdb|accdb)$/i.test(file.name)){
+                importSourceStatus=await DataImportUI.uploadLargeSource(type,[file],(done,total)=>{form.querySelector('[role=status]')?.replaceChildren(t('الرفع: ','Upload: ')+Math.floor(done/total*100)+'%');});
+                if(company!==co||type!==importType)return;
+                notice=t('اكتمل رفع المصدر فقط. لم تتم معاينة السجلات أو ترحيلها.','Source upload complete only. Records have not been previewed or posted.');
+                render();return;
+            }
             const bytes = new Uint8Array(await file.arrayBuffer());
             let raw = '';
             for (const b of bytes)
@@ -2050,7 +2059,20 @@
                     showAgentInvoice(row,key,button);
                     return;
                 }
+                if(action==='section-import'){
+                    if(ABCentral.actor?.roleId!=='owner'||ABCentral.viewAs||!allowed('invoice_import'))throw Error('ownerOnly');
+                    if(importPanelKind===key){importPanelKind=null;render();return;}
+                    importPanelKind=importType=key;importJob=null;importSourceStatus=null;delete drafts['import-preview'];
+                    const status=await DataImportUI.sourceStatus(key);if(importPanelKind===key)importSourceStatus=status.upload;
+                    render();return;
+                }
+                if(action==='import-cancel-source'){
+                    if(importSourceStatus&&confirm(t('إلغاء ملف المصدر المحفوظ؟','Cancel staged source?'))){
+                       await DataImportUI.cancelSource(importType,importSourceStatus.id);importSourceStatus=null;notice='';render();
+                    }return;
+                }
                 if (action === 'tab') {
+                    importPanelKind=null;importJob=null;importSourceStatus=null;
                     if(!canOpen(key))return;
                     if(key==='setup')FinancialPackageUI.clearItemSelection();
                     tab = key;
@@ -2302,6 +2324,11 @@
             } finally {FinancialTables.bind(document.querySelector('.ld-section'),bindRegisterActions);}
         });FinancialPackageUI.bind(packageContext());}
  function bind() {
+        if(importPanelKind&&document.querySelector('[data-ld-form=import-preview]'))
+        {
+            DataImportUI.bindHistory(document.querySelector('#ld-body'),importPanelKind,co,importSourceStatus);
+            DataImportUI.bindLifecycle(document.querySelector('#ld-body'),importPanelKind);
+        }
         if (app.state.currentPage !== 'financialManagement')
             return;
         document.querySelectorAll('[data-pv-company]').forEach(box=>box.onchange=()=>{
@@ -2319,7 +2346,7 @@
         });
         document.getElementById('ld-company')?.addEventListener('change', async (ev) => {
             if(manual().values&&!manual().uncertain&&!manual().saving)delete manual().values.vehicleId;
-            workVehicle='';workCustomer='';workData=null;epoch++; busy = false; co = ev.target.value; importJob=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
+            workVehicle='';workCustomer='';workData=null;epoch++; busy = false; co = ev.target.value; importJob=null;importPanelKind=null;importSourceStatus=null; context = null; report = null; preview = null; drafts = {}; bills = []; await refresh(); });
         FinancialTables.bind(document.querySelector(".ld-section"),bindRegisterActions);
         bindForms();
         if(tab==='work')bindWork();

@@ -19,19 +19,37 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                     const page=await scoped.goto(origin);
                     assert.equal(page.status(),200,'synthetic scoped catalogue page');
                     await scoped.locator('[data-page=financialManagement]').click();
-                    await scoped.locator('.ld-navigation [data-id=setup]').click();
-                    await scoped.locator('.fp-item-register').waitFor();
-                    assert.equal(await scoped.locator('[data-fp=new-item]').count(),actor.permission==='ledger_item_create'?1:0);
-                    await scoped.locator('[data-fp-open="'+f.scopedItemId+'"]').locator('xpath=ancestor::tr').locator('td').first().click();
-                    await scoped.locator('.fp-item-detail').waitFor();
-                    assert.equal(await scoped.locator('[data-fp=item-edit]').count(),actor.permission==='ledger_item_edit'?1:0);
-                    assert.equal(await scoped.locator('[data-fp=item-remove]').count(),actor.permission==='ledger_item_edit'?1:0);
-                    for(const [tab,control] of [['import','[data-ld-form=import-preview]'],
+                    await scoped.locator('.ld-navigation').waitFor();
+                    if(!actor.permission){
+                        // Ledger view permits a catalogue read but not entry to account setup.
+                        assert.equal(await scoped.locator('.ld-navigation [data-id=setup]').count(),0);
+                        const workbench=await scoped.evaluate(id=>ABCentral.api('ledger/workbench?companyId='+id),f.companyId);
+                        const item=workbench.finance_items.find(x=>x.id===f.scopedItemId);
+                        assert(item&&!item.canEdit);
+                        assert.equal(await scoped.locator('[data-fp=new-item],[data-fp=item-edit],[data-fp=item-remove]').count(),0);
+                    }else{
+                        await scoped.locator('.ld-navigation [data-id=setup]').click();
+                        await scoped.locator('.fp-item-register').waitFor();
+                        assert.equal(await scoped.locator('[data-fp=new-item]').count(),actor.permission==='ledger_item_create'?1:0);
+                        await scoped.locator('[data-fp-open="'+f.scopedItemId+'"]').locator('xpath=ancestor::tr').locator('td').first().click();
+                        await scoped.locator('.fp-item-detail').waitFor();
+                        assert.equal(await scoped.locator('[data-fp=item-edit]').count(),actor.permission==='ledger_item_edit'?1:0);
+                        assert.equal(await scoped.locator('[data-fp=item-remove]').count(),actor.permission==='ledger_item_edit'?1:0);
+                    }
+                    for(const [tab,control] of [['invoices','[data-ld=section-import]'],['collect','[data-ld=section-import]'],
                         ['vouchers','[name=signedEvidence]'],['deposits','[data-ld=deposit-confirm]']]){
                         const link=scoped.locator('.ld-navigation [data-id='+tab+']');
+                        if(tab==='vouchers'){
+                            assert.equal(await link.count(),0);
+                            assert.equal(await scoped.locator(control).count(),0);
+                            const denied=await scoped.request.get(origin+'/api/ledger/vouchers/register?companyId='+f.companyId,{headers:{origin,'x-ab-request':'1'}});
+                            assert.equal(denied.status(),403);
+                            continue;
+                        }
                         await link.click();
                         await scoped.locator('.ld-navigation [data-id='+tab+'][aria-current=true]').waitFor();
                         assert.equal(await scoped.locator(control).count(),0);
+                        assert.equal(await scoped.locator('[data-ld=section-import]').count(),0);
                     }
                 }finally{await scoped.close();}
             }
@@ -51,13 +69,11 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             if(path)fs.mkdirSync(path,{recursive:true});
             const customer=await p.evaluate(async id=>(await ABCentral.api('customers?limit=100')).rows.find(row=>row.id===id).fileNumber,f.customerId);
             const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date());
-            const picker=p.locator('#ld-import-type');
             for(const lang of ['ar','en']){
                 await p.evaluate(locale=>setLocale(locale),lang);
-                await tab('import');
-                assert.deepEqual(await picker.locator('input').evaluateAll(options=>options.map(x=>x.value)),
-                    ['invoice','receipt','voucher','deposit']);
-                await picker.locator('[value=receipt]').check();
+                await tab('collect');
+                await p.locator('[data-ld=section-import][data-id=receipt]').click();
+                assert.equal(await p.locator('.ld-navigation [data-id=import]').count(),0);
                 await p.locator('[data-ld=import-template][data-id=xlsx]').waitFor();
                 if(path)await p.locator('#ld-body').screenshot({path:path+'/type-'+lang+'.png'});
                 for(const format of ['csv','xlsx']){
@@ -80,11 +96,12 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                     ?['السجلات الصحيحة (1)','السجلات المكررة (1)','الأخطاء (1)']:['Valid records (1)','Duplicates (1)','Errors (1)']);
                 await preview.last().getByRole('cell',{name:/مرجع الفاتورة غير مطابق|Invoice reference does not match/}).waitFor();
                 if(path)await p.locator('#ld-body').screenshot({path:path+'/preview-'+lang+'.png'});
-                await picker.locator('[value=invoice]').check();
+                await tab('invoices');
+                await p.locator('[data-ld=section-import][data-id=invoice]').click();
                 assert.equal(await preview.count(),0);
             }
             assert.deepEqual(errors,[]);
-            console.log('PASS accounting import type chooser, CSV and Excel downloads, bilingual preview and row reasons.');
+            console.log('PASS owner-only section accounting import, CSV and Excel downloads, bilingual preview and row reasons.');
             return;
         }
         await require('./company-tax.browser.cjs')(p,f);
@@ -252,12 +269,25 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
             'invoices collect work vouchers custody deposits intercompany',
             'dashboard funds cards reconciliation closing',
             'reports receivables cost-centres documents',
-            'setup journals taxes priorities import',
+            'setup journals taxes priorities',
         ];
         for (const id of expectedGroups.flatMap(group => group.split(' '))) {
             await tab(id);
             await navigation.locator('[aria-current=true][data-id="' + id + '"]').waitFor();
             await p.locator('#ld-body').waitFor();
+            assert.equal(await navigation.locator('[data-id=import]').count(),0);
+            const section={invoices:'invoice',collect:'receipt',vouchers:'voucher',deposits:'deposit'}[id];
+            const trigger=p.locator('#ld-body [data-ld=section-import]');
+            if(section){
+                await trigger.waitFor();
+                assert.equal(await trigger.getAttribute('data-id'),section);
+                await trigger.click();
+                await p.locator('details:has([data-ld-form=import-preview]) > summary').click();
+                await p.locator('[data-ld-form=import-preview]').waitFor();
+                assert.equal(await p.locator('#ld-import-type').count(),0);
+                await trigger.click();
+                await p.locator('[data-ld-form=import-preview]').waitFor({state:'detached'});
+            }else assert.equal(await trigger.count(),0);
         }
         const headings = {
             ar: ['الفوترة', 'الرقابة', 'التقارير', 'الإعدادات المحاسبية'],
