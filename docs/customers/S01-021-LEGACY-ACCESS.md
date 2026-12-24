@@ -202,3 +202,16 @@ not a readiness declaration. The real storage/DB integration, protected
 schema change for unassigned customers, canonical financial mapping,
 single-initial-import finalization, independent security review and protected
 deployment remain blocking requirements.
+
+Revision 4 adds a local, non-committing customer field projection for the
+known Access schema. Preserve every source value and old number, recognize
+confirmed legacy spelling variants of owner/driver and ended/active status,
+keep other types/statuses unclassified rather than fabricate a default,
+treat explicit source nil/none residence placeholders as no residence
+company (raw value retained), and never assign an operating company. Keep
+legacy phones unverified, exact spelling of genuine residence names,
+ambiguous date strings for review, source document/link references, and
+salary/financial source values without accounting effects. This is a
+candidate mapping, not a canonical customer payload or an approval to
+commit. The nullable operating-company, unknown status/type, blank-name and
+document authorization model must be completed and independently tested.
