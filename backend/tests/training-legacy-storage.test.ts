@@ -152,3 +152,40 @@ test('four company-bound historical registers preserve original links, dates and
   }
  }finally{await f.close();}
 });
+
+import {build} from '../src/app.js';
+test('owner HTTP login through resumable vehicle upload, preview, commit, register, scope and closure',async()=>{
+ const f=await personnelFixture(),transport=fake(),tenant=f.org.tenant;
+ const origin='http://127.0.0.1:3100';
+ const store=LegacySourceIntake.training(await TrainingLegacyStorage.open(transport.config,transport.request),f.secret.key,20*1024**2);
+ const app=await build({legacySourceIntake:store,pool:f.runtime,key:f.secret.key,origin,secureCookies:false,auth:f.auth,objects:f.objects});
+ try{
+  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[tenant,{cycle:randomUUID()}]);
+  await f.admin.query(initialImportMigration().sql);
+  const login=await app.inject({method:'POST',url:'/api/login',payload:{username:f.username,password:f.password},headers:{origin,'x-ab-request':'1'}});
+  assert.equal(login.statusCode,200);
+  const cookie=String(login.headers['set-cookie']).split(';')[0];
+  const csrf=(await app.inject({method:'GET',url:'/api/bootstrap',headers:{cookie}})).json().csrfToken;
+  const base='/api/legacy-source-intake/vehicles';
+  const call=async(path:string,payload?:any,status=200)=>{
+   const r=await app.inject({method:payload?'POST':'GET',url:base+path,payload,headers:{cookie,origin,'x-ab-request':'1','x-csrf-token':csrf,'idempotency-key':randomUUID()}});
+   assert.equal(r.statusCode,status,path+' '+r.json()?.error);return r.json();
+  };
+  const customerFileNumber=(await f.admin.query('select file_number from ab.customers where company_id=$1 limit 1',[f.co1])).rows[0].file_number;
+  const row={kind:'vehicles',companyId:f.co1,customerFileNumber,fileNumber:'70903',currency:'AED',vin:'SYNTHETIC70903',plate:'00031',vehicleType:'Bus',financeType:'cash',status:'Terminated',registeredOn:'2017-01-01'};
+  const b=Buffer.from(JSON.stringify(row));
+  const start=await call('/begin',{files:[{name:'vehicle.jsonl',size:b.length}]});
+  await call('/'+start.id+'/chunk',{file:0,index:0,digest:sha(b),base64:b.toString('base64')});
+  const {manifestDigest}=await call('/'+start.id+'/seal',{});
+  const path='/'+start.id+'/history',body={manifestDigest,companyId:f.co1};
+  await call(path,{...body,companyId:f.co2},422);
+  const preview=await call(path,body);assert.deepEqual(preview.rows,[row]);
+  const confirmed=await call(path,{...body,token:preview.token,confirmed:true});assert.equal(confirmed.saved,1);
+  const actual=(await f.admin.query('select * from ab.vehicles where file_number=$1',[row.fileNumber])).rows[0];
+  assert.equal(actual.status,row.status);assert.equal(actual.company_id,f.co1);
+  assert.equal(security(f.secret.key).open(actual.payload_cipher).plate,row.plate);
+  const state=await call('/lifecycle');
+  await call('/lifecycle',{kind:'vehicles',token:state.token,allCompaniesReconciled:true});
+  await call('/begin',{files:[{name:'vehicle.jsonl',size:b.length}]},409);
+ }finally{await app.close();await f.close();}
+});

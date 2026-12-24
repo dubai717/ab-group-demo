@@ -1,8 +1,20 @@
-# S01-021 — Legacy customer migration: preflight implementation (draft)
+# S01-021 — Training imports
 
-This is **not a live importer**, does not change the database, and must not be
-merged as a completed customer migration. The current HTTP workbench limits and
-company-scoped customer/document schema are unchanged. No real data, customer
+Use the owner session in the intended register. Select the company where applicable. Never use production data in tests. Verify the preview and obtain owner approval before committing any real batch. Reconcile every batch across companies before final closure of a register.
+
+* Customers — prepare MDB/ACCDB on a trusted workstation using the commands below. Verify the private export and select the **prepared folder** including the manifest and attachments. The source upload alone does not create customers. Re-select the identical files to resume interrupted uploads. Confirm the original numbers, status and attachment counts. Missing affiliations stay empty.
+* Vehicles — upload UTF-8 JSONL after importing customers. Each line needs the actual company UUID and original vehicle and customer references. Example with synthetic values only
+
+      {"kind":"vehicles","companyId":"00000000-0000-4000-8000-000000000001","fileNumber":"800101","customerFileNumber":"717031","vehicleType":"Bus","financeType":"cash","currency":"AED","plate":"0043","status":"Terminated"}
+
+* Financial registers — select historical JSONL in invoices, receipts, vouchers or deposits. Use the matching kind (invoice, receipt, voucher, deposit), original sourceKey, ISO date, decimal amount as text, currency and companyId. Include customerNumber, vehicleNumber and links when present. Import referenced documents first. Preserve additional fields in raw. Historical rows do not post to cash, bank or revenue. Example
+
+      {"kind":"receipt","companyId":"00000000-0000-4000-8000-000000000001","sourceKey":"RV-007","date":"2020-03-01","amount":"25.00","currency":"AED","customerNumber":"717031","vehicleNumber":"800101","links":[{"kind":"invoice","reference":"INV-009"}]}
+
+Deployment requires training migration 044 and TRAINING_IMPORT_STORAGE_SECRET for the training project only. Keep the server credential out of the client. Keep working files encrypted and private.
+
+## Local preparation notes from the preflight stage
+
 identifiers, archives, source-file fingerprints, or extracted files belong in
 Git, GitHub Actions, artifacts, logs, or public file storage.
 

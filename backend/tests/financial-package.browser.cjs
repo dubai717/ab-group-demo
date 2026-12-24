@@ -19,19 +19,37 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
                     const page=await scoped.goto(origin);
                     assert.equal(page.status(),200,'synthetic scoped catalogue page');
                     await scoped.locator('[data-page=financialManagement]').click();
-                    await scoped.locator('.ld-navigation [data-id=setup]').click();
-                    await scoped.locator('.fp-item-register').waitFor();
-                    assert.equal(await scoped.locator('[data-fp=new-item]').count(),actor.permission==='ledger_item_create'?1:0);
-                    await scoped.locator('[data-fp-open="'+f.scopedItemId+'"]').locator('xpath=ancestor::tr').locator('td').first().click();
-                    await scoped.locator('.fp-item-detail').waitFor();
-                    assert.equal(await scoped.locator('[data-fp=item-edit]').count(),actor.permission==='ledger_item_edit'?1:0);
-                    assert.equal(await scoped.locator('[data-fp=item-remove]').count(),actor.permission==='ledger_item_edit'?1:0);
-                    for(const [tab,control] of [['collect','[data-ld=section-import]'],
+                    await scoped.locator('.ld-navigation').waitFor();
+                    if(!actor.permission){
+                        // Ledger view permits a catalogue read but not entry to account setup.
+                        assert.equal(await scoped.locator('.ld-navigation [data-id=setup]').count(),0);
+                        const workbench=await scoped.evaluate(id=>ABCentral.api('ledger/workbench?companyId='+id),f.companyId);
+                        const item=workbench.finance_items.find(x=>x.id===f.scopedItemId);
+                        assert(item&&!item.canEdit);
+                        assert.equal(await scoped.locator('[data-fp=new-item],[data-fp=item-edit],[data-fp=item-remove]').count(),0);
+                    }else{
+                        await scoped.locator('.ld-navigation [data-id=setup]').click();
+                        await scoped.locator('.fp-item-register').waitFor();
+                        assert.equal(await scoped.locator('[data-fp=new-item]').count(),actor.permission==='ledger_item_create'?1:0);
+                        await scoped.locator('[data-fp-open="'+f.scopedItemId+'"]').locator('xpath=ancestor::tr').locator('td').first().click();
+                        await scoped.locator('.fp-item-detail').waitFor();
+                        assert.equal(await scoped.locator('[data-fp=item-edit]').count(),actor.permission==='ledger_item_edit'?1:0);
+                        assert.equal(await scoped.locator('[data-fp=item-remove]').count(),actor.permission==='ledger_item_edit'?1:0);
+                    }
+                    for(const [tab,control] of [['invoices','[data-ld=section-import]'],['collect','[data-ld=section-import]'],
                         ['vouchers','[name=signedEvidence]'],['deposits','[data-ld=deposit-confirm]']]){
                         const link=scoped.locator('.ld-navigation [data-id='+tab+']');
+                        if(tab==='vouchers'){
+                            assert.equal(await link.count(),0);
+                            assert.equal(await scoped.locator(control).count(),0);
+                            const denied=await scoped.request.get(origin+'/api/ledger/vouchers/register?companyId='+f.companyId,{headers:{origin,'x-ab-request':'1'}});
+                            assert.equal(denied.status(),403);
+                            continue;
+                        }
                         await link.click();
                         await scoped.locator('.ld-navigation [data-id='+tab+'][aria-current=true]').waitFor();
                         assert.equal(await scoped.locator(control).count(),0);
+                        assert.equal(await scoped.locator('[data-ld=section-import]').count(),0);
                     }
                 }finally{await scoped.close();}
             }

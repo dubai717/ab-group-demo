@@ -1,3 +1,4 @@
+import {registerPreparedVehicles} from './prepared-vehicles.js';
 import {recordBatch} from './import-lifecycle.js';
 import {requireImportOwner} from './legacy-source-intake.js';
 import {randomUUID} from 'node:crypto';
@@ -13,6 +14,7 @@ const input=z.object({companyId:z.uuid(),format:z.enum(['xlsx','mdb','accdb']),b
 export function registerDataImports(app:any,route:any,cipher:any,adapter:any){
  const kind=adapter.kind,table=kind==='customers'?'customer_imports':'vehicle_imports',base='/api/data-imports/'+kind;
  const authorize=(m:any,co:string)=>{requireImportOwner(m);adapter.need(m,'view',co);adapter.need(m,'import',co);adapter.need(m,'create',co);adapter.active(m,co);};
+ if(kind==='vehicles')registerPreparedVehicles(app,route,adapter.store,adapter,cipher,authorize);
  async function fields(c:any){const columns=(await c.query("select column_name,data_type,is_nullable from information_schema.columns where table_schema='ab'and table_name=$1 order by ordinal_position",[kind])).rows;requireOk(columns.some((x:any)=>x.column_name==='payload_cipher')&&columns.some((x:any)=>x.column_name==='file_number'),503,'importSchemaUnsupported');return{fields:adapter.fields(),storageColumns:columns,companySelectedSeparately:true,branchFieldAvailable:false};}
  async function get(c:any,m:any,s:any,id:string,lock=false){requireImportOwner(m);const r=(await c.query('select * from ab.'+table+' where id=$1'+(lock?' for update':''),[z.uuid().parse(id)])).rows[0];requireOk(r&&r.actor_id===s.user_id,404,'notFound');authorize(m,r.company_id);const d=cipher.open(r.payload_cipher);requireOk(d.workbench===1,422,'notWorkbenchImport');return{r,d};}
  function view(r:any,d:any){return{id:r.id,status:r.status,cursor:r.cursor,format:d.format,tables:d.tables.map((t:any)=>({name:t.name,columns:t.columns,count:t.rows.length})),relations:d.relations,mapping:d.mapping||{},table:d.table,duplicates:d.duplicates||'stop',updateFields:d.updateFields||[],unmatchedAttachments:d.unmatchedAttachments,plan:d.plan?.map(({profile,...x}:any)=>x)||[],counts:d.counts||null,token:d.token||null,results:d.results,fields:d.fields};}
