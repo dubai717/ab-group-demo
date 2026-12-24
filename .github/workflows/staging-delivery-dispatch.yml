@@ -240,6 +240,7 @@ jobs:
       cash_receipts_selected: ${{ steps.policy.outputs.cash_receipts_selected }}
       cash_refunds_selected: ${{ steps.policy.outputs.cash_refunds_selected }}
       funds_selected: ${{ steps.policy.outputs.funds_selected }}
+      training_044: ${{ steps.policy.outputs.training_044 }}
       company_permissions_selected: ${{ steps.policy.outputs.company_permissions_selected }}
       communication_selected: ${{ steps.policy.outputs.communication_selected }}
       principal_settlement_selected: ${{ steps.policy.outputs.principal_settlement_selected }}
@@ -263,6 +264,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node backend/deploy/v2/supersede.mjs --wait
+      - name: Admit only reviewed training 044 after 043 and require owner approval
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:backend/deploy/training-044.patch" | git apply --whitespace=error -
       - id: policy
         env:
           GH_TOKEN: ${{ github.token }}
@@ -328,6 +333,9 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
         run: node --import tsx backend/reset/ci-preflight.ts
+      - name: Pin the reviewed training migration driver without credentials
+        if: needs.policy.outputs.training_044 == 'true'
+        run: git show "$GITHUB_SHA:backend/deploy/training-044.ts" > backend/deploy/training-044.ts
       - id: current-schema
         name: Recheck current ledger; ordinary releases never run migrations or backup restore
         env:
@@ -362,7 +370,7 @@ jobs:
             sleep 1
           done
           exit 1
-        if: steps.current-schema.outputs.pending != '0'
+        if: steps.current-schema.outputs.pending != '0' || needs.policy.outputs.training_044 == 'true'
       - name: Fresh private backup, restoration and strictly additive schema gates
         env:
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
@@ -382,13 +390,43 @@ jobs:
           node --import tsx backend/deploy/backup-restore-drill.ts
           node --import tsx backend/deploy/diagnose-source-drift.ts
           node --import tsx backend/deploy/apply-business-centers-release.ts
-        if: steps.current-schema.outputs.pending != '0'
+        if: steps.current-schema.outputs.pending != '0' && needs.policy.outputs.training_044 == 'false'
+      - name: Require the previous ledger to be complete and keep the original database read-only
+        if: needs.policy.outputs.training_044 == 'true'
+        env:
+          PREVIOUS_PENDING: ${{ steps.current-schema.outputs.pending }}
+        run: test "$PREVIOUS_PENDING" = '0'
+      - name: Require private training storage configuration before migration
+        if: needs.policy.outputs.training_044 == 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          try {
+            const r=await fetch('https://api.render.com/v1/services/srv-dbkedmou01pc73de5fh0/env-vars?limit=100',{
+              headers:{authorization:'Bearer '+process.env.RENDER_API_KEY},redirect:'error',signal:AbortSignal.timeout(20000)
+            });
+            if(!r.ok||!(await r.json()).some(({envVar:v})=>v?.key==='TRAINING_IMPORT_STORAGE_SECRET'&&v.value?.trim()))throw Error();
+          } catch { console.error('STOP TRAINING_STORAGE_CONFIG_UNVERIFIED');process.exitCode=1; }
+          NODE
+      - name: Verify encrypted backup, restore, rehearse and apply only training 044
+        if: needs.policy.outputs.training_044 == 'true'
+        env:
+          AB_CATALOGUE_OWNER_APPROVAL: ${{ needs.owner-approval.result }}
+          NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/backend/certificates/supabase-prod-ca-2021.crt
+          TRAINING_MIGRATION_DATABASE_URL: ${{ secrets.TRAINING_MIGRATION_DATABASE_URL }}
+          TRAINING_DATABASE_URL: ${{ secrets.TRAINING_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: node --import tsx backend/deploy/training-044.ts
       - name: Remove only isolated runner copies
-        if: always() && steps.current-schema.outputs.pending != '0'
+        if: always() && (steps.current-schema.outputs.pending != '0' || needs.policy.outputs.training_044 == 'true')
         run: |
           docker rm --force --volumes ab-backup-drill-postgres > /dev/null 2>&1 || true
           rm -rf -- work/backups
-    if: always() && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true' && needs.policy.outputs.principal_settlement_selected != 'true' && needs.policy.outputs.funds_selected != 'true' && needs.policy.outputs.company_permissions_selected != 'true' && needs.policy.outputs.communication_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
+    if: always() && (needs.policy.outputs.training_044 == 'false' || (needs.policy.outputs.training_044 == 'true' && needs.owner-approval.result == 'success')) && needs.policy.result == 'success' && (needs.owner-approval.result == 'success' || (needs.owner-approval.result == 'skipped' && needs.policy.outputs.catalogue_selected != 'true' && needs.policy.outputs.scoped_permissions_selected != 'true' && needs.policy.outputs.collection_followups_selected != 'true' && needs.policy.outputs.assigned_collector_selected != 'true' && needs.policy.outputs.group_investor_selected != 'true' && needs.policy.outputs.investor_draft_selected != 'true' && needs.policy.outputs.manual_investor_selected != 'true' && needs.policy.outputs.investor_amendment_selected != 'true' && needs.policy.outputs.vehicle_pin_selected != 'true' && needs.policy.outputs.cash_receipts_selected != 'true' && needs.policy.outputs.cash_refunds_selected != 'true' && needs.policy.outputs.principal_settlement_selected != 'true' && needs.policy.outputs.funds_selected != 'true' && needs.policy.outputs.company_permissions_selected != 'true' && needs.policy.outputs.communication_selected != 'true')) && needs.schema-readiness.result == 'success' && needs.supersede.result == 'success'
     env:
       AB_STAGING_SOURCE_SHA: ${{ needs.source.outputs.sha }}
       AB_SOURCE_RUN_ID: ${{ needs.source.outputs.run }}
