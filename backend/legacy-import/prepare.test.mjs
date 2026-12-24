@@ -68,3 +68,24 @@ test('pinned Access reader opens an existing synthetic ACCDB without executing a
   assert.ok(source.columns.some(c=>c.name==='ClientKey'));
   assert.throws(()=>prepareAccess(source),/schema/);
 });
+
+test('verifier rejects a rehashed but internally inconsistent manifest',()=>{
+ const temp=mkdtempSync(join(tmpdir(),'legacy-review-test-'));
+ try{
+  const root=join(temp,'bundle');exportBundle(source(),root);
+  const original=readFileSync(join(root,'manifest.json'));
+  for(const modify of [
+   m=>m.summary.customers++,
+   m=>delete m.records[0].raw.Nots,
+   m=>m.records[0].fileNumber++,
+   m=>m.records[0].operatingCompanyId='fake',
+   m=>m.records[0].attachmentFieldPresence['Costomer PIC']='null',
+   m=>m.attachments[0].detectedFormat='jpeg',
+   m=>m.attachments[0].ordinal=2
+  ]){
+   const m=JSON.parse(original);modify(m);const json=Buffer.from(JSON.stringify(m));
+   writeFileSync(join(root,'manifest.json'),json);writeFileSync(join(root,'manifest.sha256'),sha(json)+'\n');
+   assert.throws(()=>verifyBundle(root));
+  }
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});

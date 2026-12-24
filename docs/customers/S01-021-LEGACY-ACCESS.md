@@ -158,3 +158,47 @@ storage capacity or PostgreSQL/browser end-to-end readiness for the real data.
 - Run full synthetic DB and browser regression on protected CI, then obtain
   owner deployment approval. Do not use real data in CI or import before an
   independently verified private destination and dry run.
+
+## Revision 3 — verified binary document boundary and textual preview (draft)
+
+- Inspection of the independent training deployment found a service with
+  512 MiB RAM, no attached persistent disk, and a training Storage project
+  without any buckets. Loading an entire large Access file on that service
+  is not a safe design. Offline preparation on an adequately provisioned
+  private machine, with verified bounded chunks, is the candidate path.
+- `training-legacy-storage.ts` implements the proposed training-only binary
+  object boundary. Explicitly approved training origin and bucket are pinned,
+  actual private bucket metadata is checked before any operation, and bytes
+  are encrypted with AES-GCM including the tenant, section, session,
+  attachment, part number, original length and digest as associated data.
+  A 4 MiB part adds 28 bytes rather than base64 expansion; write-once retries
+  verify the complete decrypted original against its digest. Redirects,
+  wrong destinations, public bucket, corrupt objects and cross-object reuse
+  fail closed. It is tested with synthetic HTTP responses ONLY: no bucket
+  has been provisioned, no credentials configured, no real attachment
+  transferred, and this boundary is not yet connected to customer files.
+- The sealed source consumer can preview strict UTF-8 CSV with an explicitly
+  selected original reference and delimiter, streaming bounded source chunks
+  and computing source/row digests, row and per-column blank counts and
+  duplicate/blank reference counts. Exact textual references, Arabic values,
+  leading zeros and quoted multiline cells are retained in the source.
+  Preview is not a business-field mapping or a committed row. Its explicit
+  limits are 128 MiB, 100,000 rows and 200 columns. XLSX and Access server
+  preview, archive association, and the canonical commit path remain open.
+- Local Access bundle validation now rechecks the full scalar schema, original
+  IDs, status hints, unset operating company, attachment linkage and ordering,
+  detected byte formats, chunk sizes, and independently recomputed manifest
+  totals. The manifest digest by itself does not authenticate source identity;
+  compare to source and obtain separate owner approval before actual commits.
+- Verify existing training Storage inclusion/quota and obtain independent
+  review of private bucket, separate service secret, retention/backup, and
+  required storage capacity (including future vehicle originals). No paid
+  disk, service or increase in quota is authorized by this implementation.
+  Do not store any real records in Actions artifacts, the original Supabase
+  project's bucket, public storage, or a temporary Render filesystem.
+
+All earlier remaining acceptance gates continue to apply. This is a draft,
+not a readiness declaration. The real storage/DB integration, protected
+schema change for unassigned customers, canonical financial mapping,
+single-initial-import finalization, independent security review and protected
+deployment remain blocking requirements.

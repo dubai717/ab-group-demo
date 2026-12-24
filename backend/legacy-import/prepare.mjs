@@ -123,25 +123,69 @@ export function verifyBundle(path) {
   if(sha(json)!==read('manifest.sha256').toString().trim()) throw new Error('Manifest integrity mismatch');
   const manifest=JSON.parse(json);
   const paths=new Set(['manifest.json','manifest.sha256']);
-  const ids=new Set(manifest.records.map(x=>x.fileNumber));
-  if(ids.size!==manifest.records.length || manifest.version!==1) throw new Error('Invalid manifest records');
-  const refs=new Set();
+  const hashPattern=/^[a-f0-9]{64}$/;
+  const expectedFields=[...scalarFields,...attachmentFields];
+  const exactKeys=(value,fields)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&
+      Object.keys(value).length===fields.length&&fields.every(f=>Object.hasOwn(value,f));
+  const isScalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||
+    (v&&typeof v==='object'&&(exactKeys(v,['$accessDate'])&&typeof v.$accessDate==='string'||
+    exactKeys(v,['$accessBigInt'])&&/^-?\d+$/.test(v.$accessBigInt)||
+    exactKeys(v,['$accessBinary'])&&typeof v.$accessBinary==='string'&&Buffer.from(v.$accessBinary,'base64').toString('base64')===v.$accessBinary));
+  if(manifest.version!==1||!manifest.source||!hashPattern.test(manifest.source.sha256)||
+      !Number.isSafeInteger(manifest.source.bytes)||manifest.source.bytes<=0||!Array.isArray(manifest.source.columns)||
+      manifest.source.columns.length!==expectedFields.length||new Set(manifest.source.columns.map(c=>c.name)).size!==expectedFields.length||
+      expectedFields.some(f=>!manifest.source.columns.some(c=>c.name===f))||
+      !Array.isArray(manifest.records)||manifest.records.length>10000||
+      !Array.isArray(manifest.attachments)||manifest.attachments.length>20000)throw Error('Invalid manifest schema');
+  const ids=new Map();let prior=0;
+  for(const r of manifest.records){
+    if(!Number.isSafeInteger(r.fileNumber)||r.fileNumber<=prior||!exactKeys(r.raw,scalarFields)||
+        !Object.values(r.raw).every(isScalar)||r.raw['Costomer ID']!==r.fileNumber||r.operatingCompanyId!==null||
+        r.legacyResidencyCompanyRaw!==r.raw['Visa Branch']||
+        !exactKeys(r.attachmentFieldPresence,attachmentFields)||!Object.values(r.attachmentFieldPresence).every(v=>v==='null'||v==='present'))
+      throw Error('Invalid manifest records');
+    const status=typeof r.raw['Costomer Stute']==='string'?r.raw['Costomer Stute'].trim().toLowerCase():'';
+    if(r.legacyStatusHint!==(({ok:'active',terminated:'terminated',panding:'pending'})[status]??null))throw Error('Invalid status mapping');
+    ids.set(r.fileNumber,r);prior=r.fileNumber;
+  }
+  const ordinals=new Map(),customersWithAttachments=new Set();
+  let total=0,missing=0,unresolved=0,unknown=0;
   for(const entry of manifest.attachments){
-    const ref=JSON.stringify([entry.fileNumber,entry.field,entry.ordinal]);
-    if(!ids.has(entry.fileNumber)||!attachmentFields.includes(entry.field)||refs.has(ref)) throw new Error('Invalid attachment linkage');
-    refs.add(ref);
-    const hash=createHash('sha256'); let bytes=0;
-    for(const chunk of entry.chunks){
-      if(!/^\d{6}-\d{5}\.bin$/.test(chunk.path)||paths.has(chunk.path)) throw new Error('Invalid chunk path');
+    const ref=JSON.stringify([entry.fileNumber,entry.field]);
+    const r=ids.get(entry.fileNumber);
+    if(!r||!attachmentFields.includes(entry.field)||r.attachmentFieldPresence[entry.field]!=='present'||
+        entry.ordinal!==(ordinals.get(ref)??0)+1||!['decoded','missing','unresolved-wrapper'].includes(entry.extraction)||
+        !entry.originalMetadata||!Object.values(entry.originalMetadata).every(isScalar)||!Array.isArray(entry.chunks)||
+        !Number.isSafeInteger(entry.bytes)||entry.bytes<0||entry.bytes>maxTotal)
+      throw Error('Invalid attachment linkage');
+    ordinals.set(ref,entry.ordinal);customersWithAttachments.add(entry.fileNumber);
+    const hash=createHash('sha256'); let bytes=0,first=Buffer.alloc(0);
+    for(const [i,chunk] of entry.chunks.entries()){
+      if(!/^\d{6}-\d{5}\.bin$/.test(chunk.path)||paths.has(chunk.path)||
+          !Number.isSafeInteger(chunk.bytes)||chunk.bytes<=0||chunk.bytes>chunkSize||
+          i!==entry.chunks.length-1&&chunk.bytes!==chunkSize||!hashPattern.test(chunk.sha256)) throw Error('Invalid chunk path or size');
       paths.add(chunk.path);
       const data=read(chunk.path);
-      if(data.length!==chunk.bytes||data.length>chunkSize||sha(data)!==chunk.sha256) throw new Error('Chunk integrity mismatch');
+      if(data.length!==chunk.bytes||sha(data)!==chunk.sha256) throw Error('Chunk integrity mismatch');
+      if(!i)first=data.subarray(0,8);
       hash.update(data);bytes+=data.length;
     }
-    if(bytes!==entry.bytes || (entry.sha256!==null && hash.digest('hex')!==entry.sha256) || (entry.sha256===null && (bytes!==0 || entry.extraction!=='missing')))
-      throw new Error('Attachment integrity mismatch');
+    if(bytes!==entry.bytes || (entry.sha256!==null && (!hashPattern.test(entry.sha256)||hash.digest('hex')!==entry.sha256)) ||
+        (entry.sha256===null && (bytes!==0 || entry.extraction!=='missing')) ||
+        (entry.extraction==='missing'&&entry.sha256!==null))throw Error('Attachment integrity mismatch');
+    const detected=entry.extraction==='decoded'?format(first):null;
+    if(entry.detectedFormat!==detected)throw Error('Attachment format mismatch');
+    if(entry.extraction==='missing')missing++;
+    else if(entry.extraction==='unresolved-wrapper')unresolved++;
+    else if(detected==='unknown'||detected==='empty')unknown++;
+    total+=bytes;if(total>maxTotal)throw Error('Total attachment size mismatch');
   }
   if(readdirSync(root).some(name=>!paths.has(name))) throw new Error('Unexpected bundle content');
+  const actual={customers:ids.size,attachments:manifest.attachments.length,bytes:total,missing,unresolved,unknown,
+    firstFileNumber:manifest.records[0]?.fileNumber??null,lastFileNumber:manifest.records.at(-1)?.fileNumber??null,
+    customersWithAttachments:customersWithAttachments.size};
+  if(!exactKeys(manifest.summary,Object.keys(actual))||Object.entries(actual).some(([k,v])=>manifest.summary[k]!==v))
+    throw Error('Manifest summary mismatch');
   return manifest.summary;
 }
 

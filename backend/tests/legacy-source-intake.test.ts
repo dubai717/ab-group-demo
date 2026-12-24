@@ -97,3 +97,18 @@ test('the same HTTP chunk intake handles vehicle media and large textual account
   }
  }finally{await app.close();await f.close();}
 });
+
+test('only sealed verified CSV can be previewed and no import is reported',async()=>{
+ const f=await fixture();
+ try{
+  const p={tenant:randomUUID(),actor:randomUUID(),kind:'receipt' as const};
+  const data=Buffer.from('reference,amount,date\n0001,100.00,2019-09-23\n0002,,2020-01-02\n');
+  const j=await f.store.begin(p,{files:[{name:'legacy.csv',size:data.length}]});
+  await f.store.chunk(p,j.id,part(data,0,0));
+  await assert.rejects(f.store.previewCsv(p,j.id,{manifestDigest:'a'.repeat(64),referenceColumn:'reference'}),/intakeManifestMismatch/);
+  const sealed=await f.store.seal(p,j.id);
+  const report=await f.store.previewCsv(p,j.id,{manifestDigest:sealed.manifestDigest,referenceColumn:'reference'});
+  assert.equal(report.rows,2);assert.equal(report.imported,false);assert.equal(report.sourceSha256,sha(data));assert.equal(report.columns[1].blankRows,1);
+  await assert.rejects(f.store.previewCsv({...p,actor:randomUUID()},j.id,{manifestDigest:sealed.manifestDigest,referenceColumn:'reference'}),/intakeOwnerMismatch/);
+ }finally{await f.close();}
+});

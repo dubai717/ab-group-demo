@@ -3,6 +3,7 @@ import {mkdir,readFile,rename,rm,lstat,realpath,statfs,open} from 'node:fs/promi
 import {join,resolve} from 'node:path';
 import {z} from 'zod';
 import {requireOk,security,sha} from './core.js';
+import {previewLegacyCsv} from './legacy-csv-preview.js';
 
 export const intakeKinds=z.enum(['customers','vehicles','invoice','receipt','voucher','deposit']);
 export type IntakeKind=z.infer<typeof intakeKinds>;
@@ -143,6 +144,15 @@ export class LegacySourceIntake {
     async fileDigest(p:Principal,id:string,file:number,digest:string){
         const h=createHash('sha256');for await(const part of this.readVerifiedFile(p,id,file,digest))h.update(part);return h.digest('hex');
     }
+    async previewCsv(p:Principal,id:string,raw:unknown){
+        const d=z.object({manifestDigest:hash,referenceColumn:z.string().min(1).max(256),separator:z.enum([',',';']).default(',')}).strict().parse(raw);
+        const s=await this.exact(p,id);
+        requireOk(s.files[0].name.toLowerCase().endsWith('.csv'),422,'unsupportedPreviewFormat');
+        // Preview is data-only and does not imply a completed attachment review,
+        // reference mapping, financial reconciliation or an approved import.
+        return {...await previewLegacyCsv(this.readVerifiedFile(p,id,0,d.manifestDigest),d.referenceColumn,d.separator),
+            manifestDigest:d.manifestDigest,attachmentArchivePending:s.files.length>1};
+    }
     async cancel(p:Principal,id:string){
         const s=await this.exact(p,id);
         // Explicit cancellation only; completed data import is outside this source intake.
@@ -159,5 +169,6 @@ export function registerLegacySourceIntake(app:any,route:any,store?:LegacySource
     app.post(base+'/begin',route(async(_c:any,m:any,s:any,req:any)=>{const p=principal(m,s,req);return available().begin(p,req.body);}));
     app.post(base+'/:id/chunk',route(async(_c:any,m:any,s:any,req:any)=>{const p=principal(m,s,req);return available().chunk(p,req.params.id,req.body);}));
     app.post(base+'/:id/seal',route(async(_c:any,m:any,s:any,req:any)=>{const p=principal(m,s,req);return available().seal(p,req.params.id);}));
+    app.post(base+'/:id/preview-csv',route(async(_c:any,m:any,s:any,req:any)=>{const p=principal(m,s,req);return available().previewCsv(p,req.params.id,req.body);}));
     app.post(base+'/:id/cancel',route(async(_c:any,m:any,s:any,req:any)=>{const p=principal(m,s,req);return available().cancel(p,req.params.id);}));
 }
