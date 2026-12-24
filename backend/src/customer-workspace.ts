@@ -154,7 +154,7 @@ export async function customerSummaryLinks(c:any,m:any,profiles:any[],allowed:Se
 export async function customerRegisterSummary(c:any,m:any,cipher:any){
  const companies=customerSummaryCompanies(m);
  const allowed=new Set<string>(companies.map((co:any)=>co.id));
- const clients=(await c.query('select id,company_id,status,payload_cipher from ab.customers where company_id=any($1::uuid[])',[[...allowed]])).rows;
+ const clients=(await c.query('select id,company_id,status,payload_cipher from ab.customers where company_id=any($1::uuid[]) or ($2 and company_id is null)',[[...allowed],customerCan(m,'view',null)])).rows;
  requireOk(clients.length<=20000,422,'customerSummaryRangeRequired');
  const profiles=clients.map((r:any)=>({...r,profile:cipher.open(r.payload_cipher)}));
  const {links,operational}=await customerSummaryLinks(c,m,profiles,allowed);

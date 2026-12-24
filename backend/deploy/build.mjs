@@ -17,3 +17,5 @@ console.log('PASS: compiled runtime module graph loads without provider connecti
 console.log('PASS: staging JavaScript build complete; no migrations or cloud connections');
 
 await copyFile('backend/src/receipt-ocr-worker.mjs','backend-build/src/receipt-ocr-worker.mjs');
+
+await copyFile('backend/src/legacy-projection.mjs','backend-build/src/legacy-projection.mjs');

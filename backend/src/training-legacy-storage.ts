@@ -43,11 +43,21 @@ export class TrainingLegacyStorage {
  private constructor(private secret:string,private encryptionKey:Buffer,private request:Fetcher){}
  // Config is explicit and fail-closed. The using route must separately
  // verify current owner, tenant, session, expected document and approval.
- static async open(config:{origin:string;bucket:string;secret:string;key:string;approved:boolean},request:Fetcher=fetch){
+ static async open(config:{origin:string;bucket:string;secret:string;key:string;approved:boolean;createPrivate?:boolean},request:Fetcher=fetch){
   requireOk(config.approved&&config.origin===trainingOrigin&&config.bucket===legacyDocumentBucket,503,'legacyStorageNotApproved');
   requireOk(config.secret.startsWith('sb_secret_')||/^eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+$/.test(config.secret),503,'legacyStorageInvalidSecret');
   const key=Buffer.from(config.key,'base64');requireOk(key.length===32,503,'invalidEncryptionKey');
   const store=new TrainingLegacyStorage(config.secret,key,request);
+  if(config.createPrivate){
+   const existing=await store.call('bucket/'+legacyDocumentBucket,'GET');
+   await existing.body?.cancel();
+   if(existing.status===404){
+    const made=await request(trainingOrigin+'/storage/v1/bucket',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+     headers:{apikey:config.secret,...(!config.secret.startsWith('sb_secret_')?{Authorization:'Bearer '+config.secret}:{}),'content-type':'application/json'},
+     body:JSON.stringify({id:legacyDocumentBucket,name:legacyDocumentBucket,public:false,file_size_limit:5*1024**2,allowed_mime_types:['application/octet-stream']})});
+    await made.body?.cancel();requireOk(made.ok||made.status===409,503,'legacyBucketCreationFailed');
+   }else requireOk(existing.ok,503,'legacyStorageUnavailable');
+  }
   await store.verifyBucket();return store;
  }
  private async call(path:string,method:string,body?:Buffer){

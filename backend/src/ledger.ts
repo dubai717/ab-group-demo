@@ -1,3 +1,4 @@
+import {recordBatch} from './import-lifecycle.js';
 import {requireImportOwner} from './legacy-source-intake.js';
 import {investorNumbers,investorLabels,accountCode,investorCode} from './investor-numbers.js';
 import {trainingItems,referenceFor,itemNumber,referenceCode,importItem,restrictDocuments} from './training-items.js';
@@ -18,7 +19,7 @@ import {collectionTaskGrant} from './collector-access.js';
 import {canTrackCollections,collectionAccountsReady,closeCollectionTask,dueCollectionAccounts} from './collection-accounts.js';
 import {collectionAccount,collectionAccounts,collectionSettingFields,collectionSettings,collectionSettingsReview,groupCollectionKey} from './ledger-collection-settings.js';
 import { postingItem,postingReady,approvedItemMapping, checkItemAccounts, companyItemData, itemAccountCharts, itemAccountDefinitions, missingItemAccounts, lockAccountNature, prepareGroupChart, setupSharedItemAccounts, itemAccountFields, itemAccountMapping, itemMappingKey, validItemAccounts } from './item-accounting-mapping.js';
-import {registerAccountingImports, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
+import {registerAccountingImports, historicalReference, importedReference, originalReference, accountingImportLock} from './accounting-imports.js';
 import {costCentreSnapshot} from './cost-centres.js';
 import {reviewDepositReceipt} from './deposit-review.js';
 import {registerReceivables,receivables} from './receivables.js';
@@ -2480,7 +2481,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
                 const parsed = invoiceSchema.parse({ companyId: d.companyId, customerId: cu.id, vehicleId: vid, itemId: it.id, issuedOn: today(), dueOn: value.dueOn, currency: value.currency, amount: value.amount, sourceKey: value.sourceKey });
                 const itemRow = await item(c, cipher, m, it.id, d.companyId);
                 requireOk(itemRow.data.invoice && itemRow.data.methods.includes('bulk'), 403, 'denied');
-                if (seen.has(value.sourceKey) || (await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [d.companyId, value.sourceKey])).rowCount)
+                if (seen.has(value.sourceKey) || await historicalReference(c,d.companyId,'invoice',value.sourceKey) || (await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [d.companyId, value.sourceKey])).rowCount)
                     error = 'duplicate';
                 seen.add(value.sourceKey);
                 rows.push({ line: n + 1, data: parsed, error });
@@ -2513,7 +2514,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
                     result.rejected++;
                 continue;
             }
-            if ((await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [r.company_id, row.data.sourceKey])).rowCount) {
+            if (await historicalReference(c,r.company_id,'invoice',row.data.sourceKey)||(await c.query('select 1 from ab.finance_invoice_links where company_id=$1 and source_key=$2', [r.company_id, row.data.sourceKey])).rowCount) {
                 result.duplicate++;
                 result.rows.push({line:row.line,reference:row.data.sourceKey,error:'duplicate'});
                 continue;
@@ -2528,6 +2529,7 @@ export function registerLedger(app: any, call: any, cipher: any, options:any={})
             }
             await c.query('release savepoint invoice_import_row');
         }
+        if(result.created.length)await recordBatch(c,s,'invoice',r.id);
         await c.query("update ab.finance_invoice_imports set status='Completed',payload_cipher=$2 where id=$1", [r.id,cipher.seal({...d,result})]);
         await event(c, cipher, s, r.company_id, r.id, 'invoice_import_committed', null, result);
         return result;

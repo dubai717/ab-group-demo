@@ -4,8 +4,8 @@ import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCustomerAccess } from './read-access.mjs';
 
-export const attachmentFields = ['Costomer PIC','Passport Copy','Driving LIC Copy','Labour Card Copy','Labor Contract','Natonal ID','Terminated Doc'];
-export const scalarFields = ['Costomer ID','Costomer Stute','Kind of Costomer','Granteuar ID','Costomer Name','Costomer Mobil NO','1st Nominee','1st NomineeMobil NO','Passport No','Nationality','Date of birth','Passport Ex Date','Visa Issued Date','Driving LIC NO','ISSUED PLACE','Kind of Visa','Visa Branch','Visa Ex Date','Accomandation','Work place','Labour Card NO','Labour Card Ex Date','Salary Amount','Salary Paid','Salary RV','Salary PV','BANK NAME','BRANCH','Costomer Termenated Date','Natonal ID NO','Open File Date','Natonal ID Ex Date','Nots','Traffic Number','Recmodation Name','Recmodation Contact','Helper ID','Driver ID'];
+import {attachmentFields,scalarFields} from '../src/legacy-projection.mjs';
+export {attachmentFields,scalarFields};
 export const sha = data => createHash('sha256').update(data).digest('hex');
 const chunkSize = 4 * 1024 * 1024;
 const maxTotal = 2 * 1024 ** 3;

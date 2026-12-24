@@ -16,3 +16,6 @@ export function communicationReviewMigration(root?:string):BusinessMigration;
 
 export const companyPermissionsName:string;
 export function companyPermissionsMigration(root?:string):BusinessMigration;
+
+export const initialImportName:string;
+export function initialImportMigration(root?:string):BusinessMigration;

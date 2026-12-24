@@ -58,3 +58,97 @@ test('rejects moved ciphertext, damaged ciphertext and changed bucket privacy',a
  await assert.rejects(store.getVerified(ref),/legacyObjectIntegrity/);
  f.makePublic();await assert.rejects(store.putVerified(ref,data),/legacyStorageNotPrivate/);
 });
+
+import {initialImportMigration} from '../deploy/business-centers-catalog.mjs';
+import {personnelFixture} from './personnel-fixture.js';
+import {security,transaction} from '../src/core.js';
+
+import {LegacySourceIntake,sourceChunkBytes} from '../src/legacy-source-intake.js';
+import {preparedCustomers} from '../src/prepared-customers.js';
+import {scalarFields} from '../src/legacy-projection.mjs';
+
+test('training Access frames persist encrypted, resume across restarts, require matching approval and keep group customers unassigned',async()=>{
+ const f=await personnelFixture(),transport=fake(),tenant=f.org.tenant,actor=f.org.user;
+ const p={tenant,actor,kind:'customers' as const},s={tenant_id:tenant,user_id:actor};
+ const tx=<T>(fn:(c:any)=>Promise<T>)=>transaction(f.runtime,tenant,actor,fn);
+ try{
+  const sql=initialImportMigration().sql;
+  await assert.rejects(f.admin.query(sql),/training cycle required/);
+  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[tenant,{cycle:randomUUID()}]);
+  await f.admin.query(sql);
+  const open=async()=>LegacySourceIntake.training(await TrainingLegacyStorage.open(transport.config,transport.request),f.secret.key,20*1024**2);
+  const store=await open(),cipher=security(f.secret.key);
+  const payload=randomBytes(sourceChunkBytes*2+51),fileNumber=789012;
+  const raw={...Object.fromEntries(scalarFields.map(k=>[k,null])),'Costomer ID':fileNumber,'Costomer Name':'عميل اصطناعي','Costomer Mobil NO':'003-OLD','Costomer Stute':'Terminated','Visa Branch':'Old Company'};
+  const meta=Buffer.from(JSON.stringify({raw,fileNumber,source:sha('synthetic'),attachments:[{fileNumber,field:'Passport Copy',ordinal:1,bytes:payload.length,sha256:sha(payload),extraction:'decoded',originalMetadata:{},detectedFormat:'unknown'}]}));
+  const frame=Buffer.concat([Buffer.alloc(4),meta,payload]);frame.writeUInt32BE(meta.length);
+  const start=await tx(c=>store.inTransaction(c).begin(p,{files:[{name:'customers.abpack',size:frame.length}]}));
+  for(let offset=0,index=0;offset<frame.length;offset+=sourceChunkBytes,index++){
+   const b=frame.subarray(offset,offset+sourceChunkBytes),instance=await open();
+   await tx(c=>instance.inTransaction(c).chunk(p,start.id,{file:0,index,digest:sha(b),base64:b.toString('base64')}));
+  }
+  const sealed=await tx(c=>store.inTransaction(c).seal(p,start.id));
+  const call=(args:any)=>tx(c=>preparedCustomers(c,s,store,cipher,start.id,{manifestDigest:sealed.manifestDigest,...args}));
+  const preview=await call({});
+  assert.equal(preview.rows?.[0].number,fileNumber);
+  await assert.rejects(call({confirmed:true,token:'incorrect'}),/reviewLatestBatch/);
+  const find=()=>f.admin.query('select * from ab.customers where file_number=$1',[fileNumber]);
+  assert.equal((await find()).rowCount,0);
+  assert.equal((await call({confirmed:true,token:preview.token})).saved,1);
+  await assert.rejects(call({confirmed:true,token:preview.token}));
+  const row=(await find()).rows[0],data=cipher.open(row.payload_cipher);
+  assert.equal(row.company_id,null);assert.equal(row.status,'Ended');assert.equal(row.type,null);
+  assert.deepEqual(data.legacy.raw,raw);assert.equal(data.phones[0].number,'003-OLD');
+  assert.equal(data.residencyEmployer,'Old Company');assert.equal(data.legacy.attachments[0].sha256,sha(payload));
+  assert.equal((await f.req('GET','/api/customers?q='+fileNumber)).rows[0].id,row.id);
+  const list=await f.req('GET','/api/registers/customers');assert.ok(list.rows.some((r:any)=>r.id===row.id));
+  const profile=await f.req('GET','/api/customers/'+row.id);assert.equal(profile.groupEditable,true);assert.ok(!profile.legacy);
+  await f.req('PATCH','/api/customers/'+row.id+'/group-profile',{revision:profile.revision,fullName:'Revised',nationality:'',birthDate:'',residencyEmployer:'Old Company',notes:''});
+  assert.deepEqual(cipher.open((await find()).rows[0].payload_cipher).legacy.raw,raw);
+  assert.equal((await f.req('GET','/api/customers?q='+fileNumber+'&companies='+f.co1)).total,0);
+ }finally{await f.close();}
+});
+
+import {historicalBatch} from '../src/historical-import.js';
+import {model} from '../src/data.js';
+test('four company-bound historical registers preserve original links, dates and amounts with zero new ledger rows',async()=>{
+ const f=await personnelFixture(),transport=fake(),tenant=f.org.tenant,actor=f.org.user;
+ const s={tenant_id:tenant,user_id:actor},cipher=security(f.secret.key);
+ const tx=<T>(fn:(c:any)=>Promise<T>)=>transaction(f.runtime,tenant,actor,fn);
+ try{
+  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[tenant,{cycle:randomUUID()}]);
+  await f.admin.query(initialImportMigration().sql);
+  const store=LegacySourceIntake.training(await TrainingLegacyStorage.open(transport.config,transport.request),f.secret.key,20*1024**2);
+  const totals=async()=> (await f.admin.query('select (select count(*) from ab.finance_receipts) r,(select count(*) from ab.finance_vouchers) v,(select count(*) from ab.finance_deposits) d,(select count(*) from ab.vehicle_invoices) i,(select count(*) from ab.finance_journals) j')).rows;
+  const before=await totals();
+  const number=(await f.admin.query('select file_number from ab.customers where company_id=$1 limit 1',[f.co1])).rows[0].file_number;
+  const docs:any[]=[];
+  for(const kind of ['invoice','receipt','voucher','deposit','invoice'] as const){
+   const p={tenant,actor,kind},companyId=f.co1,sourceKey='0001-'+kind;
+   const links=kind==='invoice'?[]:[{kind:'invoice',reference:'0001-invoice'}];
+   const row={companyId,kind,sourceKey,date:'2014-01-02',customerNumber:number,amount:'1000.05',currency:'AED',links};
+   const b=Buffer.from(JSON.stringify(row)+'\n');
+   const result=await tx(async c=>{
+    const n=store.inTransaction(c);
+    const a=await n.begin(p,{files:[{name:'archive.jsonl',size:b.length}]});
+    await n.chunk(p,a.id,{file:0,index:0,digest:sha(b),base64:b.toString('base64')});
+    return n.seal(p,a.id);
+   });
+   const call=(body:any)=>tx(async c=>historicalBatch(c,await model(c,actor,cipher),s,store,cipher,kind,result.id,{manifestDigest:result.manifestDigest,companyId,...body}));
+   await assert.rejects(call({companyId:f.co2}),/companyMismatch/);
+   if(docs.length===4){await assert.rejects(call({}),/duplicate/);break;}
+   const review=await call({});
+   assert.deepEqual(review.rows,[row]);
+   assert.equal((await call({confirmed:true,token:review.token})).saved,1);
+   docs.push(row);
+  }
+  assert.deepEqual(await totals(),before);
+  const rows=(await f.admin.query('select * from ab.initial_documents')).rows;
+  assert.equal(rows.length,4);
+  for(const entry of rows){
+   const {related,...saved}=cipher.open(entry.payload_cipher);
+   assert.deepEqual(saved,docs.find(d=>d.kind===entry.kind));
+   if(entry.kind!=='invoice')assert.deepEqual(related,[rows.find(x=>x.kind==='invoice').id]);
+  }
+ }finally{await f.close();}
+});

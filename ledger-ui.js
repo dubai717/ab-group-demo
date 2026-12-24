@@ -2324,6 +2324,11 @@
             } finally {FinancialTables.bind(document.querySelector('.ld-section'),bindRegisterActions);}
         });FinancialPackageUI.bind(packageContext());}
  function bind() {
+        if(importPanelKind&&document.querySelector('[data-ld-form=import-preview]'))
+        {
+            DataImportUI.bindHistory(document.querySelector('#ld-body'),importPanelKind,co,importSourceStatus);
+            DataImportUI.bindLifecycle(document.querySelector('#ld-body'),importPanelKind);
+        }
         if (app.state.currentPage !== 'financialManagement')
             return;
         document.querySelectorAll('[data-pv-company]').forEach(box=>box.onchange=()=>{

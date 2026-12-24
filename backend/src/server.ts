@@ -1,3 +1,4 @@
+import {TrainingLegacyStorage,legacyDocumentBucket} from './training-legacy-storage.js';
 import {LegacySourceIntake} from './legacy-source-intake.js';
 import {openRuntimePool} from '../deploy/training-runtime.js';
 import {startResearchJobs} from './group-agent-research-jobs.js';
@@ -42,7 +43,12 @@ const { auth, objects } = supabase(
 // mandatory. Never silently use the existing Auth project's object bucket or /tmp.
 const legacyRoot=process.env.LEGACY_IMPORT_PRIVATE_ROOT;
 if(legacyRoot&&!local&&process.env.LEGACY_IMPORT_PRIVATE_VOLUME_APPROVED!=='true')throw Error('LEGACY_IMPORT_PRIVATE_VOLUME_NOT_APPROVED');
-const legacySourceIntake=legacyRoot?await LegacySourceIntake.open(legacyRoot,
+const trainingStorage=!!process.env.TRAINING_IMPORT_STORAGE_SECRET;
+if(trainingStorage&&(local||legacyRoot))throw Error('AMBIGUOUS_IMPORT_STORAGE');
+const legacySourceIntake=trainingStorage?LegacySourceIntake.training(await TrainingLegacyStorage.open({
+  origin:'https://kjqtupegxnnvghxfonui.supabase.co',bucket:legacyDocumentBucket,
+  secret:process.env.TRAINING_IMPORT_STORAGE_SECRET||'',key:process.env.DATA_ENCRYPTION_KEY!,approved:true,createPrivate:true
+}),process.env.DATA_ENCRYPTION_KEY!,Number(process.env.TRAINING_IMPORT_BUDGET_BYTES||8*1024**3)):legacyRoot?await LegacySourceIntake.open(legacyRoot,
   local?'ab-group-local-legacy-source-v1':'ab-group-training-legacy-source-v1',
   process.env.DATA_ENCRYPTION_KEY!,Number(process.env.LEGACY_IMPORT_MAX_BYTES||2*1024**3)):undefined;
 const resetEnabled=resetEnvironment(process.env);

@@ -1,3 +1,4 @@
+import {recordBatch,ensureOpen} from './import-lifecycle.js';
 import {requireImportOwner} from './legacy-source-intake.js';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -34,7 +35,12 @@ const optional=new Set(['vehicleNumber','plate','invoiceReference','receiptRefer
 
 export const originalReference=(input:string)=>input.normalize('NFKC').trim().toLowerCase();
 export const referenceKey=(company:string,type:NewType,source:string)=>'accounting-import:'+company+':'+type+':'+sha(originalReference(source));
+export async function historicalReference(c:any,company:string,type:AccountingType,source:string){
+    if(!(await c.query("select to_regclass('ab.initial_documents') ok")).rows[0].ok)return false;
+    return (await c.query('select 1 from ab.initial_documents where company_id=$1 and kind=$2 and reference_digest=$3',[company,type,sha(originalReference(source))])).rowCount===1;
+}
 export async function importedReference(c:any,company:string,type:NewType,source:string){
+    if(await historicalReference(c,company,type,source))return {historical:true};
     return (await c.query('select value from ab.settings where key=$1',[referenceKey(company,type,source)])).rows[0]?.value;
 }
 export async function accountingImportLock(c:any,s:any){
@@ -116,6 +122,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         requireOk(Object.hasOwn(permission,type),404,'notFound');
         need(m,permission[type],companyId);
         if(batch.status==='Completed')return saved.result;
+        await ensureOpen(c,s,type);
         const result={created:[] as any[],duplicate:0,rejected:0,rows:[] as ReturnType<typeof publicRows>};
         for(const row of saved.rows as Row[]){
             let error=row.error;
@@ -141,6 +148,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         await c.query("update ab.finance_invoice_imports set status='Completed',payload_cipher=$2 where id=$1",
             [batch.id,cipher.seal({...saved,result})]);
         await event(c,cipher,s,companyId,batch.id,'accounting_import_committed',null,{type,created:result.created.length,duplicate:result.duplicate,rejected:result.rejected});
+        if(result.created.length)await recordBatch(c,s,type,batch.id);
         return result;
     }));
 }
