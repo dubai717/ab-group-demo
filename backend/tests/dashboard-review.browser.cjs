@@ -96,6 +96,10 @@ const output=process.env.AB_DASHBOARD_SCREENSHOTS||'work';
   await page.locator('.ab-board-setting').nth(1).locator('button').first().click();
   await page.locator('.ab-board-setting select').first().selectOption('wide');
   await page.locator('[data-board-save]').click();
+  // The saved layout replaces the old summary asynchronously. Wait for its observable effect.
+  await page.locator("[data-board-save]").waitFor({state:"detached"});
+  await page.locator("[data-board-module=counts]").waitFor({state:"detached"});
+  await page.locator("[data-board-action=overall]:enabled").waitFor();
   for(const locale of ['ar','en']){
    await page.evaluate(locale=>setLocale(locale),locale);
    await page.locator('[data-board-action=overall]').waitFor();
