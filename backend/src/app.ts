@@ -544,7 +544,7 @@ export async function build(options: Options) {
         actor: {...m.actor,canEnterLedger:m.state.companies.some((co:any)=>L.canEnter(ledgerRights(m,co.id))),canViewPersonnel:m.state.companies.some((co:any)=>hrRight(m,'view',co.id))},
         viewAs:s.viewAs||null,
         trainingResetAvailable:trainingOwner(m.actor,s),
-        resetTestDatabaseAvailable: options.resetEnabled===true&&m.actor.roleId==='owner'&&m.actor.username==='trial_4db27b82b8bf',
+        resetTestDatabaseAvailable: options.resetEnabled===true&&trainingOwner(m.actor,s),
         testUsersAvailable: options.testUsersEnabled===true&&m.actor.roleId==='owner',
         audit: ownAudit,
         summary: m.policy.summary(),

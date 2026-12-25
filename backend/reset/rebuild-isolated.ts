@@ -1,3 +1,4 @@
+import {activeOwnerWhere,ownerParams} from '../src/owner-identity.js';
 // Rehearsal ONLY. Deliberately refuses every hosted connection. No live reset entrypoint exists.
 import {Pool,PoolClient} from 'pg';
 import {randomUUID,randomBytes} from 'node:crypto';
@@ -18,7 +19,7 @@ export async function rehearseReset(pool:Pool, dataKey:string){
   const migrations=[...first.map((x:any)=>({...x,path:'supabase/migrations/'+x.name})),...plan.migrations];
   requireOk(migrations.length===13,409,'migrationPlanMismatch');
   const bodies=[];for(const m of migrations){const sql=await readFile(m.path,'utf8');requireOk(sha(sql)===m.sha256,409,'approvedHashMismatch');bodies.push(sql);}
-  const owners=(await c.query("select * from ab.users where username='trial_4db27b82b8bf' and role_id='owner' and status='Active'")).rows;requireOk(owners.length===1,409,'originalOwnerRequired');const owner=owners[0];requireOk(!owner.manager_id,409,'ownerManagerDependency');
+  const owners=(await c.query("select * from ab.users where "+activeOwnerWhere,ownerParams())).rows;requireOk(owners.length===1,409,'originalOwnerRequired');const owner=owners[0];requireOk(!owner.manager_id,409,'ownerManagerDependency');
   const outside=(m:any)=>({rows:m.rows.filter((x:any)=>x.s!=='ab'&&!(x.s==='public'&&x.t==='ab_schema_migrations')),constraints:m.constraints.filter((x:any)=>x.s!=='ab'),policies:m.policies.filter((x:any)=>x.schemaname!=='ab'),triggers:m.triggers.filter((x:any)=>x.s!=='ab')});
   const outsideBefore=JSON.stringify(outside(await manifest(c)));
   const keep:Record<string,any[]>={};

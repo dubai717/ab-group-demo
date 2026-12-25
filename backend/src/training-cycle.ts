@@ -1,12 +1,13 @@
+import {isOwnerIdentity,ownerTenant} from './owner-identity.js';
 import type {PoolClient} from 'pg';
 import {requireOk,security,sha} from './core.js';
 import {testUsersEnvironment} from './test-users.js';
 
 // This policy is specific to the reviewed staging organization. Never infer scope from a role alone.
-export const trainingTenant='0e2799e4-f391-4cc9-8f5c-66e5b20b60af';
+export const trainingTenant=ownerTenant;
 export function trainingOwner(actor:any,s:any,env=process.env){
   return testUsersEnvironment(env)&&s.tenant_id===trainingTenant&&!s.viewAs&&
-    actor.roleId==='owner'&&actor.username==='trial_4db27b82b8bf'&&actor.id===s.user_id;
+    actor.roleId==='owner'&&actor.status==='Active'&&isOwnerIdentity(s.tenant_id,actor.id)&&actor.id===s.user_id;
 }
 export const retain='organizations roles permissions role_permissions emirates users areas area_aliases bank_references companies company_licenses departments user_companies user_departments permission_grants hr_employees hr_library documents document_versions hr_library_versions hr_document_records hr_models hr_incentive_rules finance_accounts finance_chart finance_funds finance_custody_routes finance_items finance_notification_rules settings communication_templates customer_templates vehicle_letter_templates saved_reports report_schedules report_shares contact_channels wa_settings wa_routes hr_eos_estimates'.split(' ');
 const archive=new Set('audit_events bank_accounts collection_attempts contracting_companies contracting_events customer_drafts customer_events customer_file_reviews customer_files customer_numbers customers document_archive_events finance_custody_moves finance_custody_transfers finance_entries finance_events finance_invoice_links finance_journals finance_kpi_facts finance_notifications finance_operations finance_receipt_batches finance_receipts finance_vouchers hr_audit_events hr_task_events investor_agreement_series investor_agreement_versions investor_agreements investor_capital_links investor_cash_receipts investor_cash_refunds investor_custody investor_events investor_funding_requests investor_funding_versions investor_identity_links investor_profile_versions investor_profiles investor_version_approvals marketing_contracts marketing_events notification_receipts request_dedup sessions tasks vehicle_allocations vehicle_assets vehicle_contracts vehicle_events vehicle_funds vehicle_invoices vehicle_numbers vehicle_requests vehicles finance_work_amounts finance_cheques finance_deposits finance_handovers finance_handover_items report_runs'.split(' '));

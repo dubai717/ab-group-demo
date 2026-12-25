@@ -12,8 +12,10 @@ import {disposeSyntheticDatabase} from './dispose-synthetic-database.js';
 
 test('training control requires the real staging owner',()=>{
   const env={APP_ENV:'staging',PUBLIC_ORIGIN:'https://ab-group-demo.onrender.com',SUPABASE_URL:'https://gwcujfbckejzacdoobua.supabase.co'};
-  const a={id:randomUUID(),roleId:'owner',username:'trial_4db27b82b8bf'},s={user_id:a.id,tenant_id:org};
-  assert.ok(trainingOwner(a,s,env));
+  const a={id:randomUUID(),roleId:'owner',status:'Active',username:'Ali'},s={user_id:a.id,tenant_id:org};
+  // Neither an alias nor an owner role on a different account is sufficient.
+  assert.ok(!trainingOwner(a,s,env));
+  assert.ok(!trainingOwner({...a,username:'another-alias'},s,env));
   assert.ok(!trainingOwner(a,s,{...env,APP_ENV:'production'}));
   assert.ok(!trainingOwner(a,{...s,viewAs:{}},env));
   assert.ok(!trainingOwner(a,{...s,tenant_id:randomUUID()},env));
