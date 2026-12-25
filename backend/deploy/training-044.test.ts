@@ -32,3 +32,24 @@ test('unresolved residence and uncertain classifications stay unresolved',()=>{
   assert.throws(()=>projectCustomer({...row,file_number:'999'},sourceRow,[company]));
  }
 });
+
+import {indexedFiles,operationalProfile} from './training-044.js';
+test('only unique visa labels resolve to a primary licence without altering source, status or type',()=>{
+ const companies=[{id:'A',shortName:'Co A',tradeLicenseNumber:'00123'}];
+ const raw={'Visa Branch':'Co. A','Driving LIC NO':'00012','Passport No':'009','Natonal ID NO':'784-1990-1234567-1'};
+ const p=operationalProfile(source(raw),companies);
+ assert.equal(p.residencyCompanyId,'A');assert.equal(p.residencyTradeLicense,'00123');
+ assert.equal(p.identityDocuments.find((x:any)=>x.kind==='driving').number,'00012');
+ assert.equal(p.legacy.raw['Passport No'],'009');
+ assert.deepEqual(operationalProfile(structuredClone(p),companies),p);
+ assert.ok(!operationalProfile(source(raw),[...companies,...companies]).residencyCompanyId);
+});
+test('the sealed file index binds approved byte intervals only, preserving empty entries',()=>{
+ const state={state:'sealed',files:[{parts:[{},{}],size:4194306}]};
+ const a={field:'Costomer PIC',sha256:'test',offset:4194303,bytes:3};
+ const files=indexedFiles(state,[a,{offset:4194306,bytes:0}],new Set(['test']));
+ assert.equal(files[0].kind,'photo');assert.equal(files[0].locator.parts.length,2);
+ assert.equal(files[0].scanStatus,'clean');assert.equal(files[1].scanStatus,'empty');
+ assert.equal(indexedFiles(state,[a])[0].scanStatus,'pending');
+ assert.throws(()=>indexedFiles(state,[{...a,bytes:4}]));
+});

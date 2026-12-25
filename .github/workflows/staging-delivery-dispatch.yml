@@ -403,6 +403,9 @@ jobs:
         run: |
           git show "$GITHUB_SHA:backend/deploy/training-storage.mjs" > backend/deploy/training-storage.mjs
           node backend/deploy/training-storage.mjs
+      - name: Prepare pinned offline scanner without customer data or credentials
+        if: needs.policy.outputs.training_044 == 'true' && needs.source.outputs.sha == 'c6969f6a20c7b147686d5ff596f9c3612660df74'
+        run: docker pull clamav/clamav@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
       - name: Verify encrypted backup, restore, rehearse and apply only training 044
         if: needs.policy.outputs.training_044 == 'true'
         env:
@@ -414,6 +417,7 @@ jobs:
           DATA_ENCRYPTION_KEY: ${{ secrets.DATA_ENCRYPTION_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          RENDER_API_KEY: ${{ needs.source.outputs.sha == 'c6969f6a20c7b147686d5ff596f9c3612660df74' && secrets.RENDER_API_KEY || '' }}
         run: node --import tsx backend/deploy/training-044.ts
       - name: Remove only isolated runner copies
         if: always() && (steps.current-schema.outputs.pending != '0' || needs.policy.outputs.training_044 == 'true')
