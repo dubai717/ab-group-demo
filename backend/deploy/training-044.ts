@@ -83,7 +83,7 @@ export async function apply(c:any,sql:string,expected:any){
 // S01-021. Only the original sealed training cohort, never subsequent imports.
 // Only Visa Branch can establish both links. Bank, work location, activity
 // dates and expired documents are not evidence for any other classification.
-const customerScope='4048044b906b8d30c1732caf6538bd03914d281ddd33a56414607b3a2bcd0723';
+const customerScope='2592d5e8975e116bdade9e596f83600d9817c67b1e37376410aa4002cc32f4a6';
 const cohortSql=`select encode(sha256(convert_to(string_agg(concat_ws('|',id,initial_source_id,file_number,
  coalesce(status,'-'),coalesce(type,'-'),coalesce(company_id::text,'-'),revision,md5(payload_cipher::text)),E'\\n'
  order by file_number),'utf8')),'hex') scope from ab.customers`;
@@ -131,12 +131,136 @@ export function projectCustomer(row:any,original:any,companies:any[]){
  }
  return {status,type,company,profile,fields,review};
 }
-async function reconcile(c:any,key:string,expected:string,reference?:string){
+
+import {createDecipheriv} from 'node:crypto';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+
+const image='clamav/clamav@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd';
+const sourceChunkBytes=4*1024*1024;
+const origin='https://kjqtupegxnnvghxfonui.supabase.co',bucket='ab-legacy-training-private';
+const run=promisify(execFile);
+async function get(url:string,headers:Record<string,string>){
+ const r=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(45000)});
+ need(r.status===200);return r;
+}
+async function scanArchive(manifest:any,files:any[],key:string){
+ stage='PRIVATE_TRAINING_READER';
+ const token=process.env.RENDER_API_KEY;need(token);
+ const name='TRAINING_IMPORT_STORAGE_SECRET';
+ const entry=await (await get('https://api.render.com/v1/services/srv-dbkedmou01pc73de5fh0/env-vars/'+name,{authorization:'Bearer '+token})).json() as any;
+ need(entry.key===name&&entry.value&&entry.value!==token);
+ const headers:Record<string,string>={apikey:entry.value};
+ if(!entry.value.startsWith('sb_secret_'))headers.Authorization='Bearer '+entry.value;
+ const config=await (await get(origin+'/storage/v1/bucket/'+bucket,headers)).json() as any;
+ need(config.id===bucket&&config.public===false);
+ const f=manifest.files[0];
+ need([manifest.id,f.objectId].every(x=>/^[0-9a-f-]{36}$/.test(x)));
+ const folder=await mkdtemp('/tmp/ab-scan-');
+ try{
+  stage='TRAINING_PART_INTEGRITY';
+  let index=-1,part:Buffer=Buffer.alloc(0),last=0;
+  const items=files.filter(x=>x.bytes>0).sort((a,b)=>a.offset-b.offset);
+  need(items.length===3513);
+  for(const [i,a] of items.entries()){
+   need(a.offset>=last&&a.offset+a.bytes<=f.size&&a.bytes<=100*1024*1024);
+   const out=Buffer.alloc(a.bytes);
+   for(let n=0;n<a.bytes;){
+    const pos=a.offset+n,k=Math.floor(pos/sourceChunkBytes);
+    if(index!==k){
+     index=k;
+     const path=['legacy-v1',tenant,'customers',manifest.id,f.objectId,k].join('/');
+     const {digest,bytes}=f.parts[k];
+     need(bytes===Math.min(sourceChunkBytes,f.size-k*sourceChunkBytes));
+     const r=await get(origin+'/storage/v1/object/authenticated/'+bucket+'/'+path,headers);
+     const encrypted=Buffer.from(await r.arrayBuffer());
+     need(encrypted.length===bytes+28);
+     const d=createDecipheriv('aes-256-gcm',Buffer.from(key,'base64'),encrypted.subarray(0,12));
+     d.setAAD(Buffer.from(JSON.stringify([origin,bucket,path,digest,bytes])));
+     d.setAuthTag(encrypted.subarray(12,28));
+     part=Buffer.concat([d.update(encrypted.subarray(28)),d.final()]);
+     need(sha(part)===digest);
+    }
+    const count=part.copy(out,n,pos%sourceChunkBytes);need(count>0);n+=count;
+   }
+   need(sha(out)===a.sha256);
+   await writeFile(folder+'/'+i,out,{flag:'wx',mode:0o600});
+   last=a.offset+a.bytes;
+  }
+  stage='OFFLINE_ATTACHMENT_SCAN';
+  // No network, no credentials, no workspace or Docker socket in the scanner.
+  const {stdout}=await run('docker',['run','--rm','--network=none','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
+   '--user',process.getuid!()+':'+process.getgid!(),'--tmpfs','/tmp:rw,noexec,nosuid,size=512m',
+   '-v',folder+':/input:ro','--entrypoint','clamscan',image,'--no-summary','--alert-exceeds-max=yes','--recursive','/input'],
+   {env:{PATH:process.env.PATH},timeout:600000,maxBuffer:1024*1024});
+  const lines=new Set(stdout.split(/\r?\n/));
+  need(items.every((_,i)=>lines.has('/input/'+i+': OK')));
+  return new Set<string>(items.map(x=>x.sha256));
+ }finally{await rm(folder,{recursive:true,force:true});}
+}
+export function indexedFiles(state:any,files:any[],clean=new Set<string>()){
+ const f=state.files[0];
+ return files.map((a,i)=>{
+  const {offset,bytes:size,sha256}=a;
+  need(state.state==='sealed'&&Number.isSafeInteger(offset)&&offset>=0&&Number.isSafeInteger(size)&&size>=0&&offset+size<=f.size);
+  const parts=[];
+  for(let index=Math.floor(offset/sourceChunkBytes);index*sourceChunkBytes<offset+size&&size;index++){
+   const p=f.parts[index];need(p);
+   parts.push({index,digest:p.digest,bytes:p.bytes});
+  }
+  const kind=({'ownership':'ownership','insurance':'insurance','Photo':'photo','Costomer PIC':'photo','Passport Copy':'passport','Driving LIC Copy':'driving','Natonal ID':'emiratesId'} as any)[a.field]||'other';
+  const name=String(a.originalMetadata?.FileName||a.path||a.field||'document').split(/[\\/]/).pop()!.replace(/[\x00-\x1f]/g,'').slice(-200)||'document';
+  const format=String(a.detectedFormat||name.split('.').pop()).toLowerCase();
+  const mime=({pdf:'application/pdf',png:'image/png',jpeg:'image/jpeg',jpg:'image/jpeg',bmp:'image/bmp',webp:'image/webp'} as any)[format]||'application/octet-stream';
+  const status=!size?'empty':clean.has(sha256)?'clean':'pending';
+  return {id:'access-'+i,version:1,retained:true,kind,name,title:a.field||name,size,mime,scanStatus:status,
+   locator:{tenant:state.tenant,kind:state.kind,session:state.id,attachment:f.objectId,parts,offset,sha256}};
+ });
+}
+// Map source-only attributes without inventing defaults, verification, or payments.
+export function operationalProfile(p:any,companies:any[]){
+ const raw=p.legacy.raw;
+ const value=(key:string,max=100)=>{
+  const v=raw[key],s=String(v?.$accessBigInt??(['string','number'].includes(typeof v)?v:'')).trim();
+  return !/^(none|nil|null|n\/a)$/i.test(s)&&s.length<=max?s:'';
+ };
+ const day=(key:string)=>{
+  const v=raw[key],d=String(v?.$accessDate??v??'').split('T')[0];
+  return /^\d{4}-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().startsWith(d)?d:'';
+ };
+ const docs=p.identityDocuments;
+ function add(kind:string,fields:any){
+  if(!Object.values(fields).some(Boolean)||docs.some((x:any)=>x.kind===kind))return;
+  docs.push({kind,number:'',issuedOn:'',expiresOn:'',...fields});
+ }
+ const national=value('Natonal ID NO');
+ if(/^784-?\d{4}-?\d{7}-?\d$/.test(national))add('emiratesId',{number:national,expiresOn:day('Natonal ID Ex Date')});
+ add('passport',{number:value('Passport No'),expiresOn:day('Passport Ex Date')});
+ add('driving',{number:value('Driving LIC NO'),issuer:value('ISSUED PLACE',240)});
+ if(!p.workPermitNumber&&value('Labour Card NO'))p.workPermitNumber=value('Labour Card NO');
+ const issuedOn=day('Visa Issued Date'),expiresOn=day('Visa Ex Date');
+ if(!issuedOn||!expiresOn||issuedOn<=expiresOn)add('residence',{category:value('Kind of Visa'),issuedOn,expiresOn});
+ const norm=(v:unknown)=>String(v??'').normalize('NFKC').toLowerCase().replace(/[\s.,\-،]+/g,'');
+ const label=norm(value('Visa Branch',240));
+ const matches=companies.filter(c=>label&&[c.arabicName,c.englishName,c.shortName,c.tradeLicenseNumber].some(x=>norm(x)===label));
+ const co=matches.length===1?matches[0]:null;
+ if(co&&(!p.residencyCompanyId||p.residencyCompanyId===co.id)){
+  p.residencyCompanyId=co.id;
+  if(co.tradeLicenseNumber&&!p.residencyTradeLicense)p.residencyTradeLicense=co.tradeLicenseNumber;
+  add('residence',{residenceCompanyId:co.id});
+  for(const doc of docs)if(doc.kind==='residence'&&!doc.residenceCompanyId)doc.residenceCompanyId=co.id;
+ }
+ return p;
+}
+
+const normalize=(v:string)=>String(v||'').normalize('NFKC').toLowerCase().replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/[\u064B-\u065F\u0670ـ]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+async function reconcile(c:any,key:string,expected:string,reference?:{proof:string;clean:Set<string>}){
  const cipher=security(key);
  await c.query('begin isolation level repeatable read');
  try{
   await c.query("set local lock_timeout='5s'");
-  await c.query('lock table ab.customers,ab.initial_sources,ab.companies in share row exclusive mode');
+  await c.query('lock table ab.customers,ab.initial_sources,ab.companies,ab.company_licenses in share row exclusive mode');
   need((await c.query(cohortSql)).rows[0].scope===expected);
   const [source,...others]=(await c.query(`select s.* from ab.initial_sources s join ab.users u on u.tenant_id=s.tenant_id and u.id=s.actor_id
    where s.tenant_id=$1 and s.kind='customers' and not s.current_source and s.imported_rows=783 and u.role_id='owner' and u.status='Active'`,[tenant])).rows;
@@ -144,7 +268,8 @@ async function reconcile(c:any,key:string,expected:string,reference?:string){
   const manifest=cipher.open(source.state_cipher);
   need(manifest.actor===source.actor_id&&manifest.tenant===tenant&&manifest.id===source.id&&manifest.kind==='customers'&&
    manifest.state==='sealed'&&manifest.files.length===1&&manifest.files[0].size===Number(source.next_byte));
-  const companies=(await c.query('select id,data from ab.companies where tenant_id=$1 order by id',[tenant])).rows;
+  const companies=(await c.query(`select c.id,c.data,l.number from ab.companies c join ab.company_licenses l on l.company_id=c.id and l.tenant_id=c.tenant_id and l.is_primary where c.tenant_id=$1 order by c.id`,[tenant])).rows.map((r:any)=>({...r.data,id:r.id,tradeLicenseNumber:r.number}));
+  need(companies.length===3&&new Set(companies.map((x:any)=>x.id)).size===3);
   const read=async()=> (await c.query('select * from ab.customers where tenant_id=$1 and initial_source_id=$2 order by file_number',[tenant,source.id])).rows;
   const before=await read();
   need(before.length===783&&new Set(before.map((r:any)=>r.file_number)).size===783);
@@ -161,31 +286,47 @@ async function reconcile(c:any,key:string,expected:string,reference?:string){
      (!a.bytes||/^[0-9a-f]{64}$/.test(a.sha256)));
     seen.add(tag);attachments++;if(!a.bytes)empty++;
    }
-   const {profile,status,type,company,fields,review}=projectCustomer(row,original,companies);
-   projection.push({id:row.id,status,type,company,profile,fields,review});
-   if(fields.some(k=>k!=='noResidence'))updates.push({id:row.id,status,type,company,payload_cipher:JSON.stringify(profile)===JSON.stringify(original)?row.payload_cipher:cipher.seal(profile)});
-   events.push({id:row.id,fields:[...fields,...review.map(k=>'review:'+k)]});
+   need(original.legacy.raw['Costomer ID']===Number(row.file_number)&&[1,2].includes(row.revision)&&!original.legacy.documents);
   }
   need(hashes.size===1&&attachments===3515&&empty===2);
+  const clean=reference?.clean??await scanArchive(manifest,before.flatMap((r:any)=>cipher.open(r.payload_cipher).legacy.attachments),key);
+  stage=reference?'TRAINING_BIND_DOCUMENTS':'ISOLATED_BIND_DOCUMENTS';
+  for(const row of before){
+   const profile=operationalProfile(cipher.open(row.payload_cipher),companies);
+   const company=profile.residencyCompanyId||row.company_id;
+   need(!row.company_id||row.company_id===company);
+   profile.legacy.documents=indexedFiles(manifest,profile.legacy.attachments,clean);
+   need(profile.legacy.documents.every((x:any)=>x.scanStatus===(x.size?'clean':'empty')));
+   const docs=profile.identityDocuments.filter((x:any)=>x.number);
+   const tokens=[...new Set([...row.search_tokens,...docs.map((x:any)=>cipher.digest(normalize(x.number)))])];
+   const official=[...new Set([...row.official_keys,...docs.filter((x:any)=>['passport','emiratesId'].includes(x.kind)).map((x:any)=>cipher.digest(x.kind+':'+normalize(x.number)))])];
+   projection.push({id:row.id,company,profile,tokens,official});
+   updates.push({id:row.id,company,payload_cipher:cipher.seal(profile),tokens,official});
+   events.push({id:row.id,fields:['identityDocuments','retainedAttachments',...(company?['residencyTradeLicense']:[])]});
+  }
   const proof=sha(JSON.stringify([companies,projection]));
-  if(reference)need(reference===proof);
-  const result=await c.query(`update ab.customers c set company_id=x.company,status=x.status,type=x.type,payload_cipher=x.payload_cipher,revision=c.revision+1,updated_at=now()
-    from jsonb_to_recordset($1::jsonb) as x(id uuid,company uuid,status text,type text,payload_cipher text)
-    where c.id=x.id and c.tenant_id=$2 and c.initial_source_id=$3 and c.revision=1`,[JSON.stringify(updates),tenant,source.id]);
+  if(reference)need(reference.proof===proof);
+  const result=await c.query(`update ab.customers c set company_id=x.company,search_tokens=x.tokens,official_keys=x.official,payload_cipher=x.payload_cipher,revision=c.revision+1,updated_at=now()
+    from jsonb_to_recordset($1::jsonb) as x(id uuid,company uuid,tokens text[],official text[],payload_cipher text)
+    where c.id=x.id and c.tenant_id=$2 and c.initial_source_id=$3 and c.revision in (1,2)`,[JSON.stringify(updates),tenant,source.id]);
   need(result.rowCount===updates.length);
   const log=await c.query(`insert into ab.audit_events(id,tenant_id,actor_id,action,entity_type,entity_id,fields,request_id)
-   select gen_random_uuid(),$1,$2,'initial_customer_reconciliation','customer',id,fields,$3
+   select gen_random_uuid(),$1,$2,'initial_customer_documents','customer',id,fields,$3
    from jsonb_to_recordset($4::jsonb) as x(id text,fields text[])`,[tenant,source.actor_id,source.id,JSON.stringify(events)]);
   need(log.rowCount===783);
   const after=await read();need(after.length===before.length);
-  function fixed({company_id,status,type,payload_cipher,revision,updated_at,...rest}:any){return JSON.stringify(rest);}
+  function fixed({company_id,search_tokens,official_keys,payload_cipher,revision,updated_at,...rest}:any){return JSON.stringify(rest);}
   for(const [i,row] of after.entries()){
    const p=projection[i];
-   need(fixed(row)===fixed(before[i])&&row.company_id===p.company&&row.status===p.status&&row.type===p.type&&row.revision===(p.fields.some((k:string)=>k!=='noResidence')?2:1)&&
+   need(fixed(row)===fixed(before[i])&&row.company_id===p.company&&row.revision===before[i].revision+1&&JSON.stringify(row.search_tokens)===JSON.stringify(p.tokens)&&JSON.stringify(row.official_keys)===JSON.stringify(p.official)&&
      JSON.stringify(cipher.open(row.payload_cipher))===JSON.stringify(p.profile));
   }
+  const example=projection[before.findIndex((x:any)=>Number(x.file_number)===455)];
+  need(example&&example.profile.legacy.documents.length>0);
+  const linked=projection.filter(x=>x.profile.residencyTradeLicense).length;
+  console.log('PASS scoped operational mapping sample=455 files='+example.profile.legacy.documents.length+' linkedLicences='+linked+' verified=3513');
   await c.query('commit');
-  return {proof,updated:updates.length,attachments,empty};
+  return {proof,clean,updated:updates.length,attachments,empty};
  }catch(e){await c.query('rollback');throw e;}
 }
 
@@ -204,7 +345,7 @@ async function main(){
    await c.query('begin isolation level repeatable read read only');
    await c.query("set local timezone='UTC'");
    const ledger=await baseline(c);
-   const repair=ledger.done&&e.AB_STAGING_SOURCE_SHA==='fcd33ea37289e89c674b6388eb0788687412550a';
+   const repair=ledger.done&&e.AB_STAGING_SOURCE_SHA==='c6969f6a20c7b147686d5ff596f9c3612660df74';
    if(ledger.done&&!repair){await c.query('rollback');}
    else{
     if(repair){
@@ -258,7 +399,7 @@ async function main(){
     if(repair){
      stage='TRAINING_CUSTOMER_CORRECTION';
      need(rehearsal);
-     const receipt=await reconcile(c,e.DATA_ENCRYPTION_KEY!,customerScope,rehearsal.proof);
+     const receipt=await reconcile(c,e.DATA_ENCRYPTION_KEY!,customerScope,rehearsal);
      console.log('PASS TRAINING_CUSTOMER_CORRECTION rows_checked=783 updated='+receipt.updated+' attachments='+receipt.attachments+' empty='+receipt.empty);
     }else{
      stage='APPLY_TRAINING_044';
