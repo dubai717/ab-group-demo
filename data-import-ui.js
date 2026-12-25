@@ -347,9 +347,20 @@
     }
     return;
    }
+   let recordIndex=first?-1:0;
    for(const values of [[t('المرجع','Reference'),...(kind==='deposit'?[]:[t('الرقم القديم','Old number')]),t('الشركة','Company'),t('المرفقات','Attachments'),t('التاريخ','Date'),t('العميل','Customer'),t('المركبة','Vehicle'),t('المبلغ','Amount'),t('العملة','Currency'),t('الروابط','Links')],
     ...rows.map(v=>[v.sourceKey,...(kind==='deposit'?[]:[v.oldNumber??v.sourceKey]),v.companyName||v.companyId,v.attachments??v.archive?.files?.length??0,v.date,v.customerNumber,v.vehicleNumber,v.amount,v.currency,v.links?.map(l=>l.reference).join(', ')])].slice(first?0:1)){
     const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
+    const record=rows[recordIndex++];
+    for(const file of record?.documents||[]){
+     const b=document.createElement('button');b.type='button';b.disabled=file.scanStatus!=='clean';
+     b.textContent=file.name+(b.disabled?' · '+file.scanStatus:'');
+     b.onclick=()=>AttachmentViewer.show([{name:file.name,load:async()=>{
+      const data=await sourceApi(kind,'/history/'+record.id+'/files/'+file.id+'?'+new URLSearchParams({companyId:record.companyId}));
+      return new Blob([Uint8Array.from(atob(data.base64),x=>x.charCodeAt(0))],{type:data.mime});
+     }}],0);
+     tr.cells[kind==='deposit'?2:3].append(b);
+    }
    }
   }
   async function saved(offset=0){

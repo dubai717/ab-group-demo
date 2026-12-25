@@ -1,3 +1,4 @@
+import {indexImport} from './retained.js';
 import {sectionPage} from './section-package.js';
 import {wholeImport,scanFields} from './whole-import.js';
 import {z} from 'zod';
@@ -44,8 +45,9 @@ export function registerPreparedVehicles(app:any,route:any,store:LegacySourceInt
   const last=start+pos===source.size,token=cipher.digest(JSON.stringify([p,id,d.manifestDigest,start,co,batch]));
   const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,attachments:x.archive.files.length}:x.row),[...seen],[],page.attachments,page.empty);
   if(!d.confirmed)return result;
-  for(const {row,prepared} of batch){
+  for(const {row,prepared,archive} of batch){
    const co=row.companyId;
+   if(archive)prepared.retainedImport={original:archive.original,documents:await indexImport(cipher.open(state.state_cipher),archive.files,source,adapter.scanner)};
    const result=await adapter.save(c,m,s,co,row,prepared,null,[]);
    if(row.status!=='Active')await c.query('update ab.vehicles set status=$1 where id=$2 and company_id=$3',[row.status,result.id,co]);
   }

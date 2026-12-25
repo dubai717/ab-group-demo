@@ -31,13 +31,15 @@ try{
   return new Response(objects.get(path),{status:objects.has(path)?200:404});
  });
  const legacySourceIntake=LegacySourceIntake.training(storage,f.secret.key,(large?256:packages?128:32)*1024**2);
- app=await build({origin,pool:f.runtime,auth:f.auth,objects:f.objects,key:f.secret.key,secureCookies:false,legacySourceIntake});
+ app=await build({origin,pool:f.runtime,auth:f.auth,objects:f.objects,key:f.secret.key,secureCookies:false,legacySourceIntake,scan:async()=>'clean'});
  await app.listen({host:'127.0.0.1',port:3655});
  const keys=[...scalarFields,...attachmentFields];
+ const photo=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
  const row={...Object.fromEntries(keys.map(k=>[k,null])),'Costomer ID':717031,'Costomer Stute':'Terminated',
   'Costomer Name':'Synthetic historical','Costomer Mobil NO':'004-OLD','Visa Branch':'Historic name',
   'Costomer PIC':[{extraction:'decoded',data:Buffer.concat([Buffer.from('BM'),randomBytes((large?129:9)*1024**2)]),rawMetadata:{FileName:'sample.bmp'}}]};
- exportBundle({columns:keys.map(name=>({name,type:'fixture'})),rows:[row,{...row,'Costomer ID':717032,'Costomer PIC':null}],sourceSha256:'b'.repeat(64),sourceBytes:large?140000000:10000000,tableName:'Costomer'},folder);
+ exportBundle({columns:keys.map(name=>({name,type:'fixture'})),rows:[row,{...row,'Costomer ID':455,'Passport No':'P00455','Driving LIC NO':'D455','Natonal ID NO':'784-1990-1234567-1',
+   ...Object.fromEntries(['Costomer PIC','Passport Copy','Natonal ID','Driving LIC Copy'].map(field=>[field,[{extraction:'decoded',data:photo,rawMetadata:{FileName:'test.png'}}]]))}],sourceSha256:'b'.repeat(64),sourceBytes:large?140000000:10000000,tableName:'Costomer'},folder);
  browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const p=await browser.newPage({viewport:{width:1440,height:980}}),errors=[];
  p.setDefaultTimeout(packages?240000:large?120000:12000);
@@ -55,7 +57,21 @@ try{
  assert.equal((await f.admin.query('select id from ab.customers where file_number=717031')).rowCount,0);
  await byName('Approve full import');
  await p.getByText(/Saved and reconciled 100%.*2\/2/).first().waitFor();
- await click('[data-close]');console.log('PASS customers');
+ await click('[data-close]');const customer=(await f.admin.query('select id from ab.customers where file_number=455')).rows[0];
+ await p.evaluate(id=>CustomerUI.open(id),customer.id);
+ await p.waitForFunction(()=>[...document.querySelectorAll('[data-customer-thumbnail] img')].some(img=>img.naturalWidth===1));
+ for(const kind of ['passport','driving','emiratesId'])await p.locator('[data-customer-document="'+kind+'"] img').first().waitFor();
+ assert.match(await p.locator('body').innerText(),/P00455/);
+ const again=await p.evaluate(async id=>{
+  const key='customers/'+id,info=await CenterForms.api(key);
+  await CenterForms.api(key+'/group-profile','PATCH',{revision:info.revision,fullName:'Edited 455',birthDate:'',residencyEmployer:'Historic name',nationality:'',notes:'edited'},crypto.randomUUID());
+  await CustomerUI.open(id);
+  const list=await CenterForms.api(key+'/files');
+  return Promise.all(list.rows.map(async file=>[file.locator,(await CenterForms.api(key+'/files/'+file.id)).base64]));
+ },customer.id);
+ assert.equal(again.length,4);for(const [locator,bytes] of again){assert.ok(!locator);assert.equal(bytes,photo.toString('base64'));}
+ await p.waitForFunction(()=>[...document.querySelectorAll('[data-customer-thumbnail] img')].some(img=>img.naturalWidth===1));
+ console.log('PASS customers 455 PNG and documents');
  const companyId=f.co1,customerFileNumber='717031',fileNumber='800101';
  const upload=async(kind,doc)=>{
   const picker=p.locator('input[accept=".jsonl"]');
@@ -72,7 +88,7 @@ try{
    const files={},attachments=[];
    const count=kind==='vehicles'?1180:1;
    for(let i=0;i<count;i++){
-    const path='files/'+i+'.jpg',b=randomBytes(i?64:5*1024**2);
+    const path='files/'+i+'.png',b=i===1?randomBytes(5*1024**2):photo;
     files[path]=b;
     attachments.push({originalReference:records[i%n].originalReference,field:'Photo',path,bytes:b.length,sha256:sha(b)});
    }
@@ -125,6 +141,21 @@ try{
    if(r.kind!=='deposit')assert.match(saved.oldNumber,/^000[0-9]+$/);
    assert.ok(saved.archive.end>saved.archive.offset);
   }
+  const retrieved=await p.evaluate(async ([id,co])=>{
+   const read=async path=>{
+    const list=await CenterForms.api(path+'/files');
+    return (await CenterForms.api(path+'/files/'+list.rows[0].id)).base64;
+   };
+   const results=[await read('vehicles/'+id)];
+   for(const kind of ['invoice','receipt','voucher','deposit']){
+    const path='legacy-source-intake/'+kind+'/history',query='?companyId='+co;
+    const rows=(await CenterForms.api(path+query)).rows.concat((await CenterForms.api(path+query+'&offset=50')).rows);
+    const record=rows.find(x=>x.documents.length);
+    results.push((await CenterForms.api(path+'/'+record.id+'/files/'+record.documents[0].id+query)).base64);
+   }
+   return results;
+  },[vehicles[0].id,f.co1]);
+  assert.deepEqual(retrieved,Array(5).fill(photo.toString('base64')));
   console.log('PASS 880 vehicles, 1180 attachments, company links and financial old numbers');
  }
  assert.deepEqual(errors,[]);

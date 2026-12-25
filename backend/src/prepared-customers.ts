@@ -1,3 +1,5 @@
+import {operationalProfile} from './operational-profile.js';
+import {indexImport} from './retained.js';
 import {wholeImport,scanFields} from './whole-import.js';
 import {randomUUID,createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -19,7 +21,7 @@ const frame=z.object({fileNumber:z.number().int().positive(),raw:z.record(z.stri
  }).strict()).max(256)}).strict();
 const input=z.object({manifestDigest:hash,...scanFields}).strict();
 type Cipher=ReturnType<typeof security>;
-export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cipher:Cipher,id:string,body:unknown){
+export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cipher:Cipher,id:string,body:unknown,scanner?:any,companies:any[]=[]){
  const d=input.parse(body),p={tenant:s.tenant_id,actor:s.user_id,kind:'customers' as const};
  const file=await store.inTransaction(c).reader(p,z.uuid().parse(id),d.manifestDigest);
  requireOk(file.name.endsWith('.abpack'),422,'preparedSourceRequired');
@@ -58,13 +60,16 @@ export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cip
  if(!d.confirmed)return result;
  for(const {mapped,attachments,source} of batch){
   const v=mapped.candidate,customer=randomUUID();
-  const profile={fullName:v.fullName,nationality:v.nationality,birthDate:v.birthDate,residencyEmployer:v.residencyEmployer,
+  const profile:any={fullName:v.fullName,nationality:v.nationality,birthDate:v.birthDate,residencyEmployer:v.residencyEmployer,
    residencyCompanyId:null,sponsorCompanyId:null,notes:v.notes,identityDocuments:[],address:{details:v.addressText},
    phones:v.phone?[{...v.phone,id:randomUUID(),primary:true,whatsapp:false}]:[],
    legacy:{source,raw:mapped.raw,attachments,issues:mapped.issues,openedOn:v.openedOn,endedOn:v.endedOn}};
-  const tokens=[v.fullName,v.nationality,v.phone?.number].filter(Boolean).map(x=>cipher.digest(P.normalize(x)));
-  await c.query(`insert into ab.customers(id,tenant_id,initial_source_id,file_number,type,status,payload_cipher,search_tokens,created_by)
-   values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[customer,p.tenant,id,mapped.originalFileNumber,v.type,v.status,cipher.seal(profile),tokens,p.actor]);
+  Object.assign(profile.legacy,{documents:await indexImport(cipher.open(state.state_cipher),attachments,file,scanner)});
+  operationalProfile(profile,companies);
+  const tokens=[...profile.identityDocuments.map((doc:any)=>doc.number),v.fullName,v.nationality,v.phone?.number].filter(Boolean).map(x=>cipher.digest(P.normalize(x)));
+  await c.query(`insert into ab.customers(id,tenant_id,initial_source_id,file_number,type,status,payload_cipher,search_tokens,created_by,company_id,official_keys)
+   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[customer,p.tenant,id,mapped.originalFileNumber,v.type,v.status,cipher.seal(profile),tokens,p.actor,profile.residencyCompanyId,
+    profile.identityDocuments.filter((x:any)=>['passport','emiratesId'].includes(x.kind)&&x.number).map((x:any)=>cipher.digest(x.kind+':'+P.normalize(x.number)))]);
   await c.query("insert into ab.customer_numbers(tenant_id,next_number) values($1,$2::bigint+1) on conflict(tenant_id) do update set next_number=greatest(ab.customer_numbers.next_number,excluded.next_number)",[p.tenant,mapped.originalFileNumber]);
   await audit(c,p.tenant,p.actor,'initial_customer','customer',customer,['originalFileNumber','source','attachments']);
  }
@@ -72,9 +77,9 @@ export async function preparedCustomers(c:any,s:any,store:LegacySourceIntake,cip
  await recordBatch(c,s,p.kind,id);
  return result;
 }
-export function registerPrepared(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher){
+export function registerPrepared(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher,scanner?:any){
  app.post('/api/legacy-source-intake/customers/:id/records',route(async(c:any,m:any,s:any,r:any)=>{
   requireImportOwner(m);requireOk(store,503,'legacyIntakeUnavailable');
-  return preparedCustomers(c,s,store,cipher,r.params.id,r.body);
+  return preparedCustomers(c,s,store,cipher,r.params.id,r.body,scanner,m.state.companies);
  }));
 }

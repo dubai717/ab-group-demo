@@ -1,3 +1,4 @@
+import {documentScanner} from './document-scanner.js';
 import {TrainingLegacyStorage,legacyDocumentBucket} from './training-legacy-storage.js';
 import {LegacySourceIntake} from './legacy-source-intake.js';
 import {openRuntimePool} from '../deploy/training-runtime.js';
@@ -57,6 +58,8 @@ const resetWorker=resetStore&&process.env.RESET_WORKER_GITHUB_TOKEN?actionsGatew
 const app = await build({
   reportSchedules:true,
   legacySourceIntake,
+  importScanner:trainingStorage&&process.env.SCANNER_URL&&process.env.SCANNER_TOKEN?
+   documentScanner(new URL(process.env.SCANNER_URL),process.env.SCANNER_TOKEN):undefined,
   pool,
   key: process.env.DATA_ENCRYPTION_KEY!,
   origin,
