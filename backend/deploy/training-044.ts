@@ -80,6 +80,115 @@ export async function apply(c:any,sql:string,expected:any){
   await c.query('commit');
  }catch(e){await c.query('rollback');throw e;}
 }
+// S01-021. Only the original sealed training cohort, never subsequent imports.
+// Only Visa Branch can establish both links. Bank, work location, activity
+// dates and expired documents are not evidence for any other classification.
+const customerScope='4048044b906b8d30c1732caf6538bd03914d281ddd33a56414607b3a2bcd0723';
+const cohortSql=`select encode(sha256(convert_to(string_agg(concat_ws('|',id,initial_source_id,file_number,
+ coalesce(status,'-'),coalesce(type,'-'),coalesce(company_id::text,'-'),revision,md5(payload_cipher::text)),E'\\n'
+ order by file_number),'utf8')),'hex') scope from ab.customers`;
+function label(x:unknown){return typeof x==='string'?x.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase():'';}
+const statuses=new Map(Object.entries({ok:'Active',active:'Active','نشط':'Active',pending:'Suspended',suspended:'Suspended','معلق':'Suspended',
+ prospect:'Prospect','محتمل':'Prospect',terminated:'Ended',ended:'Ended','منتهي':'Ended'}));
+const types=new Map(Object.entries({owner:'owner',ownar:'owner','مالك':'owner',driver:'driver','سائق':'driver',
+ 'owner and driver':'owner_driver','ownar and driver':'owner_driver','owner & driver':'owner_driver','owner_driver':'owner_driver','مالك وسائق':'owner_driver'}));
+function absent(x:unknown){return x==null||typeof x==='string'&&['','none','nil'].includes(label(x));}
+function dateValue(x:any){
+ const s=x?.$accessDate??x;
+ if(typeof s!=='string'||!/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?$/.test(s))return '';
+ const d=s.slice(0,10),parsed=new Date(d+'T00:00:00Z');
+ return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===d?d:'';
+}
+export function projectCustomer(row:any,original:any,companies:any[]){
+ const profile=structuredClone(original),raw=profile.legacy.raw,fields:string[]=[],review:string[]=[];
+ need(raw['Costomer ID']===Number(row.file_number)&&row.company_id===null&&row.revision===1);
+ const status=statuses.get(label(raw['Costomer Stute']))??null;
+ const originalType=types.get(label(raw['Kind of Costomer']))??null;
+ need((!row.status||row.status===status)&&(!row.type||row.type===originalType));
+ const visa=raw['Visa Branch'],category=raw['Kind of Visa'];
+ const noResidence=[visa,category,raw['Visa Issued Date'],raw['Visa Ex Date']].every(absent);
+ const type=noResidence?'owner':originalType;
+ if(!status)review.push(absent(raw['Costomer Stute'])?'missingStatus':label(raw['Costomer Stute'])==='panding'?'statusPanding':'unknownStatus');
+ else if(!row.status)fields.push('status');
+ if(!type)review.push(absent(raw['Kind of Costomer'])?'missingType':'unknownType');
+ else if(type!==row.type)fields.push('type');
+ if(noResidence)fields.push('noResidence');
+ const matched=companies.filter(co=>[co.data.arabicName,co.data.englishName].some(v=>label(v)&&label(v)===label(visa)));
+ const company=!absent(visa)&&matched.length===1?matched[0].id:null;
+ need(!profile.residencyCompanyId&&!profile.sponsorCompanyId&&profile.identityDocuments.length===0);
+ if(company){profile.residencyCompanyId=company;fields.push('companyId','residencyCompanyId');}
+ else if(!noResidence)review.push(absent(visa)?'missingVisaBranch':'unmatchedVisaBranch');
+ const issuedOn=dateValue(raw['Visa Issued Date']),expiresOn=dateValue(raw['Visa Ex Date']);
+ const invalid=(!issuedOn&&!absent(raw['Visa Issued Date']))||(!expiresOn&&!absent(raw['Visa Ex Date']))||
+   (issuedOn&&expiresOn&&issuedOn>expiresOn);
+ const kind=typeof category==='string'&&!absent(category)&&category.length<=100?category:'';
+ if(!kind&&!absent(category))review.push('visaCategory');
+ if(invalid)review.push('visaDates');
+ if(kind||!invalid&&(issuedOn||expiresOn)){
+  profile.identityDocuments.push({kind:'residence',number:'',category:kind,issuedOn:invalid?'':issuedOn,
+    expiresOn:invalid?'':expiresOn,residenceCompanyId:company});
+  fields.push('identityDocuments');
+ }
+ return {status,type,company,profile,fields,review};
+}
+async function reconcile(c:any,key:string,expected:string,reference?:string){
+ const cipher=security(key);
+ await c.query('begin isolation level repeatable read');
+ try{
+  await c.query("set local lock_timeout='5s'");
+  await c.query('lock table ab.customers,ab.initial_sources,ab.companies in share row exclusive mode');
+  need((await c.query(cohortSql)).rows[0].scope===expected);
+  const [source,...others]=(await c.query(`select s.* from ab.initial_sources s join ab.users u on u.tenant_id=s.tenant_id and u.id=s.actor_id
+   where s.tenant_id=$1 and s.kind='customers' and not s.current_source and s.imported_rows=783 and u.role_id='owner' and u.status='Active'`,[tenant])).rows;
+  need(source&&!others.length);
+  const manifest=cipher.open(source.state_cipher);
+  need(manifest.actor===source.actor_id&&manifest.tenant===tenant&&manifest.id===source.id&&manifest.kind==='customers'&&
+   manifest.state==='sealed'&&manifest.files.length===1&&manifest.files[0].size===Number(source.next_byte));
+  const companies=(await c.query('select id,data from ab.companies where tenant_id=$1 order by id',[tenant])).rows;
+  const read=async()=> (await c.query('select * from ab.customers where tenant_id=$1 and initial_source_id=$2 order by file_number',[tenant,source.id])).rows;
+  const before=await read();
+  need(before.length===783&&new Set(before.map((r:any)=>r.file_number)).size===783);
+  let attachments=0,empty=0;
+  const hashes=new Set<string>(),updates:any[]=[],projection:any[]=[],events:any[]=[];
+  for(const row of before){
+   const original=cipher.open(row.payload_cipher);
+   hashes.add(original.legacy.source);
+   const seen=new Set();
+   for(const a of original.legacy.attachments){
+    const tag=a.field+':'+a.ordinal;
+    need(!seen.has(tag)&&a.fileNumber===Number(row.file_number)&&Number.isSafeInteger(a.offset)&&a.offset>=0&&
+     Number.isSafeInteger(a.bytes)&&a.bytes>=0&&a.offset+a.bytes<=manifest.files[0].size&&
+     (!a.bytes||/^[0-9a-f]{64}$/.test(a.sha256)));
+    seen.add(tag);attachments++;if(!a.bytes)empty++;
+   }
+   const {profile,status,type,company,fields,review}=projectCustomer(row,original,companies);
+   projection.push({id:row.id,status,type,company,profile,fields,review});
+   if(fields.some(k=>k!=='noResidence'))updates.push({id:row.id,status,type,company,payload_cipher:JSON.stringify(profile)===JSON.stringify(original)?row.payload_cipher:cipher.seal(profile)});
+   events.push({id:row.id,fields:[...fields,...review.map(k=>'review:'+k)]});
+  }
+  need(hashes.size===1&&attachments===3515&&empty===2);
+  const proof=sha(JSON.stringify([companies,projection]));
+  if(reference)need(reference===proof);
+  const result=await c.query(`update ab.customers c set company_id=x.company,status=x.status,type=x.type,payload_cipher=x.payload_cipher,revision=c.revision+1,updated_at=now()
+    from jsonb_to_recordset($1::jsonb) as x(id uuid,company uuid,status text,type text,payload_cipher text)
+    where c.id=x.id and c.tenant_id=$2 and c.initial_source_id=$3 and c.revision=1`,[JSON.stringify(updates),tenant,source.id]);
+  need(result.rowCount===updates.length);
+  const log=await c.query(`insert into ab.audit_events(id,tenant_id,actor_id,action,entity_type,entity_id,fields,request_id)
+   select gen_random_uuid(),$1,$2,'initial_customer_reconciliation','customer',id,fields,$3
+   from jsonb_to_recordset($4::jsonb) as x(id text,fields text[])`,[tenant,source.actor_id,source.id,JSON.stringify(events)]);
+  need(log.rowCount===783);
+  const after=await read();need(after.length===before.length);
+  function fixed({company_id,status,type,payload_cipher,revision,updated_at,...rest}:any){return JSON.stringify(rest);}
+  for(const [i,row] of after.entries()){
+   const p=projection[i];
+   need(fixed(row)===fixed(before[i])&&row.company_id===p.company&&row.status===p.status&&row.type===p.type&&row.revision===(p.fields.some((k:string)=>k!=='noResidence')?2:1)&&
+     JSON.stringify(cipher.open(row.payload_cipher))===JSON.stringify(p.profile));
+  }
+  await c.query('commit');
+  return {proof,updated:updates.length,attachments,empty};
+ }catch(e){await c.query('rollback');throw e;}
+}
+
 async function main(){
  const e=process.env,cfg=trainingConfig(e),sql=await readFile('candidate/supabase/proposed/'+name,'utf8');
  sqlBody(sql);
@@ -95,8 +204,14 @@ async function main(){
    await c.query('begin isolation level repeatable read read only');
    await c.query("set local timezone='UTC'");
    const ledger=await baseline(c);
-   if(ledger.done){await c.query('rollback');}
+   const repair=ledger.done&&e.AB_STAGING_SOURCE_SHA==='fcd33ea37289e89c674b6388eb0788687412550a';
+   if(ledger.done&&!repair){await c.query('rollback');}
    else{
+    if(repair){
+     stage='CUSTOMER_SCOPE';
+     need((await c.query(cohortSql)).rows[0].scope===customerScope);
+    }
+    let rehearsal:Awaited<ReturnType<typeof reconcile>>|undefined;
     const before=await witness(c);
     const roles=(await c.query("select rolname from pg_roles where rolname not like 'pg\\_%' and rolname<>'postgres' order by rolname")).rows;
     const snapshot=(await c.query('select pg_export_snapshot() id')).rows[0].id;
@@ -125,14 +240,30 @@ async function main(){
      await t.query('create table public.ab_schema_migrations(name text primary key,sha256 text not null,applied_at timestamptz not null default now())');
      const restoredLedger=JSON.parse(restored.objects.get('metadata/restore-context.json')!.toString()).ledger;
      await t.query('insert into public.ab_schema_migrations select * from json_populate_recordset(null::public.ab_schema_migrations,$1::json)',[JSON.stringify(restoredLedger)]);
-     stage='ISOLATED_044';
-     await apply(t,sql,before);
+     if(repair){
+      stage='ISOLATED_CUSTOMER_REHEARSAL';
+      need((await baseline(t)).done);
+      await t.query("set timezone='UTC'");
+      const restored=await witness(t);
+      need(JSON.stringify(restored.hashes)===JSON.stringify(before.hashes));
+      rehearsal=await reconcile(t,e.DATA_ENCRYPTION_KEY!,customerScope);
+     }else{
+      stage='ISOLATED_044';
+      await apply(t,sql,before);
+     }
     }finally{t.release();}
     const proof=Buffer.from('AB-BACKUP-META-1\n'+security(key).seal({training,archivePath:paths.archive,archiveSha256:sha(bytes),sourceCommit:e.AB_STAGING_SOURCE_SHA,createdAt:new Date().toISOString(),migration:pin}));
     await store.upload(paths.metadata,proof);await store.downloadVerified(paths.metadata,proof);await store.verifyNotPublic(paths.metadata);
     console.log('PASS TRAINING_044_RESTORE '+paths.archive);
-    stage='APPLY_TRAINING_044';
-    await apply(c,sql,before);
+    if(repair){
+     stage='TRAINING_CUSTOMER_CORRECTION';
+     need(rehearsal);
+     const receipt=await reconcile(c,e.DATA_ENCRYPTION_KEY!,customerScope,rehearsal.proof);
+     console.log('PASS TRAINING_CUSTOMER_CORRECTION rows_checked=783 updated='+receipt.updated+' attachments='+receipt.attachments+' empty='+receipt.empty);
+    }else{
+     stage='APPLY_TRAINING_044';
+     await apply(c,sql,before);
+    }
    }
   }finally{c.release(true);}
   stage='RUNTIME_ISOLATION';
