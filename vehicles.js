@@ -289,11 +289,61 @@ async function filterFromSummary(next){
  if(next.summaryView)destination?.focus({preventScroll:true});
  try{await savePrefs();}catch(err){show(error(err.message));}
 }
-function bindRegister(){const host=document.querySelector('.ve-page,.vehicle-page');if(!host)return;CustomerWorkspace.bindSummaryFilters(host,'summaryFinance',filterFromSummary);const licence=host.querySelector('[data-licence-finance]');if(licence)licence.onchange=()=>{licenceFinance=licence.value;draw();};RegisterTools.bind(host,JSON.parse(prefs.filters.grid||'{}'),async state=>{try{prefs.filters.grid=JSON.stringify(state);await list(true);await savePrefs();draw();}catch(err){notice=error(err.message);draw();}});host.querySelectorAll('[data-rg-export]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const {grid,...query}=prefs.filters;const q=new URLSearchParams({query:JSON.stringify(query),grid:grid||'{}',columns:prefs.columns.join(','),labels:JSON.stringify(prefs.columns.map(l)),locale:getLocale(),format:b.dataset.rgExport==='share'?'pdf':b.dataset.rgExport,all:String(!!host.querySelector('[data-rg-export-all]')?.checked)});await RegisterExport.run(await api('registers/vehicles?'+q),b.dataset.rgExport);}catch(err){notice=error(err.message);draw();}finally{b.disabled=false;}});}
+function historicalVehicles(){
+ if(ABCentral.actor?.roleId!=='owner')return '';
+ return '<details data-legacy-vehicles><summary>'+t('ملفات المركبات التاريخية غير المكتملة','Incomplete historical vehicle files')+'</summary><div></div></details>';
+}
+function bindHistoricalVehicles(){
+ const panel=document.querySelector('[data-legacy-vehicles]');
+ if(!panel)return;
+ const out=panel.querySelector('div');
+ panel.ontoggle=async()=>{
+  if(!panel.open||out.childElementCount)return;
+  try{
+   const {rows}=await api('vehicle-history-files');
+   if(!panel.isConnected)return;
+   out.textContent=String(rows.length);
+   for(const r of rows){
+    const card=document.createElement('details'),title=document.createElement('summary');
+    title.textContent=['#'+r.fileNumber,r.vehicleType,r.plateCode,r.plate,r.branch,r.status].filter(Boolean).join(' · ');
+    card.append(title);out.append(card);
+    card.ontoggle=()=>{
+     if(!card.open||card.childElementCount>1)return;
+     const context=document.createElement('p');
+     context.textContent=t('ملف العميل ','Customer file ')+(r.customerFileNumber||'—');
+     card.append(context);
+     for(const file of r.files){
+      const b=document.createElement('button');b.type='button';b.className='ghost-btn';
+      b.textContent=file.name;b.disabled=file.scanStatus!=='clean';
+      if(b.disabled)b.textContent+=' · '+file.scanStatus;
+      b.onclick=async()=>{
+       try{
+        const f=await api('vehicle-history-files/'+r.fileNumber+'/files/'+file.id);
+        await AttachmentViewer.show([{name:f.name,load:async()=>new Blob([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],{type:f.mime})}]);
+       }catch(err){show(error(err.message));}
+      };
+      card.append(b);
+     }
+     if(r.ownershipHistory.length){
+      const log=document.createElement('p');log.textContent=t('سجل الملكية','Ownership history')+' · '+r.ownershipHistory.map(x=>[x.reference,x.on,x.from,x.to,x.end].filter(Boolean).join(' / ')).join(' · ');card.append(log);
+     }
+     const dl=document.createElement('dl');
+     for(const [key,v] of Object.entries(r.raw)){
+      const dt=document.createElement('dt'),dd=document.createElement('dd');
+      dt.textContent=key;dd.textContent=v?.$accessDate??v?.$accessDecimal??v?.$accessBigInt??(typeof v==='object'&&v?JSON.stringify(v):v??'');
+      dl.append(dt,dd);
+     }
+     card.append(dl);
+    };
+   }
+  }catch(err){out.textContent=error(err.message);}
+ };
+}
+function bindRegister(){bindHistoricalVehicles();const host=document.querySelector('.ve-page,.vehicle-page');if(!host)return;CustomerWorkspace.bindSummaryFilters(host,'summaryFinance',filterFromSummary);const licence=host.querySelector('[data-licence-finance]');if(licence)licence.onchange=()=>{licenceFinance=licence.value;draw();};RegisterTools.bind(host,JSON.parse(prefs.filters.grid||'{}'),async state=>{try{prefs.filters.grid=JSON.stringify(state);await list(true);await savePrefs();draw();}catch(err){notice=error(err.message);draw();}});host.querySelectorAll('[data-rg-export]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const {grid,...query}=prefs.filters;const q=new URLSearchParams({query:JSON.stringify(query),grid:grid||'{}',columns:prefs.columns.join(','),labels:JSON.stringify(prefs.columns.map(l)),locale:getLocale(),format:b.dataset.rgExport==='share'?'pdf':b.dataset.rgExport,all:String(!!host.querySelector('[data-rg-export-all]')?.checked)});await RegisterExport.run(await api('registers/vehicles?'+q),b.dataset.rgExport);}catch(err){notice=error(err.message);draw();}finally{b.disabled=false;}});}
 
 function workflowKey(r){if(r.fundingState==='Rejected')return 'rejected';if(['Requested','Returned'].includes(r.fundingState))return 'approval';if(r.vehicleId&&r.registeredOn&&r.vehicleStatus==='Active'&&!r.funds?.some(x=>x.state==='AwaitingReceipt'))return 'ready';return 'procedures';}
 function workflowHTML(){const selectedCompany=prefs.filters.companies,licence=prefs.filters.licenseId,scoped=requests.filter(r=>(!selectedCompany||r.companyId===selectedCompany)&&(!licence||app.state.companies.some(c=>c.id===r.companyId&&c.licenseId===licence))),defs=[['all',t('طلبات شراء / تمويل','Purchase / funding requests')],['approval',t('موافقة المالك / استكمال','Owner approval / returned')],['procedures',t('إجراءات وتمويل وتسجيل','Funding and registration procedures')],['ready',t('مسجلة — جاهزة لمراجعة التشغيل','Registered — ready for operation review')]],chosen=scoped.filter(r=>workflowStage==='all'||workflowKey(r)===workflowStage);return `<section class="record-section vehicle-workflow"><h3>${t('مراحل طلب المركبة','Vehicle request workflow')}</h3><p>${t('الأعداد من الطلبات الفعلية ضمن الشركة والرخصة. التسجيل لا يؤكد صلاحية التأمين أو اكتمال فحص التشغيل. الطلب المرفوض يبقى محفوظاً.','Counts use actual requests within company/licence scope. Registration does not confirm insurance or operational clearance. Rejected requests are retained.')}</p><div class="vehicle-status-cards">${defs.map(([key,title],i)=>`<button type="button" class="stat-card" data-ve-workflow="${key}" aria-pressed="${workflowStage===key}"><span>${i+1}. ${title}</span><strong>${key==='all'?scoped.length:scoped.filter(r=>workflowKey(r)===key).length}</strong></button>`).join('')}</div><button type="button" class="ghost-btn" data-ve-workflow="rejected">${t('الطلبات المرفوضة','Rejected requests')}: ${scoped.filter(r=>workflowKey(r)==='rejected').length}</button>${requestTable(chosen)}</section>`;}
-function registerHTML(){const counts=registerMeta.statusCounts;return CustomerWorkspace.vehicleSummary(vehicleSummary,vehicleSummaryError,licenceFinance)+workflowHTML()+`<div class="vehicle-status-cards" aria-label="${t('حالات المركبات','Vehicle statuses')}">${['total','Active','Pending','Terminated'].map(k=>`<button type="button" class="stat-card" data-ve-status="${k==='total'?'':k}"><span>${k==='total'?t('جميع المركبات','All vehicles'):l(k)}</span><strong>${counts?.[k]??'—'}</strong></button>`).join('')}</div>`+form('filters',[f('q',t('بحث شامل في بيانات المركبات','Search all vehicle fields'),'text',prefs.filters.q||''),f('vehicleType',l('vehicleType'),'text',prefs.filters.vehicleType||''),f('companies',t('الشركة القانونية — الرخصة','Legal company — licence'),'select',prefs.filters.companies||'',cap.companies.map(c=>({...c,name:(c.name||c.englishName||c.arabicName)+' — '+(c.tradeLicenseNumber||c.licenseId||c.id)}))),...(prefs.filters.licenseId?[f('licenseId',t('تصفية محفوظة بالرخصة','Saved licence filter'),'select',prefs.filters.licenseId||'',app.state.companies.filter(c=>cap.companies.some(a=>a.id===c.id)&&c.licenseId).map(c=>({id:c.licenseId,name:(getLocale()==='ar'?c.arabicName:c.englishName)+' — '+(c.tradeLicenseNumber||'')})))]:[])],t('بحث','Search'))+`<details><summary>${t('الأعمدة وترتيبها','Columns & order')}</summary>${['fileNumber','customerFileNumber','customerName','plate','plateCode','vin','vehicleType','make','model','year','companyId','customerId','status','registeredOn','ownershipExpiresOn','contractNumbers','requestNumber'].map(k=>`<div><label><input type="checkbox" data-ve-column="${k}" ${prefs.columns.includes(k)?'checked':''} />${e(l(k))}</label>${button('column-up','↑',k)}${button('column-down','↓',k)}</div>`).join('')}</details><p>${rows.length} / ${total}</p>`+registerToolbar()+CustomerWorkspace.appliedSummary(prefs.filters,vehicleSummary?.licences||[])+table(prefs.columns.map(key=>({key,title:({customerFileNumber:t('رقم ملف العميل','Customer file number'),customerName:t('اسم العميل','Customer name'),contractNumbers:t('العقود المرتبطة','Linked contracts'),requestNumber:t('رقم طلب التمويل','Funding request number')})[key]||l(key)})),rows.map(v=>prefs.columns.map((k,i)=>{const value=e(k==='companyId'?co(v[k]):k==='status'?l(v[k]):v[k]||'—');return i===0?'<a href="#" class="record-name-link" data-ve="open" data-id="'+e(v.id)+'">'+value+'</a>':value;})))+`<div id="ve-more">${rows.length<total?button('more',t('تحميل المزيد','Load more')):''}</div>`;}
+function registerHTML(){const counts=registerMeta.statusCounts;return CustomerWorkspace.vehicleSummary(vehicleSummary,vehicleSummaryError,licenceFinance)+historicalVehicles()+workflowHTML()+`<div class="vehicle-status-cards" aria-label="${t('حالات المركبات','Vehicle statuses')}">${['total','Active','Pending','Terminated'].map(k=>`<button type="button" class="stat-card" data-ve-status="${k==='total'?'':k}"><span>${k==='total'?t('جميع المركبات','All vehicles'):l(k)}</span><strong>${counts?.[k]??'—'}</strong></button>`).join('')}</div>`+form('filters',[f('q',t('بحث شامل في بيانات المركبات','Search all vehicle fields'),'text',prefs.filters.q||''),f('vehicleType',l('vehicleType'),'text',prefs.filters.vehicleType||''),f('companies',t('الشركة القانونية — الرخصة','Legal company — licence'),'select',prefs.filters.companies||'',cap.companies.map(c=>({...c,name:(c.name||c.englishName||c.arabicName)+' — '+(c.tradeLicenseNumber||c.licenseId||c.id)}))),...(prefs.filters.licenseId?[f('licenseId',t('تصفية محفوظة بالرخصة','Saved licence filter'),'select',prefs.filters.licenseId||'',app.state.companies.filter(c=>cap.companies.some(a=>a.id===c.id)&&c.licenseId).map(c=>({id:c.licenseId,name:(getLocale()==='ar'?c.arabicName:c.englishName)+' — '+(c.tradeLicenseNumber||'')})))]:[])],t('بحث','Search'))+`<details><summary>${t('الأعمدة وترتيبها','Columns & order')}</summary>${['fileNumber','customerFileNumber','customerName','plate','plateCode','vin','vehicleType','make','model','year','companyId','customerId','status','registeredOn','ownershipExpiresOn','contractNumbers','requestNumber'].map(k=>`<div><label><input type="checkbox" data-ve-column="${k}" ${prefs.columns.includes(k)?'checked':''} />${e(l(k))}</label>${button('column-up','↑',k)}${button('column-down','↓',k)}</div>`).join('')}</details><p>${rows.length} / ${total}</p>`+registerToolbar()+CustomerWorkspace.appliedSummary(prefs.filters,vehicleSummary?.licences||[])+table(prefs.columns.map(key=>({key,title:({customerFileNumber:t('رقم ملف العميل','Customer file number'),customerName:t('اسم العميل','Customer name'),contractNumbers:t('العقود المرتبطة','Linked contracts'),requestNumber:t('رقم طلب التمويل','Funding request number')})[key]||l(key)})),rows.map(v=>prefs.columns.map((k,i)=>{const value=e(k==='companyId'?co(v[k]):k==='status'?l(v[k]):v[k]||'—');return i===0?'<a href="#" class="record-name-link" data-ve="open" data-id="'+e(v.id)+'">'+value+'</a>':value;})))+`<div id="ve-more">${rows.length<total?button('more',t('تحميل المزيد','Load more')):''}</div>`;}
 function invoiceKind(i){
  if(i.kind==='admin'&&i.source_key?.startsWith('investor-registration:'))return t('رسوم تسجيل المركبة','Vehicle registration fee');
  if(i.kind==='finance')return l('financeInvoice');

@@ -90,15 +90,15 @@
    }finally{running=false;review.disabled=save.disabled=false;}
   }
   review.onclick=()=>work(async()=>{
-   let cursor,r;const conflicts=[];let count=0,unresolved=false;
+   let cursor,r;const conflicts=[];let count=0;
    note.textContent=t('فحص الملف 0%','Checking 0%');
    do{
     r=await request({cursor});if(!active())return;
     renderRows(r.rows,count===0);count+=r.rows.length;
-    unresolved ||= r.rows.some(x=>x.missing?.length);conflicts.push(...r.conflicts);cursor=r.cursor;
+    conflicts.push(...r.conflicts);cursor=r.cursor;
     progress(t('فحص الملف','Checking'),r);
    }while(!r.last);
-   if(conflicts.length){note.textContent+=(unresolved?t(' · ملفات تحتاج مطابقة ',' · Files requiring reconciliation '):t(' · أرقام مكررة ',' · Duplicate numbers '))+conflicts.join(', ');return;}
+   if(conflicts.length){note.textContent+=t(' · أرقام مكررة ',' · Duplicate numbers ')+conflicts.join(', ');return;}
    if(!r.token||count+r.previous!==r.expected)throw Error('reviewLatestBatch');
    const plan=r;
    review.hidden=true;parent.append(save);
@@ -421,7 +421,7 @@
    if(first)container.replaceChildren(table);
    container.style.maxHeight='45vh';
    if(vehicles){
-    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status'),t('انتقال الملكية','Ownership history')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,[v.status,...(v.missing||[]).map(k=>({companyId:t('الشركة','Company'),customerFileNumber:t('العميل','Customer'),financeType:t('التمويل','Funding'),vehicleType:t('نوع المركبة','Vehicle type'),status:t('الحالة','Status'),identity:t('تعارض اللوحة أو الشاصي','Plate or chassis conflict')})[k])].filter(Boolean).join(' · '),v.ownershipHistory?.map(x=>[x.reference,x.on,x.from,'→',x.to,x.end].filter(Boolean).join(' ')).join(' · ')])].slice(first?0:1)){
+    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status'),t('انتقال الملكية','Ownership history')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,[v.status,v.missing?.length?t('تاريخي','Historical'):'',...(v.missing||[]).map(k=>({companyId:t('الشركة','Company'),customerFileNumber:t('العميل','Customer'),financeType:t('التمويل','Funding'),vehicleType:t('نوع المركبة','Vehicle type'),status:t('الحالة','Status'),identity:t('تعارض اللوحة أو الشاصي','Plate or chassis conflict')})[k])].filter(Boolean).join(' · '),v.ownershipHistory?.map(x=>[x.reference,x.on,x.from,'→',x.to,x.end].filter(Boolean).join(' ')).join(' · ')])].slice(first?0:1)){
      const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
     }
     return;

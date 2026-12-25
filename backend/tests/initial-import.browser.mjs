@@ -85,7 +85,7 @@ try{
     const raw=JSON.parse(l);if(kind==='vehicles'&&i%2)raw.companyId=f.co2;
     else if(kind!=='vehicles'&&kind!=='deposit')raw.oldNumber='000'+(i+1);
     if(chunked&&kind==='vehicles')return {fileNumber:raw.fileNumber,originalCustomerFileNumber:raw.customerFileNumber,
-     legacyCompanyName:raw.companyId,raw:{'Servece ID':Number(raw.fileNumber),'Costomer ID':Number(raw.customerFileNumber),'Vhicel Branch':raw.companyId},
+     legacyCompanyName:i===879?null:raw.companyId,raw:{'Servece ID':Number(raw.fileNumber),'Costomer ID':Number(raw.customerFileNumber),'Vhicel Branch':i===879?null:raw.companyId},
      candidate:{companyId:null,vehicleDescription:raw.vehicleType,make:'2010',financeType:raw.financeType,status:raw.status,plate:raw.plate,vin:i===1||i===401?'TESTVIN0000000001':'',customerFileNumber:raw.customerFileNumber}};
     return {originalReference:raw.fileNumber||raw.sourceKey,raw};
    });
@@ -136,6 +136,9 @@ try{
  await upload('vehicles',{fileNumber,customerFileNumber,vehicleType:'Bus',financeType:'cash',currency:'AED',plate:'0043',status:'Terminated'});
  await click('[data-close]');
  if(chunked){
+  await click('[data-legacy-vehicles] summary');
+  await click('[data-legacy-vehicles] details summary');
+  await p.locator('[data-legacy-vehicles] details button:enabled').first().waitFor({timeout:10000});
   const first=(await f.admin.query('select id from ab.vehicles where file_number=800101')).rows[0];
   await p.evaluate(id=>VehicleUI.openNotification(id),first.id);
   await click('[data-ve=tab][data-id=documents]');
@@ -156,8 +159,16 @@ try{
  if(packages){
   const cipher=security(f.secret.key);
   const vehicles=(await f.admin.query('select * from ab.vehicles where file_number>=800101 order by file_number')).rows;
-  assert.equal(vehicles.length,880);
-  let total=0;
+  assert.equal(vehicles.length,chunked?879:880);
+  if(chunked){
+   const archive=await p.evaluate(()=>CenterForms.api('vehicle-history-files'));
+   assert.equal(archive.rows.length,1);
+   const x=archive.rows[0];assert.equal(x.fileNumber,'800980');assert.equal(x.companyId,undefined);
+   assert.equal(x.status,'Terminated');assert.equal(x.files.length,1);
+   const file=await p.evaluate(()=>CenterForms.api('vehicle-history-files/800980/files/access-0'));
+   assert.equal(file.base64,photo.toString('base64'));
+  }
+  let total=chunked?1:0;
   for(const [i,v] of vehicles.entries()){
    assert.equal(String(v.file_number),String(800101+i));assert.equal(v.company_id,i%2?f.co2:f.co1);
    if(chunked){
