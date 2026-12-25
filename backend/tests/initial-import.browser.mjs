@@ -86,7 +86,7 @@ try{
     else if(kind!=='vehicles'&&kind!=='deposit')raw.oldNumber='000'+(i+1);
     if(chunked&&kind==='vehicles')return {fileNumber:raw.fileNumber,originalCustomerFileNumber:raw.customerFileNumber,
      legacyCompanyName:i===879?null:raw.companyId,raw:{'Servece ID':Number(raw.fileNumber),'Costomer ID':Number(raw.customerFileNumber),'Vhicel Branch':i===879?null:raw.companyId},
-     candidate:{companyId:null,vehicleDescription:raw.vehicleType,make:'2010',financeType:raw.financeType,status:raw.status,plate:raw.plate,vin:i===1||i===401?'TESTVIN0000000001':'',customerFileNumber:raw.customerFileNumber}};
+     candidate:{companyId:null,vehicleDescription:raw.vehicleType,make:'2010',financeType:raw.financeType,status:[2,302].includes(i)?'Active':raw.status,plate:raw.plate,vin:i===1||i===401?'TESTVIN0000000001':i===2?'5302ABC12345':i===302?'OTHER456':'',customerFileNumber:raw.customerFileNumber}};
     return {originalReference:raw.fileNumber||raw.sourceKey,raw};
    });
    const files={},attachments=[];
