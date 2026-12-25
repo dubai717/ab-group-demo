@@ -1,3 +1,4 @@
+import {sectionPage} from './section-package.js';
 import {wholeImport,scanFields} from './whole-import.js';
 import {z} from 'zod';
 import {requireOk} from './core.js';
@@ -19,37 +20,36 @@ export function registerPreparedVehicles(app:any,route:any,store:LegacySourceInt
   requireOk(store,503,'legacyIntakeUnavailable');
   const p={tenant:s.tenant_id,actor:s.user_id,kind:'vehicles' as const};
   const source=await store.inTransaction(c).reader(p,id,d.manifestDigest);
-  requireOk(source.name.endsWith('.jsonl'),422,'preparedSourceRequired');
   const state=(await c.query('select state_cipher,company_id,next_byte,imported_rows from ab.initial_sources where id=$1 and current_source for update',[id])).rows[0];
   requireOk(state&&(!state.company_id||state.company_id===co),409,'companyMismatch');
   const scan=await wholeImport(c,cipher,id,d,state,source.size);
   const start=scan.start,seen=new Set<string>(),batch=[];
-  const buf=await source.read(start,Math.min(source.size-start,1024*1024));
-  let pos=0;
-  while(pos<buf.length&&batch.length<25){
-   let end=buf.indexOf(10,pos);
-   if(end<0){if(start+buf.length<source.size)break;end=buf.length;}
-   requireOk(end>pos&&end-pos<=128*1024,422,'invalidVehicleRow');
-   let raw;try{raw=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(buf.subarray(pos,end)));}catch{requireOk(false,422,'invalidVehicleRow');}
-   const row=vehicleLine.parse(raw);pos=Math.min(end+1,buf.length);
-   requireOk(row.companyId===co,422,'companyMismatch');
+  const page=await sectionPage(source,start,p.kind,25,m.state.companies,co);
+  const pos=page.end-start;
+  for(const {record,archive,companyName} of page.rows){
+   const row=vehicleLine.parse(record);
+   if(!page.packed)requireOk(row.companyId===d.companyId,422,'companyMismatch');
+   const co=row.companyId;
+   authorize(m,co);
    const prepared=await adapter.prepare(c,m,co,row);
    const keys=['n:'+row.fileNumber];
    if(row.vin)keys.push('v:'+row.vin.replace(/[^a-z0-9]/gi,'').toUpperCase());
    if(row.plate)keys.push('p:'+(row.plateCode||'')+':'+row.plate.normalize('NFKC').trim().toLowerCase());
    for(const key of keys){requireOk(!seen.has(key),409,'duplicate');seen.add(key);}
    requireOk(!(await adapter.find(c,m,co,row,prepared)),409,'duplicate');
-   batch.push({row,prepared});
+   if(archive)prepared.legacyData={...prepared.legacyData,sourceArchive:id,sourceOffset:String(archive.offset),sourceEnd:String(archive.end),attachmentCount:String(archive.files.length)};
+   batch.push({row,prepared,archive,companyName});
   }
   requireOk(batch.length>0,422,'emptyBatch');
   const last=start+pos===source.size,token=cipher.digest(JSON.stringify([p,id,d.manifestDigest,start,co,batch]));
-  const result=await scan.page(start+pos,token,batch.map(x=>x.row),[...seen]);
+  const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,attachments:x.archive.files.length}:x.row),[...seen],[],page.attachments,page.empty);
   if(!d.confirmed)return result;
   for(const {row,prepared} of batch){
+   const co=row.companyId;
    const result=await adapter.save(c,m,s,co,row,prepared,null,[]);
    if(row.status!=='Active')await c.query('update ab.vehicles set status=$1 where id=$2 and company_id=$3',[row.status,result.id,co]);
   }
-  await c.query('update ab.initial_sources set company_id=$2,next_byte=$3,imported_rows=imported_rows+$4,current_source=$5 where id=$1',[id,co,start+pos,batch.length,!last]);
+  await c.query('update ab.initial_sources set company_id=$2,next_byte=$3,imported_rows=imported_rows+$4,current_source=$5 where id=$1',[id,page.packed?null:co,start+pos,batch.length,!last]);
   await recordBatch(c,s,p.kind,id);
   return result;
  }));

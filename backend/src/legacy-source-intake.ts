@@ -109,7 +109,7 @@ export class LegacySourceIntake {
         requireOk(total<=this.limit,422,'intakeSizeLimit');
         requireOk(new Set(files.map(f=>f.name)).size===files.length&&files.every(f=>!/[/\\\x00-\x1f]/.test(f.name)),422,'invalidFileName');
         const first=files[0].name.toLowerCase();
-        requireOk((/\.(mdb|accdb|xlsx|csv)$/.test(first)||(p.kind!=='customers'&&first.endsWith('.jsonl'))||(p.kind==='customers'&&first.endsWith('.abpack')&&files.length===1))
+        requireOk((/\.(mdb|accdb|xlsx|csv)$/.test(first)||(p.kind!=='customers'&&first.endsWith('.jsonl'))||(first.endsWith('.abpack')&&files.length===1))
           &&(files.length===1||(['customers','vehicles'].includes(p.kind)&&/\.zip$/i.test(files[1].name))),422,'invalidFileType');
         if(!this.remote)await this.dir(p);
         const old=await this.load(p);

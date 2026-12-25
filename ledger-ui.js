@@ -16,7 +16,7 @@
         { titles: ['الإعدادات المحاسبية', 'Accounting settings'], tabs: ['setup', 'journals', 'taxes', 'priorities'] },
     ];
 
-    const words = {line:['السطر','Row'], reference:['المرجع الأصلي','Original reference'], reason:['السبب','Reason'],cost_centre_id:['مرجع مركز التكلفة','Cost centre reference'],cost_centre_name_ar:['مركز التكلفة بالعربية','Arabic cost centre'],cost_centre_name_en:['مركز التكلفة بالإنجليزية','English cost centre'],income:['الإيرادات','Income'],expense:['المصروفات','Expenses'],net:['الصافي','Net'],company_id:['الشركة','Company'], id: ['المرجع', 'Reference'], invoiceNumber: ['رقم الفاتورة', 'Invoice number'], receipt_number: ['رقم السند', 'Receipt number'], number: ['الرقم', 'Number'], amount: ['المبلغ', 'Amount'], paid: ['المحصل', 'Paid'], outstanding: ['المستحق', 'Outstanding'], status: ['الحالة', 'Status'], currency: ['العملة', 'Currency'], kind: ['النوع', 'Type'], name: ['الاسم', 'Name'], name_ar: ['الاسم العربي', 'Arabic name'], name_en: ['الاسم الإنجليزي', 'English name'], code: ['الرمز', 'Code'], balance: ['الرصيد', 'Balance'], refill: ['التغذية المطلوبة', 'Refill required'], actual: ['المستلم فعلياً', 'Actually received'], debit: ['مدين', 'Debit'], credit: ['دائن', 'Credit'], net: ['الصافي', 'Net'], company_id: ['الشركة', 'Company'], holder_id: ['الموظف', 'Employee'], dueOn: ['الاستحقاق', 'Due date'], last_four: ['آخر أربعة أرقام', 'Last four'], payment_state: ['حالة التحصيل', 'Collection state'], Active: ['نشط', 'Active'], Pending: ['معلق', 'Pending'], Approved: ['معتمد', 'Approved'], Paid: ['مسدد', 'Paid'], Review: ['للمراجعة', 'Review'], Cleared: ['محصل فعلياً', 'Cleared'], Returned: ['مرتجع', 'Returned'], Partial: ['مسدد جزئياً', 'Partial'], Unpaid: ['غير مسدد', 'Unpaid'], Posted: ['مرحل', 'Posted'], Draft: ['مسودة', 'Draft'], Cancelled: ['ملغى', 'Cancelled'], Corrected: ['مصحح', 'Corrected'] };
+    const words = {oldNumber:['الرقم القديم','Old number'],line:['السطر','Row'], reference:['المرجع الأصلي','Original reference'], reason:['السبب','Reason'],cost_centre_id:['مرجع مركز التكلفة','Cost centre reference'],cost_centre_name_ar:['مركز التكلفة بالعربية','Arabic cost centre'],cost_centre_name_en:['مركز التكلفة بالإنجليزية','English cost centre'],income:['الإيرادات','Income'],expense:['المصروفات','Expenses'],net:['الصافي','Net'],company_id:['الشركة','Company'], id: ['المرجع', 'Reference'], invoiceNumber: ['رقم الفاتورة', 'Invoice number'], receipt_number: ['رقم السند', 'Receipt number'], number: ['الرقم', 'Number'], amount: ['المبلغ', 'Amount'], paid: ['المحصل', 'Paid'], outstanding: ['المستحق', 'Outstanding'], status: ['الحالة', 'Status'], currency: ['العملة', 'Currency'], kind: ['النوع', 'Type'], name: ['الاسم', 'Name'], name_ar: ['الاسم العربي', 'Arabic name'], name_en: ['الاسم الإنجليزي', 'English name'], code: ['الرمز', 'Code'], balance: ['الرصيد', 'Balance'], refill: ['التغذية المطلوبة', 'Refill required'], actual: ['المستلم فعلياً', 'Actually received'], debit: ['مدين', 'Debit'], credit: ['دائن', 'Credit'], net: ['الصافي', 'Net'], company_id: ['الشركة', 'Company'], holder_id: ['الموظف', 'Employee'], dueOn: ['الاستحقاق', 'Due date'], last_four: ['آخر أربعة أرقام', 'Last four'], payment_state: ['حالة التحصيل', 'Collection state'], Active: ['نشط', 'Active'], Pending: ['معلق', 'Pending'], Approved: ['معتمد', 'Approved'], Paid: ['مسدد', 'Paid'], Review: ['للمراجعة', 'Review'], Cleared: ['محصل فعلياً', 'Cleared'], Returned: ['مرتجع', 'Returned'], Partial: ['مسدد جزئياً', 'Partial'], Unpaid: ['غير مسدد', 'Unpaid'], Posted: ['مرحل', 'Posted'], Draft: ['مسودة', 'Draft'], Cancelled: ['ملغى', 'Cancelled'], Corrected: ['مصحح', 'Corrected'] };
     Object.assign(words,{'handover-trace':['تتبّع تسليم العهدة','Custody handover trace'],
         requestCreatedTime:['تاريخ ووقت إنشاء الطلب','Request creation date and time'],
         receiptConfirmedTime:['تاريخ ووقت تأكيد الاستلام','Receipt confirmation date and time'],
@@ -577,12 +577,12 @@
         if (tab === 'dashboard')
             return depositSummary()+`<p>${t('الأرصدة من قيود فعلية؛ العملات والشركات منفصلة. الشيك المعلق لا يسدد فاتورة. قراءة الإيصالات محلية وللمراجعة فقط؛ الربط المصرفي وWhatsApp غير مفعّلين.', 'Balances come from actual entries; companies/currencies stay separate. Pending cheques do not pay invoices. Receipt extraction is local and review-only; bank feeds and WhatsApp are inactive.')}</p><div class="ve-summary">${[['collect', t('سندات القبض', 'Receipts'), book.receipts.length], ['custody', t('العهد المفتوحة', 'Open custody'), book.custody.length], ['vouchers', t('صرف معلق', 'Pending vouchers'), book.finance_vouchers.filter(v => v.status === 'Pending').length], ['deposits', t('إيداعات للمراجعة', 'Deposits in review'), book.finance_deposits.filter(v => v.status === 'Review').length], ['cards', t('البطاقات', 'Cards'), book.finance_cards.length]].map(([v, title, n]) => '<article>' + btn('tab', title + ' — ' + n, v) + '</article>').join('')}</div>${btn('run-recurring', t('إصدار البنود الدورية المعرفة', 'Issue configured recurring items'))}${btn('reminders', t('فحص مواعيد الإيداع والبطاقات', 'Check deposit/card deadlines'))}<p>${t('التنبيهات المجدولة تحتاج تفعيل عامل التشغيل؛ هذا الزر ينفذ الفحص الفعلي الآن.', 'Scheduled reminders require an enabled worker; this button performs an actual check now.')}</p>`;
         if (tab === 'invoices')
-            return invoiceSuccess() + form('invoice', t('إنشاء فاتورة', 'Create invoice'), [...manualInvoiceFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('externalReference', 'مرجع المستند الخارجي (اختياري)', 'External document reference (optional)', 'text', '', null, false), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber', 'customerNumber', 'customerName', 'vehicleLabel', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => (r.id===manual().saved?.id?'<span data-new-invoice></span>':'') +
+            return invoiceSuccess() + form('invoice', t('إنشاء فاتورة', 'Create invoice'), [...manualInvoiceFields(), ...itemFields(), f('amount', 'المبلغ', 'Amount'), f('currency', 'العملة', 'Currency', 'text', 'AED'), ...dateFields(), f('externalReference', 'مرجع المستند الخارجي (اختياري)', 'External document reference (optional)', 'text', '', null, false), f('description', 'الوصف', 'Description', 'textarea', '', null, false)], undefined, 'invoice_create') + table(bills, ['invoiceNumber','oldNumber', 'customerNumber', 'customerName', 'vehicleLabel', 'name_en', 'dueOn', 'amount', 'paid', 'outstanding', 'status'], r => (r.id===manual().saved?.id?'<span data-new-invoice></span>':'') +
                 btn('invoice-details',t('فتح الفاتورة','Open invoice'),r.id) + (allowed('invoice_correct')?btn('invoice-correct', t('تصحيح دون حذف', 'Correct without deleting'), r.id):'')) + form('adopt', t('تصنيف فاتورة مركبة قائمة في الدفتر (غير مسددة وغير معدلة)', 'Classify existing vehicle invoice (unpaid/unadjusted)'), [f('invoiceId', 'مرجع الفاتورة القائمة', 'Existing invoice reference'), ...itemFields(), f('issuedOn', 'تاريخ التصنيف المحاسبي', 'Accounting classification date', 'date', now()), f('confirmHistoricalClassification', 'تأكيد مراجعة التصنيف', 'Confirm classification review', 'checkbox', false)], undefined, 'journal_approve');
         if(tab==='receivables')return workDues()+ReceivablesUI.body();
         if(tab==='collect'){
             return collectionRegister('collect')+btn('collection-work',t('متابعات التحصيل','Collection follow-ups'))+
-                (allowed('collect')?btn('credit-apply',t('تطبيق رصيد دائن سابق','Apply existing credit')):'') + table(book.receipts, ['receipt_number', 'kind', 'amount', 'currency', 'payment_state'], r => r.payment_state === 'Pending' && r.kind==='cheque' ? btn('cheque-resolve', t('تأكيد التحصيل / الارتجاع', 'Confirm clearing / return'), r.id) : '');
+                (allowed('collect')?btn('credit-apply',t('تطبيق رصيد دائن سابق','Apply existing credit')):'') + table(book.receipts, ['receipt_number','oldNumber', 'kind', 'amount', 'currency', 'payment_state'], r => r.payment_state === 'Pending' && r.kind==='cheque' ? btn('cheque-resolve', t('تأكيد التحصيل / الارتجاع', 'Confirm clearing / return'), r.id) : '');
         }
         if(tab==='custody')return custodyPanel();
         if (tab === 'deposits')
@@ -623,7 +623,7 @@
     const importTypes={invoice:['فاتورة','Invoice'],receipt:['سند قبض','Receipt voucher'],
         voucher:['سند صرف','Payment voucher'],deposit:['سند إيداع بنكي','Bank deposit voucher']};
     const importRights={invoice:'invoice_create',receipt:'collect',voucher:'voucher_create',deposit:'deposit'};
-    const importFields=['sourceKey','customerNumber','vehicleNumber','plate','itemCode','amount','currency','dueOn'];
+    const importFields=['sourceKey','oldNumber','customerNumber','vehicleNumber','plate','itemCode','amount','currency','dueOn'];
     const importErrors={
         duplicate:['مرجع مكرر','Duplicate reference'],invalidRow:['حقل مفقود أو تنسيق غير صالح','Missing field or invalid format'],
         unmatchedCustomer:['العميل غير موجود في النطاق','Customer not found in scope'],
@@ -663,7 +663,7 @@
             </fieldset><div class="fw-actions">${btn('import-template',t('قالب Excel','Excel template'),'xlsx')}
                 ${btn('import-template',t('قالب CSV','CSV template'),'csv')}</div>`;
         const fields=[f('file','ملف Access أو CSV أو Excel','Access, CSV or Excel file','file')];
-        if(importType==='invoice')fields.push(...importFields.map(k=>f(k,label(k),k,'text',k,null,!['vehicleNumber','plate'].includes(k))));
+        if(importType==='invoice')fields.push(...importFields.map(k=>f(k,label(k),k,'text',k,null,!['oldNumber','vehicleNumber','plate'].includes(k))));
         const controls=sectionOnly?'<div class="fw-actions">'+btn('import-template',t('قالب Excel','Excel template'),'xlsx')+btn('import-template',t('قالب CSV','CSV template'),'csv')+(importSourceStatus?btn('import-cancel-source',t('إلغاء ملف المصدر المحفوظ','Cancel staged source')):'')+'</div>':choose;
         const upload=form('import-preview',t('رفع الملف ومعاينته','Upload and preview'),fields,t('معاينة','Preview'),'invoice_import');
         if(!importJob)return controls+upload;
@@ -678,9 +678,10 @@
             const entries=rows.filter(group.match);
             return '<section class="ld-import-preview"><h3>'+e(group.title)+' ('+entries.length+')</h3>'+
                 table(entries.map(r=>({line:r.line,reference:r.reference??r.data?.sourceKey??r.original?.sourceKey,
+                    oldNumber:r.oldNumber??r.data?.oldNumber??r.original?.oldNumber,
                     amount:r.amount??r.data?.amount??r.original?.amount,
                     reason:r.error?importRowReason(r.error):t('صالح','Valid')})),
-                    ['line','reference','amount','reason'])+'</section>';
+                    ['line','reference',...(importType==='deposit'?[]:['oldNumber']),'amount','reason'])+'</section>';
         }).join('');
         return controls+upload+preview+(importJob.completed
             ?'<p>'+e(t('الدفعة معتمدة 100%','Batch completed 100%'))+'</p>'
@@ -1120,7 +1121,7 @@
                 raw += String.fromCharCode(b);
             if(company!==co||type!==importType)return;
             const path=type==='invoice'?'invoice-imports':'accounting-imports';
-            const extra=type==='invoice'?{mapping:Object.fromEntries(importFields.map(k=>[k,d[k]||'']))}:{type};
+            const extra=type==='invoice'?{mapping:Object.fromEntries(importFields.filter(k=>k!=='oldNumber'||d[k]&&d[k]!=='oldNumber').map(k=>[k,d[k]||'']))}:{type};
             const result=await api(path,'POST',{companyId:co,name:file.name,
                 format:file.name.toLowerCase().endsWith('.xlsx')?'xlsx':'csv',base64:btoa(raw),...extra},form._key??=crypto.randomUUID());
             if(type!==importType)return;
@@ -1631,12 +1632,12 @@
             (r.cancelRefund?btn('cancel-voucher',t('إلغاء موثّق','Documented cancellation'),r.id):'')+
             (r.reason?'<p>'+e(r.reason)+'</p>':'')+
             (r.status==='Pending'&&r.excluded?'<small>'+e(message(r.excluded))+'</small>':'');
-        const grid=FinancialTables.table(registerScope(),['✓',t('رقم السند','Voucher'),t('الشركة','Company'),t('النوع','Type'),t('المستفيد','Beneficiary'),
+        const grid=FinancialTables.table(registerScope(),['✓',t('رقم السند','Voucher'),label('oldNumber'),t('الشركة','Company'),t('النوع','Type'),t('المستفيد','Beneficiary'),
             t('المبلغ','Amount'),t('الحساب','Account'),t('رقم الشيك','Cheque'),t('الاستحقاق','Due date'),t('الحالة','Status'),t('الإجراءات','Actions')],
             filtered.map(r=>[owner&&!r.excluded?'<input type="checkbox" name="voucherId" aria-label="'+e(r.number)+'" value="'+e(r.id)+'">':'',
-                '<span data-ld-voucher-number>'+e(r.number)+'</span>',e(pvName(companies.find(x=>x.id===r.companyId))),e(pvType(r.type)),e(r.beneficiary),
+                '<span data-ld-voucher-number>'+e(r.number)+'</span>',e(r.oldNumber||'—'),e(pvName(companies.find(x=>x.id===r.companyId))),e(pvType(r.type)),e(r.beneficiary),
                 e(WorkspaceUI.formatNumber(r.amount)+' '+r.currency),e(r.bank||'—'),e(r.chequeNumber||'—'),e(r.dueOn||'—'),e(pvStatus(r.status)),actions(r)]),
-            {key:'vouchers',columns:[null,'number','company','type','beneficiary','amount','bank','chequeNumber','dueOn','status',null],
+            {key:'vouchers',columns:[null,'number','oldNumber','company','type','beneficiary','amount','bank','chequeNumber','dueOn','status',null],
              rawRows:filtered,source:'vouchers',endpoint:'ledger/vouchers/register',companyId:keys.join(','),
              canExport:active.length&&active.every(x=>x.export),canPrint:active.length&&active.every(x=>x.print),
              display:(k,v)=>k==='status'?pvStatus(v):k==='type'?pvType(v):v});

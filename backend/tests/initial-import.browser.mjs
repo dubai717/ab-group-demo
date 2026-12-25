@@ -1,4 +1,8 @@
 // Run only on loopback. All records, attachments and provider responses are synthetic.
+import {zipSync} from 'fflate';
+import {security,sha} from '../src/core.ts';
+import {mkdir,writeFile} from 'node:fs/promises';
+const packages=process.env.AB_PACKAGE_FIXTURE==='1';
 import {chromium} from 'playwright';
 import {randomUUID,randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -14,7 +18,7 @@ import {scalarFields,attachmentFields,exportBundle} from '../legacy-import/prepa
 
 const large=process.env.AB_LARGE_FIXTURE==='1';
 const temp=await mkdtemp(join(tmpdir(),'ab-ui-')),folder=join(temp,'test');
-const f=await businessCentersFixture(),origin='http://127.0.0.1:3654',objects=new Map();
+const f=await businessCentersFixture(),origin='http://127.0.0.1:3655',objects=new Map();
 let browser,app;
 try{
  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[f.org.tenant,{cycle:randomUUID()}]);
@@ -26,9 +30,9 @@ try{
   if(init.method==='POST'){assert(!objects.has(path));objects.set(path,init.body);return Response.json({});}
   return new Response(objects.get(path),{status:objects.has(path)?200:404});
  });
- const legacySourceIntake=LegacySourceIntake.training(storage,f.secret.key,(large?256:32)*1024**2);
+ const legacySourceIntake=LegacySourceIntake.training(storage,f.secret.key,(large?256:packages?128:32)*1024**2);
  app=await build({origin,pool:f.runtime,auth:f.auth,objects:f.objects,key:f.secret.key,secureCookies:false,legacySourceIntake});
- await app.listen({host:'127.0.0.1',port:3654});
+ await app.listen({host:'127.0.0.1',port:3655});
  const keys=[...scalarFields,...attachmentFields];
  const row={...Object.fromEntries(keys.map(k=>[k,null])),'Costomer ID':717031,'Costomer Stute':'Terminated',
   'Costomer Name':'Synthetic historical','Costomer Mobil NO':'004-OLD','Visa Branch':'Historic name',
@@ -36,7 +40,7 @@ try{
  exportBundle({columns:keys.map(name=>({name,type:'fixture'})),rows:[row,{...row,'Costomer ID':717032,'Costomer PIC':null}],sourceSha256:'b'.repeat(64),sourceBytes:large?140000000:10000000,tableName:'Costomer'},folder);
  browser=await chromium.launch({executablePath:process.env.AB_BROWSER_EXECUTABLE||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const p=await browser.newPage({viewport:{width:1440,height:980}}),errors=[];
- p.setDefaultTimeout(large?120000:12000);
+ p.setDefaultTimeout(packages?240000:large?120000:12000);
  p.on('pageerror',e=>errors.push(e.message));p.on('dialog',d=>d.accept());
  p.on('response',r=>{if(r.status()>=400)console.log('HTTP',r.status(),new URL(r.url()).pathname);});
  const click=selector=>p.locator(selector).first().click(),byName=name=>p.getByRole('button',{name,exact:true}).first().click();
@@ -56,14 +60,40 @@ try{
  const upload=async(kind,doc)=>{
   const picker=p.locator('input[accept=".jsonl"]');
   await picker.locator('xpath=ancestor::details[1]').locator('summary').first().click();
-  const n=kind==='vehicles'?26:51;
+  const n=kind==='vehicles'?(packages?880:26):51;
   const lines=Array.from({length:n},(_,i)=>JSON.stringify({companyId,kind,...doc,...(!i?{}:kind==='vehicles'?
    {fileNumber:String(800101+i),plate:String(5000+i)}:{sourceKey:kind+'-extra-'+i})}));
-  await picker.setInputFiles({name:kind+'.jsonl',mimeType:'application/octet-stream',buffer:Buffer.from(lines.join('\n'))});
+  if(packages){
+   const records=lines.map((l,i)=>{
+    const raw=JSON.parse(l);if(kind==='vehicles'&&i%2)raw.companyId=f.co2;
+    else if(kind!=='vehicles'&&kind!=='deposit')raw.oldNumber='000'+(i+1);
+    return {originalReference:raw.fileNumber||raw.sourceKey,raw};
+   });
+   const files={},attachments=[];
+   const count=kind==='vehicles'?1180:1;
+   for(let i=0;i<count;i++){
+    const path='files/'+i+'.jpg',b=randomBytes(i?64:5*1024**2);
+    files[path]=b;
+    attachments.push({originalReference:records[i%n].originalReference,field:'Photo',path,bytes:b.length,sha256:sha(b)});
+   }
+   const manifest={format:'ab-group-legacy-'+kind+'-review-v1',records,attachments,summary:{records:n,attachments:count}};
+   files['manifest.json']=Buffer.from(JSON.stringify(manifest));
+   if(kind==='receipt'){
+    const dir=join(temp,kind);await mkdir(join(dir,'files'),{recursive:true});
+    for(const [name,bytes] of Object.entries(files))await writeFile(join(dir,name),bytes);
+    await p.getByLabel('Access package folder').setInputFiles(dir);
+   }else await p.getByLabel('Package file',{exact:true}).setInputFiles({name:kind+'.zip',mimeType:'application/zip',buffer:Buffer.from(zipSync(files))});
+  }else await picker.setInputFiles({name:kind+'.jsonl',mimeType:'application/octet-stream',buffer:Buffer.from(lines.join('\n'))});
   await byName('Preview all records');
   const approve=p.getByRole('button',{name:'Approve full import'});
   await approve.waitFor();
   assert.equal(await picker.locator('xpath=ancestor::details[1]').locator('table tr').count(),n+1);
+  if(packages){
+   const panel=picker.locator('xpath=ancestor::details[1]');
+   assert.match(await panel.innerText(),new RegExp('Attachments '+(kind==='vehicles'?1180:1)));
+   if(kind!=='vehicles'&&kind!=='deposit')assert.match(await panel.innerText(),/Old number[\s\S]*0001/);
+   if(kind==='vehicles')assert.equal((await f.admin.query('select * from ab.vehicles where file_number>=800101')).rowCount,0);
+  }
   await approve.click();
   await p.getByText(new RegExp('Saved and reconciled 100%.*'+n+'/'+n)).first().waitFor();
   console.log('PASS '+kind);
@@ -79,5 +109,23 @@ try{
    amount:'100.05',currency:'AED',links:kind==='invoice'?[]:[{kind:'invoice',reference:'invoice-001'}]});
  }
  assert.equal((await f.admin.query('select id from ab.initial_documents')).rowCount,204);
+ if(packages){
+  const cipher=security(f.secret.key);
+  const vehicles=(await f.admin.query('select * from ab.vehicles where file_number>=800101 order by file_number')).rows;
+  assert.equal(vehicles.length,880);
+  let total=0;
+  for(const [i,v] of vehicles.entries()){
+   assert.equal(String(v.file_number),String(800101+i));assert.equal(v.company_id,i%2?f.co2:f.co1);
+   const data=cipher.open(v.payload_cipher).legacyData;
+   total+=Number(data.attachmentCount);assert.ok(Number(data.sourceEnd)>Number(data.sourceOffset));
+  }
+  assert.equal(total,1180);
+  for(const r of (await f.admin.query('select * from ab.initial_documents')).rows){
+   const saved=cipher.open(r.payload_cipher);
+   if(r.kind!=='deposit')assert.match(saved.oldNumber,/^000[0-9]+$/);
+   assert.ok(saved.archive.end>saved.archive.offset);
+  }
+  console.log('PASS 880 vehicles, 1180 attachments, company links and financial old numbers');
+ }
  assert.deepEqual(errors,[]);
 }finally{await browser?.close();await app?.close();await f.close();await rm(temp,{recursive:true,force:true});}
