@@ -223,12 +223,24 @@
   const original=get('originalReference','originalNumber','oldNumber','الرقم القديم');
   if(kind==='vehicles'){
    row.fileNumber=get('fileNumber','vehicleFileNumber','vehicleNumber','vehicleId','vehicleFileNo','رقم ملف المركبة')||original;
+   const access=defaults.format==='ab-group-legacy-vehicles-review-v1'&&entry.candidate&&Object.hasOwn(raw,'Servece ID');
+   if(access){
+    const branch=scalar(raw['Vhicel Branch']).trim();
+    if(scalar(raw['Servece ID'])!==row.fileNumber||
+       scalar(entry.originalCustomerFileNumber)!==customer||scalar(raw['Costomer ID'])!==customer||
+       scalar(entry.legacyCompanyName).trim()!==branch)throw Error('invalidHistoricalRow');
+    delete row.companyId;delete row.companyName;
+    if(branch)row.companyName=branch;
+    row.currency='AED';
+    row.accessReview='v1';
+   }
    row.customerFileNumber=customer;
-   set('vehicleType','vehicleKind','نوع المركبة');set('financeType','fundingType','نوع التمويل');
+   set('vehicleType','vehicleKind','vehicleDescription','Kind of Vhicel','نوع المركبة');set('financeType','fundingType','نوع التمويل');
    set('status','vehicleStatus','الحالة');set('vin','chassis','chassisNumber','chassisNo','رقم الشاسيه');
    set('plate','plateNumber','plateNo','رقم اللوحة');set('plateCode','رمز اللوحة');
    set('registeredOn','registrationDate');set('ownershipExpiresOn','ownershipExpiry');
    for(const k of ['make','model','color','year','currency','capacityTonnes','seats','insuranceExpiresOn','emirate','notes'])set(k);
+   if(access&&/^(19|20)\d{2}$/.test(row.make)){row.year=row.make;delete row.make;}
    if(row.financeType)row.financeType=row.financeType.toLowerCase();
    const status=new Map([['active','Active'],['pending','Pending'],['terminated','Terminated'],['نشط','Active'],['معلق','Pending'],['منتهي','Terminated']]);
    if(row.status)row.status=status.get(row.status.toLowerCase())||row.status;
@@ -297,6 +309,25 @@
    if(!grouped.has(ref))grouped.set(ref,[]);
    grouped.get(ref).push(a);
   }
+  // A legacy service file is a period of registration. A shared plate
+  // alone is never proof of ownership or a transfer date.
+  const periods=new Map(),openKeys=new Map();
+  const identity=entry=>String(entry.candidate?.vin||'').replace(/[^a-z0-9]/gi,'').toUpperCase();
+  if(kind==='vehicles'&&fmt==='ab-group-legacy-vehicles-review-v1')for(const entry of records){
+   const c=entry.candidate,raw=entry.raw;
+   if(!c||!raw||!Object.hasOwn(raw,'Servece ID'))continue;
+   const vin=identity(entry);
+   if(vin.length>=6){
+    if(!periods.has(vin))periods.set(vin,[]);
+    periods.get(vin).push({reference:entry.fileNumber,to:entry.originalCustomerFileNumber,
+     on:scalar(raw['Start Date']),end:scalar(raw['Serves Termenated Date'])});
+   }
+   if(c.status!=='Terminated'){
+    for(const key of [vin&&'v:'+vin,c.plate&&'p:'+(c.plateCode||'')+':'+String(c.plate).trim().toLowerCase()]){
+     if(key)openKeys.set(key,(openKeys.get(key)||0)+1);
+    }
+   }
+  }
   let count=0;
   for(const entry of records){
    if(entry.kind&&['vehicles','invoice','receipt','voucher','deposit'].includes(entry.kind)&&entry.kind!==kind)throw Error('sectionMismatch');
@@ -316,6 +347,11 @@
     for(const source of [entry,entry.raw,entry.fields,entry.data]){
      if(!source)continue;
      for(const k of historyKeys)if(Array.isArray(source[k]))events.push(...source[k]);
+    }
+    if(record.accessReview){
+     const vin=identity(entry),related=periods.get(vin);
+     if(!events.length&&related?.length>1)events.push(...related.slice().sort((a,b)=>(a.on||'~').localeCompare(b.on||'~')));
+     if(record.status!=='Terminated'&&(openKeys.get('v:'+vin)>1||openKeys.get('p:'+(record.plateCode||'')+':'+String(record.plate||'').trim().toLowerCase())>1))record.identityConflict='true';
     }
     if(events.length)original={...entry,retainedOwnerEvents:events};
    }
@@ -385,7 +421,7 @@
    if(first)container.replaceChildren(table);
    container.style.maxHeight='45vh';
    if(vehicles){
-    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status'),t('انتقال الملكية','Ownership history')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,v.status,v.ownershipHistory?.map(x=>[x.reference,x.on,x.from,'→',x.to,x.end].filter(Boolean).join(' ')).join(' · ')])].slice(first?0:1)){
+    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status'),t('انتقال الملكية','Ownership history')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,[v.status,v.missing?.length?t('تاريخي','Historical'):'',...(v.missing||[]).map(k=>({companyId:t('الشركة','Company'),customerFileNumber:t('العميل','Customer'),financeType:t('التمويل','Funding'),vehicleType:t('نوع المركبة','Vehicle type'),status:t('الحالة','Status'),identity:t('تعارض اللوحة أو الشاصي','Plate or chassis conflict')})[k])].filter(Boolean).join(' · '),v.ownershipHistory?.map(x=>[x.reference,x.on,x.from,'→',x.to,x.end].filter(Boolean).join(' ')).join(' · ')])].slice(first?0:1)){
      const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
     }
     return;

@@ -84,6 +84,9 @@ try{
    const records=lines.map((l,i)=>{
     const raw=JSON.parse(l);if(kind==='vehicles'&&i%2)raw.companyId=f.co2;
     else if(kind!=='vehicles'&&kind!=='deposit')raw.oldNumber='000'+(i+1);
+    if(chunked&&kind==='vehicles')return {fileNumber:raw.fileNumber,originalCustomerFileNumber:raw.customerFileNumber,
+     legacyCompanyName:i===879?null:raw.companyId,raw:{'Servece ID':Number(raw.fileNumber),'Costomer ID':Number(raw.customerFileNumber),'Vhicel Branch':i===879?null:raw.companyId},
+     candidate:{companyId:null,vehicleDescription:raw.vehicleType,make:'2010',financeType:raw.financeType,status:[2,302].includes(i)?'Active':raw.status,plate:raw.plate,vin:i===1||i===401?'TESTVIN0000000001':i===2?'5302ABC12345':i===302?'OTHER456':'',customerFileNumber:raw.customerFileNumber}};
     return {originalReference:raw.fileNumber||raw.sourceKey,raw};
    });
    const files={},attachments=[];
@@ -91,14 +94,14 @@ try{
    for(let i=0;i<count;i++){
     const path='files/'+i+'.png',b=i===1?randomBytes(5*1024**2):photo;
     files[path]=b;
-    attachments.push({originalReference:records[i%n].originalReference,field:'Photo',path,bytes:b.length,sha256:sha(b)});
+    attachments.push({...(records[i%n].fileNumber?{fileNumber:records[i%n].fileNumber,field:'Recestration'}:{originalReference:records[i%n].originalReference,field:'Photo'}),path,bytes:b.length,sha256:sha(b)});
    }
    const manifest={format:'ab-group-legacy-'+kind+'-review-v1',records,attachments,summary:{records:n,attachments:count}};
    if(chunked&&kind==='vehicles'){
     manifest.ownershipHistory=[{vehicleFileNumber:fileNumber,transferDate:'2010-01-01',fromCustomerFileNumber:'455',toCustomerFileNumber:customerFileNumber,reference:'OWN-001'}];
     for(const [i,a] of attachments.entries()){
      const all=files[a.path];delete files[a.path];delete a.path;
-     a.fileNumber=a.originalReference;delete a.originalReference;
+     a.fileNumber??=a.originalReference;delete a.originalReference;
      a.originalMetadata={FileName:i+'.png'};a.chunks=[];
      const split=Math.min(4194304,Math.ceil(all.length/2));
      for(let off=0;off<all.length;off+=split){
@@ -133,6 +136,9 @@ try{
  await upload('vehicles',{fileNumber,customerFileNumber,vehicleType:'Bus',financeType:'cash',currency:'AED',plate:'0043',status:'Terminated'});
  await click('[data-close]');
  if(chunked){
+  await click('[data-legacy-vehicles] summary');
+  await click('[data-legacy-vehicles] details summary');
+  await p.locator('[data-legacy-vehicles] details button:enabled').first().waitFor({timeout:10000});
   const first=(await f.admin.query('select id from ab.vehicles where file_number=800101')).rows[0];
   await p.evaluate(id=>VehicleUI.openNotification(id),first.id);
   await click('[data-ve=tab][data-id=documents]');
@@ -153,14 +159,23 @@ try{
  if(packages){
   const cipher=security(f.secret.key);
   const vehicles=(await f.admin.query('select * from ab.vehicles where file_number>=800101 order by file_number')).rows;
-  assert.equal(vehicles.length,880);
-  let total=0;
+  assert.equal(vehicles.length,chunked?879:880);
+  if(chunked){
+   const archive=await p.evaluate(()=>CenterForms.api('vehicle-history-files'));
+   assert.equal(archive.rows.length,1);
+   const x=archive.rows[0];assert.equal(x.fileNumber,'800980');assert.equal(x.companyId,undefined);
+   assert.equal(x.status,'Terminated');assert.equal(x.files.length,1);
+   const file=await p.evaluate(()=>CenterForms.api('vehicle-history-files/800980/files/access-0'));
+   assert.equal(file.base64,photo.toString('base64'));
+  }
+  let total=chunked?1:0;
   for(const [i,v] of vehicles.entries()){
    assert.equal(String(v.file_number),String(800101+i));assert.equal(v.company_id,i%2?f.co2:f.co1);
    if(chunked){
     const req=(await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[v.request_id])).rows[0];
-    const docs=cipher.open(cipher.open(req.payload_cipher).retainedArchive).documents;
-    assert.equal(docs.length,i<300?2:1);
+    const archive=cipher.open(cipher.open(req.payload_cipher).retainedArchive),docs=archive.documents;
+    if(i===1||i===401)assert.deepEqual(archive.ownershipHistory.map(x=>x.reference),['800102','800502']);
+    assert.equal(docs.length,i<300?2:1);assert.equal(docs[0].kind,'ownership');assert.equal(cipher.open(v.payload_cipher).year,'2010');
     for(const d of docs){
      assert.equal(d.scanStatus,'clean');assert.equal(d.mime,'image/png');
      if(d.size===photo.length)assert.equal(d.locator.sha256,sha(photo));
