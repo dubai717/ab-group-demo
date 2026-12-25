@@ -98,6 +98,7 @@ export interface Options {
   secureCookies: boolean;
   auth: AuthProvider;
   objects: ObjectStore;
+  importScanner?:Options["scan"];
   scan?: (
     file: Buffer,
     mime: string,
@@ -315,8 +316,8 @@ export async function build(options: Options) {
   (options as any).requestCreators={};
   registerLegacySourceIntake(app,call,options.legacySourceIntake);
   registerLifecycle(app,call,options.legacySourceIntake);
-  registerPrepared(app,call,options.legacySourceIntake,cipher);
-  registerHistory(app,call,options.legacySourceIntake,cipher);
+  registerPrepared(app,call,options.legacySourceIntake,cipher,options.importScanner??options.scan);
+  registerHistory(app,call,options.legacySourceIntake,cipher,options.importScanner??options.scan);
   registerCustomers(app,call,cipher,options);
   registerCollectionFollowup(app,call,cipher);
   registerDocumentCenter(app,call,cipher,options);

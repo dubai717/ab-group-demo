@@ -176,6 +176,19 @@ export class LegacySourceIntake {
         const f=s.files[file];requireOk(f,422,'invalidFileIndex');
         for(let i=0;i<sourcePartCount(f.size);i++)yield await this.decode(p,s,file,i,f.parts[String(i)]);
     }
+    async readRetained(loc:any,size:number){
+        requireOk(this.remote&&size>0,409,'intakeIncomplete');
+        const out=Buffer.alloc(size);
+        let n=0;
+        for(const {index,digest,bytes} of loc.parts){
+            const part=await this.remote.getVerified({tenant:loc.tenant,kind:loc.kind,session:loc.session,attachment:loc.attachment,index,digest,bytes});
+            const from=loc.offset+n-index*sourceChunkBytes;
+            requireOk(from>=0&&from<part.length,409,'intakeIncomplete');
+            n+=part.copy(out,n,from);
+        }
+        requireOk(n===size,409,'intakeIncomplete');
+        return out;
+    }
     async reader(p:Principal,id:string,digest:string){
         const s=await this.exact(p,id);
         requireOk(this.remote&&s.state==='sealed'&&s.manifestDigest===digest&&sha(JSON.stringify(manifestData(s)))===digest,409,'intakeManifestMismatch');

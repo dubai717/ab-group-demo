@@ -1,3 +1,5 @@
+import {indexImport,summaries,retainedFile} from './retained.js';
+import {audit} from './data.js';
 import {sectionPage} from './section-package.js';
 import {wholeImport,scanFields} from './whole-import.js';
 import {randomUUID} from 'node:crypto';
@@ -19,7 +21,7 @@ const line=z.object({companyId:z.uuid(),kind:kinds,sourceKey:key,oldNumber:key.o
 const input=z.object({companyId:z.uuid(),manifestDigest:z.string().length(64),...scanFields}).strict();
 type Cipher=ReturnType<typeof security>;
 const digest=(value:string)=>sha(originalReference(value));
-export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake,cipher:Cipher,kindValue:string,id:string,body:unknown){
+export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake,cipher:Cipher,kindValue:string,id:string,body:unknown,scanner?:any){
  requireImportOwner(m);
  const d=input.parse(body),kind=kinds.parse(kindValue),co=d.companyId;
  function authorize(co:string){
@@ -69,16 +71,16 @@ export async function historicalBatch(c:any,m:any,s:any,store:LegacySourceIntake
  const result=await scan.page(start+pos,token,docs.map(({v,archive,companyName})=>archive?{...v,companyName,attachments:archive.files.length}:v),[...seen] as string[],[],page.attachments,page.empty);
  if(!d.confirmed)return result;
  for(const doc of docs)await c.query(`insert into ab.initial_documents(id,tenant_id,company_id,source_id,kind,reference_digest,customer_id,vehicle_id,payload_cipher,actor_id)
- values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[randomUUID(),p.tenant,doc.v.companyId,id,kind,doc.ref,doc.customer,doc.vehicle,cipher.seal({...doc.v,related:doc.related,archive:doc.archive}),p.actor]);
+ values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[randomUUID(),p.tenant,doc.v.companyId,id,kind,doc.ref,doc.customer,doc.vehicle,cipher.seal({...doc.v,related:doc.related,archive:doc.archive,documents:doc.archive?await indexImport(cipher.open(state.state_cipher),doc.archive.files,source,scanner):undefined}),p.actor]);
  await c.query('update ab.initial_sources set company_id=$2,next_byte=$3,imported_rows=imported_rows+$4,current_source=$5 where id=$1',[id,page.packed?null:co,start+pos,docs.length,!last]);
  await recordBatch(c,s,kind,id);
  return result;
 }
-export function registerHistory(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher){
+export function registerHistory(app:any,route:any,store:LegacySourceIntake|undefined,cipher:Cipher,scanner?:any){
  const base='/api/legacy-source-intake/:kind';
  app.post(base+'/:id/history',route(async(c:any,m:any,s:any,r:any)=>{
   requireOk(store,503,'legacyIntakeUnavailable');
-  return historicalBatch(c,m,s,store,cipher,r.params.kind,r.params.id,r.body);
+  return historicalBatch(c,m,s,store,cipher,r.params.kind,r.params.id,r.body,scanner);
  }));
  app.get(base+'/history',route(async(c:any,m:any,s:any,r:any)=>{
   requireImportOwner(m);
@@ -86,6 +88,18 @@ export function registerHistory(app:any,route:any,store:LegacySourceIntake|undef
   need(m,'invoice_import',co);
   const offset=z.coerce.number().int().min(0).max(1e7).parse(r.query.offset??0);
   const rows=(await c.query('select id,payload_cipher from ab.initial_documents where tenant_id=$1 and company_id=$2 and kind=$3 order by id limit 50 offset $4',[s.tenant_id,co,kind,offset])).rows;
-  return {rows:rows.map((x:any)=>({...cipher.open(x.payload_cipher),id:x.id}))};
+  return {rows:rows.map((x:any)=>{
+   const {archive,documents,...v}=cipher.open(x.payload_cipher);
+   return {...v,id:x.id,attachments:archive?.files.length||0,documents:summaries(documents)};
+  })};
+ }));
+ app.get(base+'/history/:id/files/:fileId',route(async(c:any,m:any,s:any,r:any)=>{
+  requireImportOwner(m);
+  const kind=kinds.parse(r.params.kind),co=z.uuid().parse(r.query.companyId);
+  need(m,'invoice_import',co);
+  const row=(await c.query('select id,payload_cipher from ab.initial_documents where tenant_id=$1 and company_id=$2 and kind=$3 and id=$4',[s.tenant_id,co,kind,z.uuid().parse(r.params.id)])).rows[0];
+  requireOk(row,404,'notFound');
+  const result=await retainedFile(store,s.tenant_id,kind,cipher.open(row.payload_cipher).documents,r.params.fileId,scanner);
+  await audit(c,s.tenant_id,s.user_id,'file_read','initial_document',row.id,['file']);return result;
  }));
 }

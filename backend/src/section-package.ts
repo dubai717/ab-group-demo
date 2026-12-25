@@ -55,10 +55,10 @@ export async function sectionPage(source:Reader,start:number,kind:string,limit:n
    }
    const digest=h.digest('hex');
    requireOk(a.sha256===null||a.sha256===digest,422,'attachmentMismatch');
-   files.push({offset:at,bytes:a.bytes,sha256:digest,path:a.path});
+   files.push({offset:at,bytes:a.bytes,sha256:digest,path:a.path,field:typeof a.metadata.field==="string"?a.metadata.field.slice(0,180):undefined,metadata:a.metadata});
    attachments++;if(!a.bytes)empty++;
   }
-  rows.push({record:r,companyName:co.arabicName||co.englishName,archive:{offset,end:pos,files}});
+  rows.push({record:r,companyName:co.arabicName||co.englishName,archive:{offset,end:pos,files,original:data.original}});
  }
  requireOk(rows.length>0,422,'emptyBatch');
  return {rows,end:pos,attachments,empty,packed};
