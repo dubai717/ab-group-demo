@@ -368,16 +368,25 @@
       return labels[value] ?? value;
     };
     section.innerHTML = `<h3>${text("المستندات المركزية وإصداراتها", "Central documents and versions")}</h3><p>${text("الإصدارات القديمة محفوظة. التنزيل متاح بعد اجتياز فحص الملفات.", "Previous versions are retained. Download requires a clean file scan.")}</p><div class="table-wrap"><table><tbody>${rows.map((d) => `<tr><td>${escape(d.title)}</td><td>${escape(documentLabel(d.category))}</td><td>v${d.version}</td><td>${escape(rows.find((p) => p.versionId === d.parentVersionId)?.title || "—")}</td><td>${escape(d.createdBy)}</td><td>${escape(d.createdAt)}</td><td>${escape(documentLabel(d.scanStatus))}</td><td><button type="button" class="ghost-btn" data-central-download="${d.versionId}" ${d.scanStatus === "clean" ? "" : "disabled"}>${text("تنزيل / عرض", "Download / view")}</button></td></tr>`).join("")}</tbody></table></div>`;
-    if (
-      owner.companyId && CompanyDocuments.canAction('manageFiles',owner.companyId) &&
-      (CompanyDocuments.isEditing() || !CompanyDocuments.canAction('edit',owner.companyId))
-    )
-      section.innerHTML += `<form id="central-doc-form" data-company="${escape(owner.companyId)}"><div class="form-grid"><label>${text("المستند", "Document")}<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx,.pptx" required /></label><label>${text("العنوان", "Title")}<input class="input" name="title" maxlength="200" required /></label><label>${text("الوصف", "Description")}<input class="input" name="description" maxlength="4000" /></label><label>${text("التاريخ", "Date")}<input class="input" name="date" type="date" required /></label><label>${text("التصنيف", "Category")}<select class="input" name="category">${["original", "annex", "amendment", "correspondence", "other", ...CompanyDocuments.types.map(type=>type.id)].map((c) => `<option value="${c}">${escape(documentLabel(c))}</option>`).join("")}</select></label><label>${text("المستند السابق", "Previous document")}<select class="input" name="parentId"><option value="">—</option>${rows.map((d) => `<option value="${d.versionId}">${escape(d.title)} v${d.version}</option>`).join("")}</select></label><label>${text("العلاقة", "Relationship")}<select class="input" name="relation"><option value="related">${text("مستند مرتبط", "Related document")}</option><option value="version">${text("إصدار جديد", "New version")}</option></select></label></div><button type="submit" class="secondary-btn">${text("حفظ المستند على الخادم", "Save document on server")}</button></form>`;
+    if(owner.companyId&&!C.documentHistory){
+      const tr=Array.from(section.querySelectorAll('tbody tr'));
+      rows.forEach((d,i)=>{
+        const slot=CompanyDocuments.types.find(x=>x.id===d.category);
+        if(!slot)return;
+        const card=host.querySelector('[data-company-document="'+slot.id+'"] [data-current-document]');
+        if(!card)return;
+        const button=tr[i].querySelector('[data-central-download]');
+        button.textContent=d.title+' · '+documentLabel(d.scanStatus);
+        card.replaceChildren(button);
+        tr[i].remove();
+      });
+      if(!section.querySelector('tbody tr'))section.replaceChildren();
+    }
     host.append(section);
     globalThis.AttachmentViewer?.bindInputs(host);
     const bankCompany=app.state.bankAccounts.find(a=>a.id===owner.bankAccountId)?.companyId;
     const canRemove=!owner.userId&&(!owner.companyId||CompanyDocuments.isEditing()||!CompanyDocuments.canAction('edit',owner.companyId))&&(C.actor.roleId==='owner'||owner.companyId&&CompanyDocuments.canAction('manageFiles',owner.companyId)||owner.bankAccountId&&C.actor.companyBankPermissions?.some(g=>g.companyId===bankCompany&&g.permissions.includes('manage_documents')));
-    AttachmentViewer.mountActions(section,{items:rows,history:!!C.documentHistory,canRemove,id:d=>d.versionId,findButton:d=>section.querySelector('[data-central-download="'+CSS.escape(d.versionId)+'"]'),remove:d=>api('documents/'+d.versionId+'/withdraw','POST',{reason:'Confirmed removal from current attachments; retain history'},crypto.randomUUID()),reload:async value=>{C.documentHistory=value;await readDocuments(owner);render();}});
+    AttachmentViewer.mountActions(section,{items:rows,history:!!C.documentHistory,canRemove,id:d=>d.versionId,findButton:d=>host.querySelector('[data-central-download="'+CSS.escape(d.versionId)+'"]'),remove:d=>api('documents/'+d.versionId+'/withdraw','POST',{reason:'Confirmed removal from current attachments; retain history'},crypto.randomUUID()),reload:async value=>{C.documentHistory=value;await readDocuments(owner);render();}});
   }
   C.bindUserReveal=()=>{document.querySelectorAll('[data-account-permissions]').forEach(b=>b.onclick=()=>{if(document.querySelector('#um-profile[data-central-busy]'))return;if(RecordProfile.confirmLeave(document.querySelector('#um-profile')))PermissionUI.open(b.dataset.accountPermissions);});if(!C.hiddenUserId||app.state.currentPage!=='users'||document.querySelector('#um-profile'))return;const host=document.getElementById('central-notice');if(!host||host.querySelector('[data-show-created-user]'))return;const button=document.createElement('button');button.type='button';button.className='ghost-btn';button.dataset.showCreatedUser='1';button.textContent=text('إظهار المستخدم الجديد','Show created user');button.onclick=()=>{const id=C.hiddenUserId;C.hiddenUserId=null;C.notice=text('تم إظهار المستخدم المحفوظ في السجل.','The saved user is now shown in the register.');UserManagement.reveal(id);};host.append(' ',button);};
   function userSaveError(e,committed){const messages={employeeLinkConfirmationRequired:text('أكد ربط الحساب بالموظف المحدد قبل الحفظ؛ لم يبدأ إنشاء حساب المصادقة.','Confirm linking this account to the selected employee before saving; authentication enrollment has not started.'),enrollmentIncomplete:text('أُنشئت المصادقة ولم يكتمل حفظ الملف؛ احتُفظ بطلب الاستكمال. أعد المحاولة بالمدخلات نفسها دون إنشاء نموذج آخر.','Authentication was created but the profile did not finish saving. Its recovery receipt is retained. Retry the same inputs without starting another form.'),enrollmentInputChanged:text('يوجد إنشاء قيد الاستكمال بمدخلات مختلفة. راجع طلب الإنشاء السابق قبل تغيير البيانات.','An enrollment is pending with different inputs. Review the original enrollment before changing data.'),authIdentityNeedsReview:text('البريد مرتبط بحساب مصادقة قائم لا يمكن ربطه تلقائياً بأمان. يلزم فحص مخوّل؛ لم يُحذف الحساب أو تتغير بياناته.','This email belongs to an existing authentication identity that cannot safely be linked automatically. Authorized review is required; it was not deleted or modified.'),enrollmentNeedsReview:text('تعذر التحقق من حالة إنشاء المصادقة. احتُفظ بطلب الاستكمال؛ أعد المحاولة أو استخدم مرجع المتابعة لدى المسؤول.','Authentication enrollment could not be verified. The recovery receipt is retained; retry or give the reference to the administrator.'),enrollmentIdentityMismatch:text('توقّف الاستكمال لاختلاف هوية المصادقة أو حالة تأكيد البريد؛ يلزم فحص مخوّل.','Recovery stopped because authentication identity or confirmation differs; authorized review is required.'),invalidUserCompany:text('يجب أن يشمل نطاق الحساب شركة توظيف الموظف.','Account scope must include the employee employment company.'),loginAlreadyLinked:text('هذا الموظف مرتبط بحساب قائم بالفعل؛ افتح حسابه من ملف الموظف.','This employee already has a login; open it from the employee profile.'),supervisionCycle:text('علاقة الإشراف في ملف الموظف تحتاج تصحيحاً قبل ربط حساب الدخول.','Employee supervision must be corrected before linking a login.'),authEnrollmentInvalid:text('لم تُرجع خدمة المصادقة تأكيداً صالحاً. احتُفظ بطلب الاستكمال للمراجعة الآمنة.','Authentication returned an invalid confirmation. The recovery receipt is retained for safe review.'),enrollmentNotConfigured:text('خدمة إنشاء حسابات المصادقة غير مهيأة على الخادم؛ لم يُنشأ المستخدم.','Server authentication enrollment is not configured; no user was created.'),providerUnavailable:text('خدمة المصادقة غير متاحة حالياً. المدخلات باقية؛ أعد المحاولة.','Authentication service is temporarily unavailable. Inputs remain; retry.'),authRejected:text('رفضت خدمة المصادقة طلب إنشاء الحساب. راجع البريد ومتطلبات كلمة المرور أو إعداد الخدمة.','Authentication service rejected enrollment. Check email, password requirements or service configuration.'),weak:text('كلمة المرور لا تستوفي المتطلبات الموضحة.','Password does not meet the displayed requirements.'),mismatch:text('كلمتا المرور غير متطابقتين.','Passwords do not match.'),invalid:text('راجع الحقول المحددة.','Review the highlighted fields.'),duplicate:text('اسم المستخدم أو البريد مستخدم بالفعل؛ لم يُنشأ حساب آخر.','Username or email already exists; another account was not created.'),denied:text('لا تملك صلاحية إنشاء هذا المستخدم أو تعيينه لهذا النطاق.','You lack permission to create or assign this user in this scope.'),createdInputChanged:text('أُنشئ السجل بالقيم السابقة. أعد القيم السابقة لتأكيد استرجاعه، أو افتح سجله من القائمة لمراجعة التغييرات اللاحقة.','The original values were committed. Restore them to confirm readback, or open the record from the list to review later edits.'),verificationUnavailable:text('تعذر تأكيد استرجاع المستخدم؛ أعد المحاولة دون إنشاء نموذج جديد.','User readback could not be confirmed; retry without creating a new form.'),invalidId:text('راجع صيغة الهوية.','Check the identity format.'),cycle:text('المسؤول المباشر غير صالح أو يسبب حلقة في الهيكل الإداري.','Manager is invalid or creates a reporting cycle.'),departmentCompany:text('اختر إدارة تتبع شركة مرتبطة بالمستخدم.','Choose a department belonging to an assigned company.')};return (committed?text('حُفظ سجل المستخدم؛ لم تكتمل الخطوة التالية. ','User record was committed; a following step is incomplete. '):'')+(messages[e.message]||text('تعذر إكمال الحفظ بسبب استجابة الخادم أو خدمة المصادقة. المدخلات باقية؛ أعد المحاولة.','Server or authentication service could not complete the save. Inputs remain; retry.'))+(e.reference?' · '+text('مرجع المتابعة: ','Reference: ')+e.reference:'');}
@@ -476,7 +485,7 @@
     if(kind==='um-company-rights'){await api('users/'+form.dataset.user+'/company-permissions','PATCH',{revision:Number(form.dataset.revision),...values(form,false)},idempotency(form));await load();show(text('تم حفظ صلاحيات الشركات.','Company permissions saved.'));return;}
     if (kind === "company-form" || kind === "cd-profile-form") {
       const data = values(form,false);
-      if(kind==='cd-profile-form'){if(!CompanyDocuments.isEditing())throw Error('denied');const original=new Map(JSON.parse(form.dataset.original||'[]'));for(const key of Object.keys(data))if(original.get(key)===data[key])delete data[key];delete data.status;}
+      if(kind==='cd-profile-form'){if(!CompanyDocuments.isEditing())throw Error('denied');const original=new Map(JSON.parse(form.dataset.original||'[]'));for(const key of Object.keys(data))if(original.get(key)===data[key])delete data[key];}
       delete data["baseRole"];
       const old =
         kind === "cd-profile-form" ? activeCompany : form.dataset.savedId;
@@ -484,6 +493,7 @@
       if (row) data.revision = kind==='cd-profile-form'?Number(form.dataset.companyRevision):row.revision;
       if(kind==='company-form'||form.dataset.locationDirty==='true')Object.assign(data,C.areaStore.selection(form.elements.emirate.value,form.elements.areaId.value));
       else for(const key of ['emirate','emirateId','areaId','region'])delete data[key];
+      CompanyDocuments.formPatch(data,kind==='company-form',form);
       const logo = fd.get("logo");
       if (logo?.name) {
         if (
@@ -495,14 +505,16 @@
       }
       const submittedProfile=kind==='cd-profile-form'?JSON.parse(RecordProfile.snapshot(form)):null;
       if(submittedProfile){form._centralLockedFields=[...form.closest('.record-drawer').querySelectorAll('form input,form select,form textarea,form button')].filter(input=>!input.disabled);for(const input of form._centralLockedFields)input.disabled=true;}
-      const result = await api(
+      const filesOnly=old&&!CompanyDocuments.canAction('edit',old);
+      if(filesOnly&&!CompanyDocuments.canAction('manageFiles',old))throw Error('denied');
+      const result = filesOnly?{id:old}:await api(
         "companies" + (old ? "/" + old : ""),
         old ? "PATCH" : "POST",
         data,
         idempotency(form),
       );
       form.dataset.savedId = result.id;
-      if(submittedProfile){form.dataset.companyRevision=String(data.revision+1);const baseline=new Map(JSON.parse(form.dataset.original||'[]'));for(const [key,value]of submittedProfile)if(form.elements.namedItem(key)?.type!=='file')baseline.set(key,value);form.dataset.original=JSON.stringify([...baseline]);}
+      if(submittedProfile&&!filesOnly){form.dataset.companyRevision=String(data.revision+1);const baseline=new Map(JSON.parse(form.dataset.original||'[]'));for(const [key,value]of submittedProfile)if(form.elements.namedItem(key)?.type!=='file')baseline.set(key,value);form.dataset.original=JSON.stringify([...baseline]);}
       const created=kind==='company-form';
       // The POST is committed. Never leave a creation form available for a follow-up retry.
       if(created){

@@ -918,98 +918,9 @@ function renderCompanies(user) {
 
       ${canManage && app.state.companyFormOpen ? `
         <form id="company-form" class="company-form">
-          <div class="form-grid">
-            <div>
-              <label>${localeText('companyArabicName')}</label>
-              <input class="input" name="arabicName" required />
-            </div>
-            <div>
-              <label>${localeText('companyEnglishName')}</label>
-              <input class="input" name="englishName" required />
-            </div>
-            <input type="hidden" name="companyCode" value="CO-${crypto.randomUUID()}" />
-            <div>
-              <label>${localeText('shortName')}</label>
-              <input class="input" name="shortName" />
-            </div>
-            <div>
-              <label>${localeText('status')}</label>
-              <select class="input" name="status">
-                <option value="Active">${localeText('active')}</option>
-                <option value="Inactive">${localeText('inactive')}</option>
-                <option value="Suspended">${localeText('suspended')}</option>
-              </select>
-            </div>
-
-            <div class="full split-title">${localeText('legalLicense')}</div>
-            <div>
-              <label>${localeText('tradeLicenseNumber')}</label>
-              <input class="input" name="tradeLicenseNumber" required />
-            </div>
-            ${CompanyDocuments.licenseFields({},true)}
-            <div>
-              <label>${localeText('issueDate')}</label>
-              <input class="input" type="date" name="issueDate" />
-            </div>
-            <div>
-              <label>${localeText('expiryDate')}</label>
-              <input class="input" type="date" name="expiryDate" />
-            </div>
-            <div>
-              <label>${localeText('legalType')}</label>
-              <input class="input" name="legalType" />
-            </div>
-            <div class="full">
-              <label>${localeText('businessActivities')}</label>
-              <textarea class="input" name="businessActivities" rows="3"></textarea>
-            </div>
-
-            <div class="full split-title">${localeText('contactDetails')}</div>
-            ${CompanyDocuments.locationFields({},true,true)}
-            <div>
-              <label>${localeText('phone')}</label>
-              <input class="input" name="phone" />
-            </div>
-            <div>
-              <label>${localeText('email')}</label>
-              <input class="input" type="email" name="email" />
-            </div>
-            <div>
-              <label>${localeText('website')}</label>
-              <input class="input" name="website" />
-            </div>
-
-            <div class="full split-title">${localeText('documents')}</div>
-            <div>
-              <label>${localeText('taxNumber')}</label>
-              <input class="input" name="taxNumber" />
-            </div>
-            <div>
-              <label>${localeText('entityNumber')}</label>
-              <input class="input" name="entityNumber" />
-            </div>
-            <div>
-              <label>${localeText('establishmentDate')}</label>
-              <input class="input" type="date" name="establishmentDate" />
-            </div>
-            <div>
-              <label>${localeText('responsiblePerson')}</label>
-              <input class="input" name="responsiblePerson" />
-            </div>
-            <div class="full">
-              <label>${localeText('notes')}</label>
-              <textarea class="input" name="notes" rows="3"></textarea>
-            </div>
-            ${CompanyDocuments.canAction('createFiles') ? `<div class="full">
-              <label>${localeText('documentsHint')}</label>
-              <input class="input" type="file" name="documents" multiple />
-            </div>` : ''}
-
-            ${CompanyDocuments.creationFields()}
-            <div class="full controls-row">
-              <button type="submit" class="primary-btn">${CompanyDocuments.text('saveData')}</button>
-            </div>
-          </div>
+          <input type="hidden" name="companyCode" value="CO-${crypto.randomUUID()}" />
+          ${CompanyDocuments.creationFields()}
+          <div class="controls-row"><button type="submit" class="primary-btn">${CompanyDocuments.text('saveData')}</button></div>
         </form>
       ` : ''}
 
@@ -1397,6 +1308,7 @@ function bindGlobalEvents() {
         companyForm.querySelector('#company-doc-message').textContent = CompanyDocuments.text(error.message);
         return;
       }
+      const unified=CompanyDocuments.formPatch({...location,status:fd.get('status')},true);
       const newCompany = {
         id: `company-${crypto.randomUUID()}`,
         ...documentData.data,
@@ -1405,8 +1317,8 @@ function bindGlobalEvents() {
         englishName: String(fd.get('englishName') || '').trim(),
         shortName: String(fd.get('shortName') || '').trim(),
         logo: 'assets/Untitled.png',
-        ...CompanyDocuments.licenseData(Object.fromEntries(fd)),
-        status: String(fd.get('status') || 'Active'),
+        ...CompanyDocuments.licenseData(unified),
+        status: unified.status,
         tradeLicenseNumber: String(fd.get('tradeLicenseNumber') || '').trim(),
         issuingAuthority: String(fd.get('issuingAuthority') || '').trim(),
         ...location,
