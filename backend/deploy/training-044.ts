@@ -267,14 +267,29 @@ const companyNames:Record<string,string[]>={
  '537194':[],
  '579355':[]
 };
-for(const prefix of ['77','Seventy Seven','Saba Wasabein','Saba Wasabin','سبعة وسبعين','سبعه وسبعين','سبهة وسبعين']){
+for(const prefix of ['77','Seventy Seven','Saba Wasabein','Saba Wasabeein','Saba Wasabin','سبعة وسبعين','سبعه وسبعين','سبهة وسبعين']){
  for(const suffix of ['General Land Transport','Gen Land Transport','Land Transport','General Transport','Transport','للنقل البري العام','للنقل البري','نقل بري عام','للنقل العام'])companyNames['537194'].push(prefix+suffix);
  for(const suffix of ['Bus','Buses','Bus Rental','Buses Rental','Bus Rentals','Rent a Bus','لتأجير الحافلات','تأجير الحافلات','للحافلات','للباصات','باصات'])companyNames['579355'].push(prefix+suffix);
 }
 const aliases=new Map(Object.entries(companyNames).map(([n,values])=>[n,new Set(values.map(companyLabel))]));
+// Approved former trading names. Empty targets explicitly exclude
+// retired and unassigned entities even if a display name later overlaps.
+const formerNames=new Map([
+ ['d285da2d7f76e75a363e5cdc84f7f5db5ca53b4d43615c2bf9dd6cecdddb4639','537194'],
+ ['149f1055a8af32c14c35ac65d1b873a1c764184098a9c25f5d3378ac4aa2a4f5','580217'],
+ ['0a6b0102d5ee3314d2d4d89766860b3ef2b5a4a81eff1a00897554b7c4e41a98','579355'],
+ ['20164c1aee9264dd28bd99eeab6951edeefb3741e6942cda96720d7ca7c67f75','580217'],
+ ['1a9853f424c89551c5604ec1854d6d979da39eaf9cc9b26f67a6e53eb925926c',''],
+ ['5866d362bdadb7873e3f7f790413f479a9bee11182c3bc1ee46e6dbd9ee90c5c',''],
+]);
 export function legacyCompany(value:unknown,companies:any[]){
  const key=companyLabel(value);
  if(!key||key==='77')return null;
+ const licence=formerNames.get(sha(key));
+ if(licence!==undefined){
+  const matched=companies.filter(c=>licence&&c.tradeLicenseNumber===licence);
+  return matched.length===1?matched[0]:null;
+ }
  const matches=companies.filter(c=>[c.id,c.arabicName,c.englishName,c.shortName,c.tradeLicenseNumber].some(x=>companyLabel(x)===key)||
    aliases.get(String(c.tradeLicenseNumber))?.has(key));
  return matches.length===1?matches[0]:null;
@@ -383,6 +398,9 @@ async function reconcile(c:any,key:string,expected:string,reference?:{proof:stri
    if(!p.changed)need(before[i].payload_cipher===row.payload_cipher);
   }
   const linked=companies.map((co:any)=>projection.filter(x=>x.company===co.id).length);
+  const unresolved=projection.filter((x,i)=>!x.company&&['owner_driver','driver'].includes(before[i].type));
+  const counts=companies.map((co:any,i:number)=>co.tradeLicenseNumber+'='+linked[i]);
+  console.log('PASS CUSTOMER_LICENCES '+counts.join(' ')+' unassignedDrivers='+unresolved.length);
   console.log('PASS CUSTOMER_RESIDENCE checked=783 linked='+linked.reduce((n:number,v:number)=>n+v,0)+' updated='+updates.length);
   await c.query('commit');
   return {proof,updated:updates.length,attachments,empty};
@@ -404,7 +422,7 @@ async function main(){
    await c.query('begin isolation level repeatable read read only');
    await c.query("set local timezone='UTC'");
    const ledger=await baseline(c);
-   const repair=ledger.done&&e.AB_STAGING_SOURCE_SHA==='9577f83a12f8ff5aa83f076eafe235444c9fc4f1';
+   const repair=ledger.done&&e.AB_STAGING_SOURCE_SHA==='da0fb9a049268f81e1e595fffc1ccc25058658ec';
    if(ledger.done&&!repair){await c.query('rollback');}
    else{
     if(repair){

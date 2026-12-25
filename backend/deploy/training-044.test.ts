@@ -57,7 +57,7 @@ test('the sealed file index binds approved byte intervals only, preserving empty
 import {legacyCompany,applyVisa} from './training-044.js';
 test('Visa Branch: only explicit unique licence associations, no fallback to bank or workplace',()=>{
  const companies=['537194','579355','580217'].map((tradeLicenseNumber,i)=>({tradeLicenseNumber,id:'c'+i}));
- for(const [name,i] of [['77 Bus Rental',1],['77 General Land Transport',0],['دار بار',2],['٧٧ لتأجير الحافلات',1]] as const){
+ for(const [name,i] of [['Saba Wasabeein Bus Rental',1],['Saba Wasabeein Land Transport',0],['77 Bus Rental',1],['77 General Land Transport',0],['دار بار',2],['٧٧ لتأجير الحافلات',1]] as const){
   assert.equal(legacyCompany(name,companies),companies[i]);
   const p=applyVisa(source({'Visa Branch':name,'Visa Ex Date':{$accessDate:'2029-04-22T00:00:00'}}),'owner_driver',companies);
   assert.equal(p.residencyTradeLicense,companies[i].tradeLicenseNumber);
