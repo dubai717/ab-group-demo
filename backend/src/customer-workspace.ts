@@ -155,7 +155,7 @@ export async function customerSummaryLinks(c:any,m:any,profiles:any[],allowed:Se
 export async function customerRegisterSummary(c:any,m:any,cipher:any){
  const companies=customerSummaryCompanies(m);
  const allowed=new Set<string>(companies.map((co:any)=>co.id));
- const clients=(await c.query('select id,company_id,status,payload_cipher from ab.customers where company_id=any($1::uuid[]) or ($2 and company_id is null)',[[...allowed],customerCan(m,'view',null)])).rows;
+ const clients=(await c.query('select id,file_number,type,company_id,status,payload_cipher from ab.customers where company_id=any($1::uuid[]) or ($2 and company_id is null)',[[...allowed],customerCan(m,'view',null)])).rows;
  requireOk(clients.length<=20000,422,'customerSummaryRangeRequired');
  const profiles=clients.map((r:any)=>({...r,profile:cipher.open(r.payload_cipher)}));
  const {links,operational}=await customerSummaryLinks(c,m,profiles,allowed);
@@ -166,7 +166,14 @@ export async function customerRegisterSummary(c:any,m:any,cipher:any){
   totals[bucket]++;
   for(const co of links.get(r.id)||[])cells[bucket][co]++;
  }
- return {companies:companies.map((x:any)=>({id:x.id,nameAr:x.arabicName,nameEn:x.englishName,licence:x.tradeLicenseNumber})),
+ const unresolved=m.actor.roleId==='owner'?profiles.flatMap((r:any)=>{
+  const p=r.profile,raw=p.legacy?.raw;
+  if(!raw||p.residencyCompanyId)return [];
+  const branch=String(raw['Visa Branch']??'').trim();
+  if(!['owner_driver','driver'].includes(r.type)&&!p.identityDocuments.some((x:any)=>x.kind==='residence')&&/^(nil|none|n\/a)?$/i.test(branch))return [];
+  return [{number:String(r.file_number),branch}];
+ }):undefined;
+ return {unresolved,companies:companies.map((x:any)=>({id:x.id,nameAr:x.arabicName,nameEn:x.englishName,licence:x.tradeLicenseNumber})),
   customers:{cells,totals,total:clients.length,withoutOperationalCompany:clients.filter((r:any)=>!operational.has(r.id)).length,relationTypes:['record_scope','residency','sponsor','registered_vehicle'],distinctTotal:true},
   residences:await residenceSummary(c,m,cipher,profiles,allowed),pendingResidenceCustomers:await pendingResidenceCustomers(c,cipher,[...allowed]),asOf:new Date().toISOString()};
 }

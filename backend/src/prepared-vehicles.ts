@@ -6,6 +6,21 @@ import {requireOk} from './core.js';
 import {LegacySourceIntake} from './legacy-source-intake.js';
 import {recordBatch} from './import-lifecycle.js';
 
+// References come from the legacy transfer log, never a sale or funding request.
+export function ownerEvents(entry:any,number:string){
+ const text=(value:any)=>String(value?.$accessDate??value?.$accessBigInt??(['number','string'].includes(typeof value)?value:''));
+ const events=entry.retainedOwnerEvents??[];
+ requireOk(Array.isArray(events),422,'invalidHistoricalRow');
+ return events.map((x:any)=>{
+  requireOk(x&&typeof x==='object'&&!Array.isArray(x),422,'invalidHistoricalRow');
+  const ref=text(x.vehicleFileNumber??x.vehicleNumber??x.vehicleId);
+  requireOk(!ref||ref===number,422,'invalidHistoricalRow');
+  return {from:text(x.fromCustomerFileNumber??x.fromOwnerFileNumber??x.previousCustomerFileNumber??x.fromCustomerId??x.fromOwner??x.from),
+   to:text(x.toCustomerFileNumber??x.toOwnerFileNumber??x.newCustomerFileNumber??x.toCustomerId??x.toOwner??x.to??x.customerFileNumber),
+   on:text(x.transferDate??x.effectiveOn??x.date??x.startDate??x.fromDate),end:text(x.endDate??x.toDate),
+   reference:text(x.reference??x.transferNumber??x.id)};
+ });
+}
 const vehicleLine=z.object({
  kind:z.literal('vehicles'),companyId:z.uuid(),fileNumber:z.string().regex(/^[1-9]\d{0,17}$/),
  customerFileNumber:z.string().regex(/^[1-9]\d{0,17}$/),
@@ -39,15 +54,15 @@ export function registerPreparedVehicles(app:any,route:any,store:LegacySourceInt
    for(const key of keys){requireOk(!seen.has(key),409,'duplicate');seen.add(key);}
    requireOk(!(await adapter.find(c,m,co,row,prepared)),409,'duplicate');
    if(archive)prepared.legacyData={...prepared.legacyData,sourceArchive:id,sourceOffset:String(archive.offset),sourceEnd:String(archive.end),attachmentCount:String(archive.files.length)};
-   batch.push({row,prepared,archive,companyName});
+   batch.push({row,prepared,archive,companyName,ownershipHistory:archive?ownerEvents(archive.original,row.fileNumber):[]});
   }
   requireOk(batch.length>0,422,'emptyBatch');
   const last=start+pos===source.size,token=cipher.digest(JSON.stringify([p,id,d.manifestDigest,start,co,batch]));
-  const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,attachments:x.archive.files.length}:x.row),[...seen],[],page.attachments,page.empty);
+  const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,ownershipHistory:x.ownershipHistory,attachments:x.archive.files.length}:x.row),[...seen],[],page.attachments,page.empty);
   if(!d.confirmed)return result;
-  for(const {row,prepared,archive} of batch){
+  for(const {row,prepared,archive,ownershipHistory} of batch){
    const co=row.companyId;
-   if(archive)prepared.retainedImport={original:archive.original,documents:await indexImport(cipher.open(state.state_cipher),archive.files,source,adapter.scanner)};
+   if(archive)prepared.retainedImport={ownershipHistory,original:archive.original,documents:await indexImport(cipher.open(state.state_cipher),archive.files,source,adapter.scanner)};
    const result=await adapter.save(c,m,s,co,row,prepared,null,[]);
    if(row.status!=='Active')await c.query('update ab.vehicles set status=$1 where id=$2 and company_id=$3',[row.status,result.id,co]);
   }

@@ -29,3 +29,24 @@ test('scoped cross-chunk retained attachment never exposes locators, empty or un
  await assert.rejects(read('t','customers',bytes,'access-1'));
  docs[0].scanStatus='pending';await assert.rejects(read());
 });
+
+import {legacyCompany,applyVisa} from '../src/legacy-company.js';
+const group=['537194','579355','580217'].map((tradeLicenseNumber,i)=>({id:'legal-'+i,tradeLicenseNumber}));
+test('registration and Visa Branch resolve independently to one licence only',()=>{
+ for(const [name,i] of [['٧٧ للنقل البري العام',0],['SABA WASABEIN GEN. LAND TRANSPORT',0],['77 Bus Rental',1],['سبعة وسبعين لتأجير الحافلات',1],['دار بار',2],['Darbar Transport',2],['579355',1]] as const)
+  assert.equal(legacyCompany(name,group),group[i]);
+ for(const name of ['77','دار','77 Other','77 Bus Transport',null,''])assert.equal(legacyCompany(name,group),null);
+ assert.equal(legacyCompany('77 Bus Rental',[...group,{id:'other',englishName:'77 Bus Rental'}]),null);
+});
+test('driver residence is not evidence of company or current validity',()=>{
+ const base={identityDocuments:[],legacy:{raw:{BRANCH:'77 Bus','Work place':'Darbar','Visa Ex Date':'04/03/2027'}}};
+ for(const type of ['driver','owner_driver']){
+  const d=applyVisa(structuredClone(base),type,group);
+  assert.equal(d.identityDocuments.length,1);assert.equal(d.identityDocuments[0].expiresOn,'');assert.ok(!d.residencyCompanyId);
+ }
+ assert.equal(applyVisa(structuredClone(base),'owner',group).identityDocuments.length,0);
+ const p=applyVisa({legacy:{raw:{'Visa Branch':'77 Bus','Visa Issued Date':{$accessDate:'2024-12-25T13:00:00'},'Visa Ex Date':'29/11/2027'}},identityDocuments:[{kind:'passport',number:'123'},{kind:'residence',issuedOn:'',expiresOn:''}]},'driver',group);
+ assert.equal(p.residencyTradeLicense,'579355');assert.equal(p.identityDocuments[1].residenceCompanyId,group[1].id);
+ assert.equal(p.identityDocuments[1].expiresOn,'2027-11-29');assert.equal(p.identityDocuments[1].issuedOn,'2024-12-25');
+ assert.deepEqual(applyVisa(structuredClone(p),'driver',group),p);
+});

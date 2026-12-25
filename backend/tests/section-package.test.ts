@@ -18,3 +18,23 @@ test('bounded frame reader verifies every byte and rejects damaged and misdirect
  await assert.rejects(run('11','Unmatched',bytes),/companyMismatch/);
  await assert.rejects(run('11','Owner B',Buffer.alloc(bytes.length)),/attachmentMismatch/);
 });
+
+import {ownerEvents} from '../src/prepared-vehicles.js';
+test('source transfers keep previous owners, chronology and leading zeroes and reject a different vehicle',()=>{
+ const retainedOwnerEvents=[{vehicleFileNumber:'23',fromCustomerFileNumber:'004',toCustomerFileNumber:'10',date:'2010-01-01'},{vehicleFileNumber:'23',fromCustomerFileNumber:'10',toCustomerFileNumber:'0090',date:'2012-04-12'}];
+ const events=ownerEvents({retainedOwnerEvents},'23');
+ assert.deepEqual(events.map((x:any)=>[x.from,x.to]),[['004','10'],['10','0090']]);
+ assert.throws(()=>ownerEvents({retainedOwnerEvents},'24'));
+});
+test('chunk metadata is checked even with a valid aggregate digest',async()=>{
+ const bytes=Buffer.from('binary');
+ const run=(hash:string)=>{
+  const m=Buffer.from(JSON.stringify({kind:'vehicles',record:{kind:'vehicles',fileNumber:'10',companyName:'77 Bus'},original:{},
+   attachments:[{reference:'10',path:'0.bin',bytes:6,sha256:sha(bytes),metadata:{originalMetadata:{FileName:'scan.jpg'},chunks:[{bytes:2,sha256:hash},{bytes:4,sha256:sha('nary')}]}}]}));
+  const b=Buffer.concat([Buffer.alloc(4),m,bytes]);b.writeUInt32BE(m.length);
+  return sectionPage({name:'vehicles.abpack',size:b.length,read:async(i,n)=>b.subarray(i,i+n)},0,'vehicles',25,[{id:'A',tradeLicenseNumber:'537194'},{id:'B',tradeLicenseNumber:'579355'}],'A');
+ };
+ const page=await run(sha('bi'));assert.equal(page.rows[0].record.companyId,'B');
+ assert.equal(page.rows[0].archive.files[0].originalMetadata.FileName,'scan.jpg');
+ await assert.rejects(run(sha('ib')),/attachmentMismatch/);
+});

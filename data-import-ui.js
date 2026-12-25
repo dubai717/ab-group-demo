@@ -209,7 +209,13 @@
   const row={kind};
   const set=(k,...aliases)=>{const v=get(k,...aliases);if(v)row[k]=v;};
   set('companyId','companyUuid');set('companyName','company','الشركة');
-  if(!row.companyId&&!row.companyName){
+  if(kind==='vehicles'){
+   const registration=get('registrationCompany','registeredCompany','registrationCompanyName','شركة التسجيل');
+   const license=get('tradeLicenseNumber','registrationLicenseNumber','tradeLicenceNumber','رقم الرخصة التجارية');
+   if(registration)row.companyName=registration;
+   if(license)row.registrationLicense=license;
+  }
+  if(!row.companyId&&!row.companyName&&!row.registrationLicense){
    if(defaults.companyId)row.companyId=scalar(defaults.companyId);
    if(defaults.companyName)row.companyName=scalar(defaults.companyName);
   }
@@ -272,6 +278,18 @@
   const summary=m.summary||m.counts||{};
   if(Number(summary.records??summary[plural]??m.recordCount??records.length)!==records.length)throw Error('recordCountMismatch');
   const refOf=a=>scalar(valueOfField(a,'originalReference','fileNumber','vehicleFileNumber','sourceKey','recordKey','recordId','parentId'));
+  const history=new Map();
+  const historyKeys=['ownershipHistory','ownershipTransfers','ownerHistory','transfers'];
+  if(kind==='vehicles')for(const key of historyKeys){
+   const events=await array(m[key]??[]);
+   if(!Array.isArray(events))throw Error('invalidBundle');
+   for(const event of events){
+    const ref=scalar(valueOfField(event,'vehicleFileNumber','vehicleNumber','vehicleId'))||refOf(event);
+    if(!ref)throw Error('missingReference');
+    if(!history.has(ref))history.set(ref,[]);
+    history.get(ref).push(event);
+   }
+  }
   const grouped=new Map(),used=new Set(),parts=[],seen=new Set(),assigned=new Set();
   for(const a of descriptors){
    const ref=refOf(a);
@@ -291,11 +309,35 @@
    if(list.length)assigned.add(reference);
    grouped.delete(reference);
    const attachments=[],blobs=[];
+   let original=entry;
+   if(kind==='vehicles'){
+    const events=history.get(reference)||[];
+    history.delete(reference);
+    for(const source of [entry,entry.raw,entry.fields,entry.data]){
+     if(!source)continue;
+     for(const k of historyKeys)if(Array.isArray(source[k]))events.push(...source[k]);
+    }
+    if(events.length)original={...entry,retainedOwnerEvents:events};
+   }
    for(const a of [...list,...(entry.attachments||[])]){
     const meta=typeof a==='string'?{path:a}:a;
     if(refOf(meta)&&refOf(meta)!==reference)throw Error('attachmentMismatch');
     const path=meta.path||meta.relativePath||meta.filePath||meta.file||meta.storagePath;
     const missing=meta.extraction==='missing'||meta.missing===true;
+    if(kind==='vehicles'&&Array.isArray(meta.chunks)&&(meta.chunks.length||!path)){
+     let bytes=0;
+     const chunks=[],verified=[];
+     for(const part of meta.chunks){
+      const info=typeof part==='string'?{path:part}:part;
+      const key=find(info.path||info.file||info.relativePath),blob=paths.get(key);
+      if(used.has(key)||Number(info.bytes??info.size??blob.size)!==blob.size||
+        info.sha256!=null&&String(info.sha256).toLowerCase()!==await digest(blob))throw Error('attachmentMismatch');
+      used.add(key);chunks.push(blob);bytes+=blob.size;verified.push({...info,path:key,bytes:blob.size});
+     }
+     if(Number(meta.bytes??meta.size??meta.byteLength??bytes)!==bytes||missing&&bytes)throw Error('attachmentMismatch');
+     attachments.push({reference,path:verified[0]?.path||'',bytes,sha256:meta.sha256?.toLowerCase()||null,metadata:{...meta,chunks:verified}});
+     blobs.push(...chunks);count++;continue;
+    }
     const p=path?find(path):null,b=p?paths.get(p):null;
     if(!b&&!missing||p&&used.has(p))throw Error('attachmentMismatch');
     if(p)used.add(p);
@@ -304,10 +346,11 @@
     attachments.push({reference,path:p||'',bytes,sha256:meta.sha256?.toLowerCase()||null,metadata:meta});
     if(b)blobs.push(b);count++;
    }
-   const bytes=new TextEncoder().encode(JSON.stringify({kind,record,original:entry,attachments}));
+   const bytes=new TextEncoder().encode(JSON.stringify({kind,record,original,attachments}));
    const size=new Uint8Array(4);new DataView(size.buffer).setUint32(0,bytes.length);
    parts.push(size,bytes,...blobs);
   }
+  if(history.size)throw Error('missingReference');
   if(grouped.size||Number(summary.attachments??m.attachmentCount??count)!==count)throw Error('attachmentCountMismatch');
   if(names.some(path=>!used.has(path)&&!path.includes('__MACOSX/')&&(/\.(pdf|png|jpe?g|bin|webp|tiff?|docx?|bmp|gif|heic)$/i.test(path)||/(^|\/)(attachments|documents|photos)\/[^/]+$/i.test(path)&&!path.endsWith('.DS_Store'))))throw Error('attachmentMismatch');
   return new File(parts,[kind,'-',hash,'.abpack'].join(''));
@@ -342,7 +385,7 @@
    if(first)container.replaceChildren(table);
    container.style.maxHeight='45vh';
    if(vehicles){
-    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,v.status])].slice(first?0:1)){
+    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status'),t('انتقال الملكية','Ownership history')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,v.status,v.ownershipHistory?.map(x=>[x.reference,x.on,x.from,'→',x.to,x.end].filter(Boolean).join(' ')).join(' · ')])].slice(first?0:1)){
      const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
     }
     return;

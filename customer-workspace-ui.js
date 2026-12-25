@@ -41,10 +41,11 @@ function summary(data,error){
  const keys=Object.keys(groups),cells=residences.cells,totals=residences.totals;
  const residenceRows=keys.map(key=>[groups[key],...companies.map(co=>cells[key][co.id]),totals[key]]);
  residenceRows.push([totalLabel(),...companies.map(co=>add(keys.map(key=>cells[key][co.id]))),add(Object.values(totals))]);
+ const unresolved=data.unresolved?.length?'<details><summary>'+t('إقامات لم تتحدد شركتها','Unresolved residence companies')+' ('+data.unresolved.length+')</summary><table><thead><tr><th>'+t('رقم الملف','File number')+'</th><th>'+t('شركة الإقامة الأصلية','Visa Branch')+'</th></tr></thead><tbody>'+data.unresolved.map(x=>'<tr><td>'+e(x.number)+'</td><td>'+e(x.branch||'—')+'</td></tr>').join('')+'</tbody></table></details>':'';
  const followup=`<p class="residency-followup">${t('العملاء بانتظار متابعة الإقامة','Customers awaiting residence follow-up')} <strong data-residency-followup>${new Intl.NumberFormat('en-US').format(data.pendingResidenceCustomers)}</strong></p>`;
  return `<div class="customer-register-summaries">${box('العملاء حسب الشركة والحالة','Customers by company and status',matrix([t('الحالة','Status'),...names,totalLabel()],customerRows,(count,row,col)=>summaryCell(count,states[row],companies[col]?.id,[customerRows[row][0],names[col]||totalLabel()].join(' · ')),
  (name,i)=>companies[i-1]?summaryCell(name,null,companies[i-1].id,name):e(name),
- (name,i)=>states[i]?summaryCell(name,states[i],null,name):e(name))+`<small>${t('دون ارتباط تشغيلي مسجّل ضمن الشركات المصرح بها:','Without a recorded operational relationship to authorized companies:')} ${e(customers.withoutOperationalCompany)}</small>`)}${box('الإقامات السارية حسب الشركة','Valid residence permits by company',matrix([t('الفئة','Category'),...names,totalLabel()],residenceRows)+followup)}</div>`;
+ (name,i)=>states[i]?summaryCell(name,states[i],null,name):e(name))+`<small>${t('دون ارتباط تشغيلي مسجّل ضمن الشركات المصرح بها:','Without a recorded operational relationship to authorized companies:')} ${e(customers.withoutOperationalCompany)}</small>`)}${box('الإقامات السارية حسب الشركة','Valid residence permits by company',matrix([t('الفئة','Category'),...names,totalLabel()],residenceRows)+followup+unresolved)}</div>`;
 }
 const licenceName=licence=>licence?.number?[t(licence.nameAr,licence.nameEn),licence.number].filter(Boolean).join(' — '):
  t('رخصة غير مسجلة','Licence not recorded');
