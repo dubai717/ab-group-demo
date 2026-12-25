@@ -453,11 +453,11 @@ test('accounting imports retain legacy invoice mapping and use the original rece
         const archive=unzipSync(Buffer.from(xlsx.base64,'base64'));
         assert.match(strFromU8(archive['xl/worksheets/sheet1.xml']),/sourceKey/);
     }
-    const existing=await f.req('POST','/api/ledger/invoice-imports',{...payload('ref,file,code,total,ccy,due\nINV-300,'+customer+',salik,300,AED,'+now),
+    const existing=await f.req('POST','/api/ledger/invoice-imports',{...payload('ref,file,code,total,ccy,due,oldNumber\nINV-300,'+customer+',salik,300,AED,'+now+',0000300'),
         mapping:{sourceKey:'ref',customerNumber:'file',itemCode:'code',amount:'total',currency:'ccy',dueOn:'due'}});
     assert.equal(existing.rows[0].error,'');
     const invoice=(await f.req('POST','/api/ledger/invoice-imports/'+existing.id+'/commit',{})).created[0];
-    const receipts=columns.receipt+'\nRC-ORIGINAL,'+customer+',INV-300,salik,200,AED,'+now;
+    const receipts=columns.receipt+'\nRC-ORIGINAL,'+customer+',INV-300,salik,200,AED,'+now+',0000234';
     const receipt=await upload('receipt',receipts+'\n'+receipts.split('\n')[1]+'\nBAD,'+customer+',INVALID,salik,2,AED,'+now);
     assert.deepEqual(receipt.rows.map((r:any)=>r.error),[undefined,'duplicate','unmatchedInvoice']);
     assert.equal((await f.admin.query('select count(*)::int n from ab.finance_receipts where customer_id=$1',[f.client])).rows[0].n,0);
@@ -487,7 +487,7 @@ test('accounting imports retain legacy invoice mapping and use the original rece
 
     const voucher=await template('voucher','xlsx');
     const archive=unzipSync(Buffer.from(voucher.base64,'base64'));
-    const row=['PV-ORIGINAL','Synthetic beneficiary','','expense','25','AED',now,'Synthetic payable'];
+    const row=['PV-ORIGINAL','Synthetic beneficiary','','expense','25','AED',now,'Synthetic payable','PV-00002'];
     const cells=row.map((value,index)=>'<c r="'+String.fromCharCode(65+index)+'2" t="inlineStr"><is><t>'+value+'</t></is></c>').join('');
     archive['xl/worksheets/sheet1.xml']=strToU8(strFromU8(archive['xl/worksheets/sheet1.xml']).replace('</sheetData>','<row r="2">'+cells+'</row></sheetData>'));
     const payment=await f.req('POST','/api/ledger/accounting-imports',{companyId:f.co1,type:'voucher',
@@ -496,6 +496,11 @@ test('accounting imports retain legacy invoice mapping and use the original rece
     const pending=(await commit(payment.id)).created[0];
     assert.equal(pending.status,'Pending');
     assert.equal((await f.admin.query('select status from ab.finance_vouchers where id=$1',[pending.ids[0]])).rows[0].status,'Pending');
+    const legacyCipher=security(f.secret.key);
+    for(const [tableName,recordId,expected] of [['vehicle_invoices',invoice.id,'0000300'],['finance_receipts',imported.created[0].ids[0],'0000234'],['finance_vouchers',pending.ids[0],'PV-00002']]){
+      const stored=(await f.admin.query('select payload_cipher from ab.'+tableName+' where id=$1',[recordId])).rows[0];
+      assert.equal(legacyCipher.open(stored.payload_cipher).oldNumber,expected);
+    }
     const approvalRequest={ids:pending.ids,signedEvidence:true};
     await f.req('POST','/api/ledger/vouchers/approval-preview',approvalRequest,409);
     await f.req('POST','/api/ledger/vouchers/'+pending.ids[0]+'/prepare',{

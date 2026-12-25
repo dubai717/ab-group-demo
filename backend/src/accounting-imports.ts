@@ -16,13 +16,13 @@ export type AccountingType=z.infer<typeof accountingTypes>;
 type NewType=Exclude<AccountingType,'invoice'>;
 const permission={receipt:'collect',voucher:'voucher_create',deposit:'deposit'} as const;
 const fields:Record<AccountingType,string[]>={
-    invoice:['sourceKey','customerNumber','vehicleNumber','plate','itemCode','amount','currency','dueOn'],
-    receipt:['sourceKey','customerNumber','invoiceReference','itemCode','amount','currency','receivedOn'],
-    voucher:['sourceKey','beneficiary','customerNumber','itemCode','amount','currency','issuedOn','reason'],
+    invoice:['sourceKey','customerNumber','vehicleNumber','plate','itemCode','amount','currency','dueOn','oldNumber'],
+    receipt:['sourceKey','customerNumber','invoiceReference','itemCode','amount','currency','receivedOn','oldNumber'],
+    voucher:['sourceKey','beneficiary','customerNumber','itemCode','amount','currency','issuedOn','reason','oldNumber'],
     deposit:['sourceKey','bankAccountId','receiptReferences','documentVersionId','amount','currency','effectiveOn'],
 };
 const titles:Record<string,[string,string]>={
-    sourceKey:['مرجع المستند الأصلي','Original document reference'],customerNumber:['رقم ملف العميل','Customer file number'],
+    oldNumber:['الرقم القديم','Old number'],sourceKey:['مرجع المستند الأصلي','Original document reference'],customerNumber:['رقم ملف العميل','Customer file number'],
     vehicleNumber:['رقم ملف المركبة','Vehicle file number'],plate:['اللوحة','Plate'],
     itemCode:['رمز البند','Item code'],amount:['المبلغ','Amount'],currency:['العملة','Currency'],
     dueOn:['تاريخ الاستحقاق','Due date'],receivedOn:['تاريخ القبض','Receipt date'],issuedOn:['تاريخ الإصدار','Issue date'],
@@ -31,7 +31,7 @@ const titles:Record<string,[string,string]>={
     receiptReferences:['مراجع سندات القبض مفصولة بفاصلة منقوطة','Receipt references separated by semicolons'],
     documentVersionId:['معرّف إصدار إثبات الإيداع','Deposit evidence version ID'],
 };
-const optional=new Set(['vehicleNumber','plate','invoiceReference','receiptReferences']);
+const optional=new Set(['oldNumber','vehicleNumber','plate','invoiceReference','receiptReferences']);
 
 export const originalReference=(input:string)=>input.normalize('NFKC').trim().toLowerCase();
 export const referenceKey=(company:string,type:NewType,source:string)=>'accounting-import:'+company+':'+type+':'+sha(originalReference(source));
@@ -46,7 +46,7 @@ export async function importedReference(c:any,company:string,type:NewType,source
 export async function accountingImportLock(c:any,s:any){
     await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[s.tenant_id+':canonical-cash-custody']);
 }
-type Row={line:number; reference:string; amount:string; currency:string; error?:string; values:Record<string,string>};
+type Row={oldNumber?:string; line:number; reference:string; amount:string; currency:string; error?:string; values:Record<string,string>};
 type Handler=(c:any,m:any,s:any,company:string,type:NewType,values:Record<string,string>,apply:boolean)=>Promise<any>;
 const publicRows=(rows:Row[])=>rows.map(({values,...row})=>row);
 
@@ -82,7 +82,7 @@ export function registerAccountingImports(app:any,route:any,cipher:any,handle:Ha
         if(simulate)await c.query('savepoint accounting_preview');
         for(const [index,record] of (records as Record<string,string>[]).entries()){
             const values=Object.fromEntries(fields[d.type].map(key=>[key,String(record[key]??'').trim()]));
-            const row:Row={line:index+1,reference:values.sourceKey,amount:values.amount,currency:values.currency,values};
+            const row:Row={line:index+1,reference:values.sourceKey,oldNumber:values.oldNumber||undefined,amount:values.amount,currency:values.currency,values};
             try{
                 const ref=z.string().min(1).max(120).parse(values.sourceKey);
                 if(seen.has(originalReference(ref))||await importedReference(c,d.companyId,d.type,ref))row.error='duplicate';

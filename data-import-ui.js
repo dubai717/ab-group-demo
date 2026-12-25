@@ -147,19 +147,190 @@
   },msg=>run(async()=>{setStatus(null,msg);await after?.();}),true);
   panel.append(wrap);
  }
+ // Access exports are packaged locally. Keep binary files as Blob slices;
+ // the uploader hashes and resumes the same 4 MiB chunks as customer imports.
+ const pathOf=value=>{
+  const path=String(value).replaceAll('\\','/').replace(/^\.\//,'');
+  if(!path||path.startsWith('/')||path.split('/').some(p=>p==='..'||p==='.')||path.includes('\0'))throw Error('invalidPath');
+  return path;
+ };
+ async function unzipPackage(file){
+  const offset=Math.max(0,file.size-65557),tail=new DataView(await file.slice(offset).arrayBuffer());
+  let e=tail.byteLength-22;
+  while(e>=0&&(tail.getUint32(e,true)!==0x06054b50||e+22+tail.getUint16(e+20,true)!==tail.byteLength))e--;
+  if(e<0||tail.getUint32(e+4,true))throw Error('invalidZip');
+  const n=tail.getUint16(e+10,true),start=tail.getUint32(e+16,true);
+  if(start>offset+e||offset+e-start>64*1024**2)throw Error('invalidZip');
+  const dir=new DataView(await file.slice(start,offset+e).arrayBuffer()),out=new Map();
+  const crcTable=Uint32Array.from({length:256},(_,v)=>{for(let k=0;k<8;k++)v=(v>>>1)^((v&1)?0xedb88320:0);return v;});
+  let at=0,total=0;
+  for(let i=0;i<n;i++){
+   const u=k=>dir.getUint16(at+k,true),v=k=>dir.getUint32(at+k,true);
+   if(v(0)!==0x02014b50||(u(8)&1)||![0,8].includes(u(10)))throw Error('invalidZip');
+   const method=u(10),crc=v(16),length=v(20),size=v(24),local=v(42);
+   const name=pathOf(new TextDecoder('utf8',{fatal:true}).decode(new Uint8Array(dir.buffer,at+46,u(28))));
+   at+=46+u(28)+u(30)+u(32);
+   if(name.endsWith('/'))continue;
+   total+=size;
+   if(total>2*1024**3||out.has(name))throw Error('invalidZip');
+   const header=new DataView(await file.slice(local,local+30).arrayBuffer());
+   const begin=local+30+header.getUint16(26,true)+header.getUint16(28,true);
+   if(header.getUint32(0,true)!==0x04034b50||begin+length>start||header.getUint16(8,true)!==method)throw Error('invalidZip');
+   let stream=file.slice(begin,begin+length).stream();
+   if(method===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'));
+   let actual=0,check=-1;
+   const checked=stream.pipeThrough(new TransformStream({transform(chunk,ctrl){
+    actual+=chunk.length;if(actual>size)throw Error('invalidZip');
+    for(let j=0;j<chunk.length;j++)check=(check>>>8)^crcTable[(check^chunk[j])&255];
+    ctrl.enqueue(chunk);
+   }}));
+   const blob=await new Response(checked).blob();
+   if(actual!==size||((~check)>>>0)!==crc)throw Error('invalidZip');
+   out.set(name,blob);
+  }
+  return out;
+ }
+ const cleanKey=x=>String(x).normalize('NFKC').toLowerCase().replace(/[\s_.\-/]+/g,'');
+ function valueOfField(row,...names){
+  for(const field of names){
+   const match=Object.keys(row).find(key=>cleanKey(key)===cleanKey(field));
+   if(match!==undefined&&row[match]!=null&&row[match]!=='')return row[match];
+  }
+ }
+ function scalar(v){
+  if(v==null)return '';
+  if(typeof v==='object')v=v.$accessDate?.slice(0,10)??v.$accessBigInt??v.$accessDecimal;
+  if(v==null||typeof v==='object'||typeof v==='number'&&Math.abs(v)>Number.MAX_SAFE_INTEGER)throw Error('invalidField');
+  return String(v);
+ }
+ function sectionRecord(kind,entry,defaults){
+  const raw=entry.raw||entry.fields||entry.data||{};
+  const get=(...names)=>scalar(valueOfField(entry,...names)??valueOfField(entry.mapped||entry.candidate||{},...names)??valueOfField(raw,...names));
+  const row={kind};
+  const set=(k,...aliases)=>{const v=get(k,...aliases);if(v)row[k]=v;};
+  set('companyId','companyUuid');set('companyName','company','الشركة');
+  if(!row.companyId&&!row.companyName){
+   if(defaults.companyId)row.companyId=scalar(defaults.companyId);
+   if(defaults.companyName)row.companyName=scalar(defaults.companyName);
+  }
+  const customer=get('customerFileNumber','customerNumber','customerId','Costomer ID','Customer File No','رقم ملف العميل');
+  const original=get('originalReference','originalNumber','oldNumber','الرقم القديم');
+  if(kind==='vehicles'){
+   row.fileNumber=get('fileNumber','vehicleFileNumber','vehicleNumber','vehicleId','vehicleFileNo','رقم ملف المركبة')||original;
+   row.customerFileNumber=customer;
+   set('vehicleType','vehicleKind','نوع المركبة');set('financeType','fundingType','نوع التمويل');
+   set('status','vehicleStatus','الحالة');set('vin','chassis','chassisNumber','chassisNo','رقم الشاسيه');
+   set('plate','plateNumber','plateNo','رقم اللوحة');set('plateCode','رمز اللوحة');
+   set('registeredOn','registrationDate');set('ownershipExpiresOn','ownershipExpiry');
+   for(const k of ['make','model','color','year','currency','capacityTonnes','seats','insuranceExpiresOn','emirate','notes'])set(k);
+   if(row.financeType)row.financeType=row.financeType.toLowerCase();
+   const status=new Map([['active','Active'],['pending','Pending'],['terminated','Terminated'],['نشط','Active'],['معلق','Pending'],['منتهي','Terminated']]);
+   if(row.status)row.status=status.get(row.status.toLowerCase())||row.status;
+  }else{
+   const old=get('oldNumber','legacyNumber','الرقم القديم',kind+'Number',kind+'No','documentNumber','documentNo',kind==='receipt'?'RV No':kind==='voucher'?'PV No':kind+' No')||original;
+   row.sourceKey=get('sourceKey','reference')||original||old;
+   if(kind!=='deposit')row.oldNumber=old||row.sourceKey;
+   if(customer)row.customerNumber=customer;
+   set('vehicleNumber','vehicleFileNumber','vehicleId','رقم ملف المركبة');
+   set('amount','totalAmount','المبلغ');set('currency','العملة');set('date',kind+'Date','documentDate','التاريخ');
+   if(entry.links||raw.links)row.links=entry.links||raw.links;
+  }
+  if(!row.currency&&defaults.currency)row.currency=scalar(defaults.currency);
+  return row;
+ }
+ async function packSection(kind,files){
+  const zip=files.length===1&&/\.zip$/i.test(files[0].name);
+  const paths=zip?await unzipPackage(files[0]):new Map(files.map(f=>[pathOf(f.webkitRelativePath||f.name),f]));
+  if(!zip&&paths.size!==files.length)throw Error('duplicatePath');
+  const find=name=>{
+   const key=pathOf(name);
+   if(paths.has(key))return key;
+   const matches=[...paths.keys()].filter(p=>p.endsWith('/'+key));
+   if(matches.length!==1)throw Error('missingOrAmbiguousFile');
+   return matches[0];
+  };
+  const names=[...paths.keys()],indexes=names.filter(p=>/(^|\/)(manifest|index|package)\.json$/i.test(p));
+  const index=indexes.length===1?indexes[0]:names.filter(p=>/\.json$/i.test(p)).length===1?names.find(p=>/\.json$/i.test(p)):null;
+  if(!index)throw Error('missingManifest');
+  const read=async path=>JSON.parse((await paths.get(path).text()).replace(/^\uFEFF/,''));
+  const manifest=paths.get(index),m=await read(index);
+  const digest=async b=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const hash=await digest(manifest),side=index.replace(/\.json$/i,'.sha256');
+  if(paths.has(side)&&(await paths.get(side).text()).trim().split(/\s+/)[0].toLowerCase()!==hash)throw Error('manifestMismatch');
+  const plural=kind==='vehicles'?kind:kind+'s',formats=[kind,plural];
+  const fmt=m.format||m.schema||m.packageType;
+  if(m.kind&&!formats.includes(m.kind)||typeof fmt==='string'&&fmt.startsWith('ab-group-legacy-')&&!formats.some(k=>fmt.startsWith('ab-group-legacy-'+k+'-')))throw Error('sectionMismatch');
+  const array=async v=>{
+   if(typeof v!=='string')return v;
+   const name=find(v);
+   if(/\.jsonl$/i.test(name))return (await paths.get(name).text()).split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x));
+   return read(name);
+  };
+  const records=await array(Array.isArray(m)?m:m.records??m[plural]??m.rows??m.recordsFile);
+  const descriptors=await array(m.attachments??m.attachmentsFile??[]);
+  if(!Array.isArray(records)||!records.length||!Array.isArray(descriptors))throw Error('invalidBundle');
+  const summary=m.summary||m.counts||{};
+  if(Number(summary.records??summary[plural]??m.recordCount??records.length)!==records.length)throw Error('recordCountMismatch');
+  const refOf=a=>scalar(valueOfField(a,'originalReference','fileNumber','vehicleFileNumber','sourceKey','recordKey','recordId','parentId'));
+  const grouped=new Map(),used=new Set(),parts=[],seen=new Set(),assigned=new Set();
+  for(const a of descriptors){
+   const ref=refOf(a);
+   if(!ref)throw Error('attachmentMismatch');
+   if(!grouped.has(ref))grouped.set(ref,[]);
+   grouped.get(ref).push(a);
+  }
+  let count=0;
+  for(const entry of records){
+   if(entry.kind&&['vehicles','invoice','receipt','voucher','deposit'].includes(entry.kind)&&entry.kind!==kind)throw Error('sectionMismatch');
+   const record=sectionRecord(kind,entry,m),reference=record.fileNumber||record.sourceKey;
+   if(!reference)throw Error('missingReference');
+   const key=JSON.stringify([record.companyId,record.companyName,reference]);
+   if(seen.has(key))throw Error('duplicate');seen.add(key);
+   if(assigned.has(reference))throw Error('attachmentMismatch');
+   const list=grouped.get(reference)||[];
+   if(list.length)assigned.add(reference);
+   grouped.delete(reference);
+   const attachments=[],blobs=[];
+   for(const a of [...list,...(entry.attachments||[])]){
+    const meta=typeof a==='string'?{path:a}:a;
+    if(refOf(meta)&&refOf(meta)!==reference)throw Error('attachmentMismatch');
+    const path=meta.path||meta.relativePath||meta.filePath||meta.file||meta.storagePath;
+    const missing=meta.extraction==='missing'||meta.missing===true;
+    const p=path?find(path):null,b=p?paths.get(p):null;
+    if(!b&&!missing||p&&used.has(p))throw Error('attachmentMismatch');
+    if(p)used.add(p);
+    const bytes=b?.size??0;
+    if(Number(meta.bytes??meta.size??meta.byteLength??bytes)!==bytes||missing&&bytes)throw Error('attachmentMismatch');
+    attachments.push({reference,path:p||'',bytes,sha256:meta.sha256?.toLowerCase()||null,metadata:meta});
+    if(b)blobs.push(b);count++;
+   }
+   const bytes=new TextEncoder().encode(JSON.stringify({kind,record,original:entry,attachments}));
+   const size=new Uint8Array(4);new DataView(size.buffer).setUint32(0,bytes.length);
+   parts.push(size,bytes,...blobs);
+  }
+  if(grouped.size||Number(summary.attachments??m.attachmentCount??count)!==count)throw Error('attachmentCountMismatch');
+  if(names.some(path=>!used.has(path)&&!path.includes('__MACOSX/')&&(/\.(pdf|png|jpe?g|bin|webp|tiff?|docx?|bmp|gif|heic)$/i.test(path)||/(^|\/)(attachments|documents|photos)\/[^/]+$/i.test(path)&&!path.endsWith('.DS_Store'))))throw Error('attachmentMismatch');
+  return new File(parts,[kind,'-',hash,'.abpack'].join(''));
+ }
  function bindHistory(host,kind,companyId,staged,onSource){
   if(!host||!isOwner())return;
   const vehicles=kind==='vehicles';
   const panel=document.createElement('details'),title=document.createElement('summary');
-  title.textContent=vehicles?t('حزمة المركبات التاريخية JSONL','Historical vehicle JSONL bundle'):t('المستندات التاريخية دون حركة مالية','Historical documents without posting');
+  title.textContent=vehicles?t('حزمة المركبات من Access','Access vehicle package'):t('المستندات التاريخية دون حركة مالية','Historical documents without posting');
   const help=document.createElement('p');
-  help.textContent=t('سجل واحد في كل سطر JSONL. استخدم معرّف الشركة المحددة في حقل companyId. ','One record per JSONL line. Use the selected company ID for companyId. ')+(companyId||t('اختر الشركة أولًا','Select a company first'));
+  help.textContent=t('اختر مجلد حزمة Access أو ملف ZIP. لاستئناف الرفع اختر الحزمة نفسها.','Choose the Access package folder or ZIP. To resume, select the same package.');
   panel.append(title,help);host.prepend(panel);
   const note=document.createElement('p');note.setAttribute('role','status');
   const output=document.createElement('div'),history=document.createElement('div');output.style.overflowX=history.style.overflowX='auto';
   const input=document.createElement('input');input.type='file';input.accept='.jsonl';
   input.setAttribute('aria-label',vehicles?t('ملف المركبات','Vehicle file'):t('الأرشيف المالي','Financial history'));
-  const controls=document.createElement('div');panel.append(note,input,controls,output,history);
+  const folder=document.createElement('input'),zip=document.createElement('input');
+  folder.type=zip.type='file';folder.webkitdirectory=true;zip.accept='.zip,.json,.abpack';
+  const pickers=document.createElement('div');
+  for(const [picker,label] of [[folder,t('مجلد حزمة Access','Access package folder')],[zip,t('ملف الحزمة','Package file')],[input,'JSONL']]){
+   const wrap=document.createElement('label');wrap.textContent=label+' ';picker.setAttribute('aria-label',label);wrap.append(picker);pickers.append(wrap);
+  }
+  const controls=document.createElement('div');panel.append(note,pickers,controls,output,history);
   const actor=ABCentral.actor.id;
   const active=()=>panel.isConnected&&isOwner()&&actor===ABCentral.actor.id;
   function button(parent,label,task){
@@ -171,13 +342,13 @@
    if(first)container.replaceChildren(table);
    container.style.maxHeight='45vh';
    if(vehicles){
-    for(const values of [[t('المركبة','Vehicle'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status')],...rows.map(v=>[v.fileNumber,v.customerFileNumber,v.plate,v.registeredOn,v.status])].slice(first?0:1)){
+    for(const values of [[t('المركبة','Vehicle'),t('الشركة','Company'),t('المرفقات','Attachments'),t('العميل','Customer'),t('اللوحة','Plate'),t('التسجيل','Registration'),t('الحالة','Status')],...rows.map(v=>[v.fileNumber,v.companyName||v.companyId,v.attachments||0,v.customerFileNumber,v.plate,v.registeredOn,v.status])].slice(first?0:1)){
      const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
     }
     return;
    }
-   for(const values of [[t('المرجع','Reference'),t('التاريخ','Date'),t('العميل','Customer'),t('المركبة','Vehicle'),t('المبلغ','Amount'),t('العملة','Currency'),t('الروابط','Links')],
-    ...rows.map(v=>[v.sourceKey,v.date,v.customerNumber,v.vehicleNumber,v.amount,v.currency,v.links?.map(l=>l.reference).join(', ')])].slice(first?0:1)){
+   for(const values of [[t('المرجع','Reference'),...(kind==='deposit'?[]:[t('الرقم القديم','Old number')]),t('الشركة','Company'),t('المرفقات','Attachments'),t('التاريخ','Date'),t('العميل','Customer'),t('المركبة','Vehicle'),t('المبلغ','Amount'),t('العملة','Currency'),t('الروابط','Links')],
+    ...rows.map(v=>[v.sourceKey,...(kind==='deposit'?[]:[v.oldNumber??v.sourceKey]),v.companyName||v.companyId,v.attachments??v.archive?.files?.length??0,v.date,v.customerNumber,v.vehicleNumber,v.amount,v.currency,v.links?.map(l=>l.reference).join(', ')])].slice(first?0:1)){
     const tr=table.insertRow();for(const value of values)tr.insertCell().textContent=value??'—';
    }
   }
@@ -188,25 +359,28 @@
    if(r.rows.length===50)button(history,t('التالي','Next'),()=>saved(offset+50));
   }
   function draw(){
-   controls.replaceChildren();output.replaceChildren();history.replaceChildren();input.hidden=staged?.state==='sealed';
+   controls.replaceChildren();output.replaceChildren();history.replaceChildren();pickers.hidden=staged?.state==='sealed';
    if(!vehicles)button(controls,t('عرض الأرشيف','Show history'),()=>saved());
-   if(!staged||!staged.files[0].name.endsWith('.jsonl')||staged.state!=='sealed')return;
+   if(!staged||!(/\.(jsonl|abpack)$/.test(staged.files[0].name))||staged.state!=='sealed')return;
    panel.open=true;
    const request=body=>sourceApi(kind,'/'+staged.id+'/history','POST',{companyId,manifestDigest:staged.manifestDigest,...body});
    wholeReview(controls,note,request,table,async msg=>{
-    staged=null;input.value='';onSource?.(null,msg);draw();
-   });
+    staged=null;for(const el of [input,folder,zip])el.value='';onSource?.(null,msg);draw();
+   },staged.files[0].name.endsWith('.abpack'));
   }
-  input.onchange=async()=>{
-   if(!input.files.length)return;
-   input.disabled=true;
+  for(const picker of [input,folder,zip])picker.onchange=async()=>{
+   if(!active()||!picker.files.length)return;
+   const files=Array.from(picker.files);
+   for(const el of [input,folder,zip])el.disabled=true;
    try{
-    const file=input.files[0];if(!file.name.endsWith('.jsonl'))throw Error('invalidFile');
-    staged=await uploadLargeSource(kind,[file],(n,total)=>note.textContent=Math.floor(n*100/total)+'%');
+    note.textContent=t('تجهيز الحزمة على الجهاز…','Preparing package locally…');
+    const file=picker===input||picker===zip&&files[0].name.endsWith('.abpack')?files[0]:await packSection(kind,files);
+    if(!active())return;
+    staged=await uploadLargeSource(kind,[file],(n,total)=>note.textContent=t('الرفع ','Uploading ')+Math.floor(n*100/total)+'%');
     if(active()){onSource?.(staged);draw();}
-   }catch(e){note.textContent=t('تعذر الرفع ','Upload failed ')+e.message;}finally{input.disabled=false;}
+   }catch(e){note.textContent=t('تعذر الرفع ','Upload failed ')+e.message;}finally{for(const el of [input,folder,zip])el.disabled=false;}
   };
-  draw();input.hidden=staged?.state==='sealed';
+  draw();
  }
  async function bindLifecycle(host,kind){
   if(!host||!isOwner())return;
