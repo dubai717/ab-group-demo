@@ -53,3 +53,18 @@ test('the sealed file index binds approved byte intervals only, preserving empty
  assert.equal(indexedFiles(state,[a])[0].scanStatus,'pending');
  assert.throws(()=>indexedFiles(state,[{...a,bytes:4}]));
 });
+
+import {legacyCompany,applyVisa} from './training-044.js';
+test('Visa Branch: only explicit unique licence associations, no fallback to bank or workplace',()=>{
+ const companies=['537194','579355','580217'].map((tradeLicenseNumber,i)=>({tradeLicenseNumber,id:'c'+i}));
+ for(const [name,i] of [['77 Bus Rental',1],['77 General Land Transport',0],['دار بار',2],['٧٧ لتأجير الحافلات',1]] as const){
+  assert.equal(legacyCompany(name,companies),companies[i]);
+  const p=applyVisa(source({'Visa Branch':name,'Visa Ex Date':{$accessDate:'2029-04-22T00:00:00'}}),'owner_driver',companies);
+  assert.equal(p.residencyTradeLicense,companies[i].tradeLicenseNumber);
+  assert.equal(p.identityDocuments[0].residenceCompanyId,companies[i].id);
+  assert.equal(p.identityDocuments[0].expiresOn,'2029-04-22');
+  assert.deepEqual(applyVisa(structuredClone(p),'owner_driver',companies),p);
+ }
+ const p=applyVisa(source({'Visa Branch':'77',BRANCH:'Darbar','Work place':'77 Bus'}),'driver',companies);
+ assert.equal(p.identityDocuments.length,1);assert.equal(p.identityDocuments[0].expiresOn,'');assert.ok(!p.residencyCompanyId);
+});
