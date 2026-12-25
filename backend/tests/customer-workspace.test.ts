@@ -111,3 +111,28 @@ test('residence follow-up counts distinct scoped customers until their last appl
   await f.login();await update(cancel,'Cancelled',0);assert.equal(await summary(),0);
  }finally{await f.close();}
 });
+
+test('imported unclassified customers are not suspended, residence company drill-down and active residence counts agree',async()=>{
+ const f=await businessCentersFixture();
+ try{
+  const {initialImportMigration}=await import('../deploy/business-centers-catalog.mjs');
+  const source=randomUUID(),cipher=security(f.secret.key);
+  await f.admin.query("insert into ab.settings values($1,'training-cycle-v1',$2)",[f.org.tenant,{cycle:randomUUID()}]);
+  await f.admin.query(initialImportMigration().sql);
+  await f.admin.query("insert into ab.initial_sources(tenant_id,actor_id,id,kind,state_cipher,reserved,current_source) values($1,$2,$3,'customers','sealed',1,false)",[f.org.tenant,f.org.user,source]);
+  const before=await f.req('GET','/api/customers/register-summary');
+  for(const [i,status] of [null,'Suspended','Active','Ended','Prospect'].entries()){
+   const profile={fullName:'Test '+i,phones:[],residencyCompanyId:i===4?null:f.co1,identityDocuments:[
+    {kind:'residence',issuedOn:'2020-01-01',expiresOn:i===3?'2022-01-01':'2099-01-01'}]};
+   await f.admin.query('insert into ab.customers(id,tenant_id,file_number,status,payload_cipher,created_by,initial_source_id) values($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),f.org.tenant,9051+i,status,cipher.seal(profile),f.org.user,source]);
+  }
+  const s=await f.req('GET','/api/customers/register-summary');
+  assert.equal(s.customers.total,before.customers.total+5);assert.equal(s.residences.cells.customers[f.co1],before.residences.cells.customers[f.co1]+3);
+  for(const key of ['Unrecorded','Pending','Active','Ended','Prospect']){
+   assert.equal(s.customers.totals[key],before.customers.totals[key]+1);assert.equal(s.customers.cells[key][f.co1],before.customers.cells[key][f.co1]+(key==='Prospect'?0:1));
+   assert.equal(Object.hasOwn(s.customers.cells[key],'null'),false);
+   const page=await f.req('GET','/api/registers/customers?query='+encodeURIComponent(JSON.stringify({summaryView:'1',summaryStatus:key})));
+   assert.equal(page.total,s.customers.totals[key]);
+  }
+ }finally{await f.close();}
+});
