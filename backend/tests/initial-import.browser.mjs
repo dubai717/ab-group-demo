@@ -2,7 +2,8 @@
 import {zipSync} from 'fflate';
 import {security,sha} from '../src/core.ts';
 import {mkdir,writeFile} from 'node:fs/promises';
-const packages=process.env.AB_PACKAGE_FIXTURE==='1';
+const chunked=process.env.AB_CHUNK_FIXTURE==='1';
+const packages=chunked||process.env.AB_PACKAGE_FIXTURE==='1';
 import {chromium} from 'playwright';
 import {randomUUID,randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -93,6 +94,19 @@ try{
     attachments.push({originalReference:records[i%n].originalReference,field:'Photo',path,bytes:b.length,sha256:sha(b)});
    }
    const manifest={format:'ab-group-legacy-'+kind+'-review-v1',records,attachments,summary:{records:n,attachments:count}};
+   if(chunked&&kind==='vehicles'){
+    manifest.ownershipHistory=[{vehicleFileNumber:fileNumber,transferDate:'2010-01-01',fromCustomerFileNumber:'455',toCustomerFileNumber:customerFileNumber,reference:'OWN-001'}];
+    for(const [i,a] of attachments.entries()){
+     const all=files[a.path];delete files[a.path];delete a.path;
+     a.fileNumber=a.originalReference;delete a.originalReference;
+     a.originalMetadata={FileName:i+'.png'};a.chunks=[];
+     const split=Math.min(4194304,Math.ceil(all.length/2));
+     for(let off=0;off<all.length;off+=split){
+      const path='parts/'+i+'-'+off+'.bin',data=all.subarray(off,off+split);
+      files[path]=data;a.chunks.push({path,bytes:data.length,sha256:sha(data)});
+     }
+    }
+   }
    files['manifest.json']=Buffer.from(JSON.stringify(manifest));
    if(kind==='receipt'){
     const dir=join(temp,kind);await mkdir(join(dir,'files'),{recursive:true});
@@ -117,7 +131,18 @@ try{
  await click('[data-page=vehicles]');await click('[data-ws=vehicle][data-value=import]');
  await p.locator('dialog[open] [name=companyId]').selectOption(companyId);
  await upload('vehicles',{fileNumber,customerFileNumber,vehicleType:'Bus',financeType:'cash',currency:'AED',plate:'0043',status:'Terminated'});
- await click('[data-close]');await click('[data-page=financialManagement]');await p.locator('#ld-company').selectOption(companyId);
+ await click('[data-close]');
+ if(chunked){
+  const first=(await f.admin.query('select id from ab.vehicles where file_number=800101')).rows[0];
+  await p.evaluate(id=>VehicleUI.openNotification(id),first.id);
+  await click('[data-ve=tab][data-id=documents]');
+  await p.locator('[data-vehicle-thumbnail]').first().scrollIntoViewIfNeeded({timeout:10000});
+  await p.waitForFunction(()=>[...document.querySelectorAll('[data-vehicle-thumbnail] img')].some(x=>x.naturalWidth===1),null,{timeout:10000});
+  await click('[data-ve=tab][data-id=history]');
+  assert.match(await p.locator('body').innerText(),/OWN-001[\s\S]*455[\s\S]*717031/);
+  console.log('PASS vehicle document rendered and ownership transfer visible');
+ }
+ await click('[data-page=financialManagement]');await p.locator('#ld-company').selectOption(companyId);
  for(const [tab,kind] of Object.entries({invoices:'invoice',collect:'receipt',vouchers:'voucher',deposits:'deposit'})){
   await click('.ld-navigation [data-id='+tab+']');
   await click('[data-ld=section-import][data-id='+kind+']');
@@ -132,6 +157,15 @@ try{
   let total=0;
   for(const [i,v] of vehicles.entries()){
    assert.equal(String(v.file_number),String(800101+i));assert.equal(v.company_id,i%2?f.co2:f.co1);
+   if(chunked){
+    const req=(await f.admin.query('select payload_cipher from ab.vehicle_requests where id=$1',[v.request_id])).rows[0];
+    const docs=cipher.open(cipher.open(req.payload_cipher).retainedArchive).documents;
+    assert.equal(docs.length,i<300?2:1);
+    for(const d of docs){
+     assert.equal(d.scanStatus,'clean');assert.equal(d.mime,'image/png');
+     if(d.size===photo.length)assert.equal(d.locator.sha256,sha(photo));
+    }
+   }
    const data=cipher.open(v.payload_cipher).legacyData;
    total+=Number(data.attachmentCount);assert.ok(Number(data.sourceEnd)>Number(data.sourceOffset));
   }

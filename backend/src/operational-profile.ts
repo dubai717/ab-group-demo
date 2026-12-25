@@ -1,3 +1,4 @@
+import {applyVisa} from './legacy-company.js';
 // Map source-only attributes without inventing defaults, verification, or payments.
 export function operationalProfile(p:any,companies:any[]){
  const raw=p.legacy.raw;
@@ -21,15 +22,5 @@ export function operationalProfile(p:any,companies:any[]){
  if(!p.workPermitNumber&&value('Labour Card NO'))p.workPermitNumber=value('Labour Card NO');
  const issuedOn=day('Visa Issued Date'),expiresOn=day('Visa Ex Date');
  if(!issuedOn||!expiresOn||issuedOn<=expiresOn)add('residence',{category:value('Kind of Visa'),issuedOn,expiresOn});
- const norm=(v:unknown)=>String(v??'').normalize('NFKC').toLowerCase().replace(/[\s.,\-،]+/g,'');
- const label=norm(value('Visa Branch',240));
- const matches=companies.filter(c=>label&&[c.arabicName,c.englishName,c.shortName,c.tradeLicenseNumber].some(x=>norm(x)===label));
- const co=matches.length===1?matches[0]:null;
- if(co&&(!p.residencyCompanyId||p.residencyCompanyId===co.id)){
-  p.residencyCompanyId=co.id;
-  if(co.tradeLicenseNumber&&!p.residencyTradeLicense)p.residencyTradeLicense=co.tradeLicenseNumber;
-  add('residence',{residenceCompanyId:co.id});
-  for(const doc of docs)if(doc.kind==='residence'&&!doc.residenceCompanyId)doc.residenceCompanyId=co.id;
- }
- return p;
+ return applyVisa(p,p.type,companies);
 }
