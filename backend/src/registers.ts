@@ -14,7 +14,7 @@ export function registerRegisters(app:any,call:any,cipher:any){app.get('/api/reg
  const fromSummary=filters.summaryView!==undefined||filters.summaryCompany!==undefined||filters.summaryStatus!==undefined||filters.summaryFinance!==undefined||filters.summaryLicense!==undefined;
  if(fromSummary){
   requireOk(filters.summaryView==='1'&&['customers','vehicles'].includes(kind),422,'invalidSummaryFilter');
-  requireOk(!filters.summaryStatus||(kind==='customers'?['Active','Pending','Prospect','Ended']:['Active','Pending','Ended']).includes(filters.summaryStatus),422,'invalidSummaryFilter');
+  requireOk(!filters.summaryStatus||(kind==='customers'?['Active','Pending','Prospect','Ended','Unrecorded']:['Active','Pending','Ended']).includes(filters.summaryStatus),422,'invalidSummaryFilter');
   requireOk(filters.summaryCompany===undefined||kind==='customers'&&z.uuid().safeParse(filters.summaryCompany).success,422,'invalidSummaryFilter');
   requireOk(filters.summaryLicense===undefined||kind==='vehicles'&&(filters.summaryLicense==='unrecorded'||z.uuid().safeParse(filters.summaryLicense).success),422,'invalidSummaryFilter');
   if(filters.summaryLicense&&filters.summaryLicense!=='unrecorded')

@@ -12,7 +12,7 @@ import {hrRight} from './personnel-domain.js';
 import {archivedAttachments,currentAttachmentRows,withdrawnAttachments} from './attachment-history.js';
 import {requireOk} from './core.js';
 const has=async(c:any,name:string)=>!!(await c.query('select to_regclass($1) ok',['ab.'+name])).rows[0].ok;
-export const customerBucket=(s:string)=>['Active','Prospect'].includes(s)?s:['Ended','Archived'].includes(s)?'Ended':'Pending';
+export const customerBucket=(s:string|null)=>s==='Active'||s==='Prospect'?s:s==='Ended'||s==='Archived'?'Ended':s==='Suspended'?'Pending':'Unrecorded';
 const sum=(rows:any[],key:string)=>V.money(rows.reduce((n:bigint,r:any)=>n+V.units(String(r[key]||'0')),0n));
 export const vehicleBucket=(status:string)=>status==='Active'?'Active':status==='Terminated'?'Ended':'Pending';
 export async function summaryVehicles(c:any,m:any){
@@ -142,7 +142,8 @@ export async function customerSummaryLinks(c:any,m:any,profiles:any[],allowed:Se
  const links=new Map<string,Set<string>>(),operational=new Set<string>();
  for(const row of profiles){
   const recorded=[row.profile.residencyCompanyId,row.profile.sponsorCompanyId].filter(id=>allowed.has(id));
-  links.set(row.id,new Set([row.company_id,...recorded]));
+  const scoped=allowed.has(row.company_id)?[row.company_id]:[];
+  links.set(row.id,new Set([...scoped,...recorded]));
   if(recorded.length)operational.add(row.id);
  }
  for(const vehicle of await summaryVehicles(c,m)||[])if(allowed.has(vehicle.company_id)&&links.has(vehicle.customer_id)){
@@ -158,7 +159,7 @@ export async function customerRegisterSummary(c:any,m:any,cipher:any){
  requireOk(clients.length<=20000,422,'customerSummaryRangeRequired');
  const profiles=clients.map((r:any)=>({...r,profile:cipher.open(r.payload_cipher)}));
  const {links,operational}=await customerSummaryLinks(c,m,profiles,allowed);
- const cells:any={Active:{},Pending:{},Prospect:{},Ended:{}},totals:any={Active:0,Pending:0,Prospect:0,Ended:0};
+ const cells:any={Active:{},Pending:{},Prospect:{},Ended:{},Unrecorded:{}},totals:any={Active:0,Pending:0,Prospect:0,Ended:0,Unrecorded:0};
  for(const counts of Object.values(cells) as Record<string,number>[])for(const id of allowed)counts[id]=0;
  for(const r of profiles){
   const bucket=customerBucket(r.status);

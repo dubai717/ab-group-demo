@@ -2,7 +2,7 @@
 (function(root){'use strict';
 const t=(a,b)=>getLocale()==='ar'?a:b,e=v=>WorkspaceUI.esc(v??''),value=v=>v===null||v===undefined||v===''?t('غير مسجل','Not recorded'):v;
 const title=(ar,en)=>`<h3>${t(ar,en)}</h3>`,box=(ar,en,body,cls='')=>`<section class="customer-box ${cls}">${title(ar,en)}${body}</section>`,pairs=rows=>RecordLayout.values(rows),money=x=>x==null?'—':e(WorkspaceUI.formatNumber(x)),finance=k=>({cash:t('شراء نقدي','Cash purchase'),group:t('تمويل المجموعة','AB Group financing'),bank:t('تمويل البنك','Bank financing'),investor:t('تمويل المستثمر','Investor financing')})[k]||t('غير مسجل','Not recorded');
-const buckets={Active:['نشط','Active'],Pending:['معلق','Pending'],Prospect:['محتمل','Prospect'],Ended:['منتهي','Ended']};
+const buckets={Active:['نشط','Active'],Pending:['معلق','Pending'],Prospect:['محتمل','Prospect'],Ended:['منتهي','Ended'],Unrecorded:['الحالة غير مسجّلة','Status not recorded']};
 const matrix=(head,rows,cell=e,heading=e,rowHeading=e)=>`<div class="customer-matrix-wrap"><table class="customer-matrix"><thead><tr>${head.map((x,i)=>'<th scope="col">'+heading(x,i)+'</th>').join('')}</tr></thead><tbody>${rows.map((r,j)=>'<tr>'+r.map((x,i)=>(i?'<td>':'<th scope="row">')+(i?cell(x,j,i-1):rowHeading(x,j))+(i?'</td>':'</th>')).join('')+'</tr>').join('')}</tbody></table></div>`;
 const add=values=>values.reduce((n,x)=>n+(x||0),0);
 const totalLabel=()=>t('الإجمالي','Total');
@@ -34,7 +34,7 @@ function bindSummaryFilters(host,dimension,apply){
 }
 function summary(data,error){
  if(!data)return `<p role="${error?'alert':'status'}">${error?t('تعذر تحميل الملخصات؛ أعد التحديث.','Summaries could not load; refresh to retry.'):t('جارٍ تحميل الملخصات…','Loading summaries…')}</p>`;
- const {companies,customers,residences}=data,names=companies.map(co=>t(co.nameAr||co.nameEn,co.nameEn||co.nameAr)),states=Object.keys(buckets);
+ const {companies,customers,residences}=data,names=companies.map(co=>t(co.nameAr||co.nameEn,co.nameEn||co.nameAr)),states=Object.keys(buckets).filter(k=>k!=='Unrecorded'||customers.totals.Unrecorded);
  const customerRows=states.map(k=>[t(...buckets[k]),...companies.map(co=>customers.cells[k][co.id]),customers.totals[k]]);
  customerRows.push([totalLabel(),...companies.map(co=>add(states.map(k=>customers.cells[k][co.id]))),customers.total]);
  const groups={customers:t('العملاء والسائقون','Customers and drivers'),employees:t('الموظفون','Employees')};
