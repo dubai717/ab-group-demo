@@ -162,8 +162,10 @@ test('S01-006 bilingual template and scoped staff controls', {skip:!process.env.
     assert.equal(await row.getAttribute('data-company-row'),f.co1);
     assert.equal(await page.locator('[data-action=open-company-form],[data-value=company-new],[data-action=toggle-company-status]').count(),0);
     await row.locator('td').first().click();
-    await page.locator('#central-doc-form').waitFor();
-    assert.equal(await page.locator('[data-cd=edit]').count(),0);
+    await page.click('[data-cd=edit]');
+    assert.equal(await page.locator('#cd-profile-form [name^=cd-file-]').count(),3);
+    assert(await page.locator('#cd-profile-form [name=status]').isDisabled());
+    assert.equal(await page.locator('#central-doc-form').count(),0);
     assert(await page.locator('#cd-profile-form [name=tradeLicenseNumber]').isDisabled());
     await page.click('[data-cd=close]');
     await grant('edit_company');
@@ -173,7 +175,7 @@ test('S01-006 bilingual template and scoped staff controls', {skip:!process.env.
     await row.locator('td').first().click();
     await page.click('[data-cd=edit]');
     assert(await page.locator('#cd-profile-form [name=tradeLicenseNumber]').isEnabled());
-    assert(await page.locator('#central-doc-form').isVisible());
+    assert.equal(await page.locator('#cd-profile-form [name^=cd-file-]').count(),3);
     assert.deepEqual(errors,[]);
  }finally{await browser.close();await app.close();await f.close();}
 });
@@ -219,7 +221,7 @@ test('S01-006 creation is final before uploads or refresh and never extends comp
     assert.equal(await form.locator('[name=documents],[name^=cd-file-]').count(),0);
    }else if(mode!=='refresh'){
     const pdf={name:'test.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')};
-    await form.locator('[name=documents]').setInputFiles(pdf);
+    await form.locator('[name=cd-file-establishmentCard]').setInputFiles(pdf);
     if(mode==='owner')await form.locator('[name=cd-file-tradeLicense]').setInputFiles({...pdf,name:'licence.pdf'});
    }
    if(mode==='upload'||mode==='refresh')

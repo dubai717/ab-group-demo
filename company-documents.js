@@ -91,15 +91,11 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const t=k=>words[getLocale()==='ar'?'ar':'en'][k]||k;
 let service,selectedId=null,notice='',listNotice='',previewUrl,editing=false;
 function getService(){if(!service)service=createService({state:()=>app.state,actor:()=>getCanonicalActor(),persist:()=>saveState(),validateLocation:(data)=>AreaReference.selected({elements:{emirate:{value:data.emirate},areaId:{value:data.areaId||''}}})});return service;}
-function input(key,value='',disabled=false,prefix='profile'){return `<div><label for="cd-${prefix}-${key}">${t(key)}</label><input class="input" id="cd-${prefix}-${key}" name="${key}" type="${codeKeys.includes(key)?'text':'date'}" ${codeKeys.includes(key)?'maxlength="64"':''} value="${esc(value)}" ${disabled?'disabled':''} /></div>`;}
-function fileField(type,enabled,prefix='profile'){return `<div><label for="cd-${prefix}-file-${type}">${t(type)} — ${t('upload')}</label><input id="cd-${prefix}-file-${type}" name="cd-file-${type}" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" ${enabled?'':'disabled'} /></div>`;}
 // A scoped grant on an existing company never covers a newly allocated ID.
 function canCreateFiles(){
  return !globalThis.ABCentral?.enabled || (getCanonicalActor()?.roleId==='owner'&&getService().canManageFiles());
 }
-function creationFields(){
- const allowUpload=canCreateFiles();
- return `<div class="full company-document-note"><p class="company-desc">${t('demo')}</p><p>${t('optional')}</p><div class="form-grid">${allowUpload?fileField('tradeLicense',true,'new'):''}${allowUpload?fileField('establishmentCard',true,'new'):''}${input('establishmentCardExpiryDate','',false,'new')}${allowUpload?fileField('labourCard',true,'new'):''}${input('labourCardExpiryDate','',false,'new')}${codeKeys.map(k=>input(k,'',false,'new')).join('')}</div><p id="company-doc-message" role="status" aria-live="polite"></p></div>`;}
+function creationFields(){return companyFields({},true,true)+'<p id="company-doc-message" role="status"></p>';}
 function readFiles(form){return types.map(type=>({type:type.id,file:form.querySelector(`[name="cd-file-${type.id}"]`)?.files[0]})).filter(item=>item.file);}
 function readMeta(form){return Object.fromEntries([...types.map(t=>t.date),...codeKeys].map(k=>[k,form.elements[k]?.value||'']));}
 function prepareCreation(form){const result=getService().prepare(readMeta(form),readFiles(form));const {expiryDate,...data}=result.data;return {data,files:result.uploads};}
@@ -122,39 +118,55 @@ function category(key,value){
  if(['issuingAuthority','licenseAuthority'].includes(key)&&value==='Department of Economic Development'&&ar)return 'دائرة التنمية الاقتصادية';
  return value;
 }
-function textField(key,company,editable,label){
- const value=company[key]??'';
- return `<div><label for="cd-profile-${key}">${label}</label><input class="input" id="cd-profile-${key}" name="${key}" value="${esc(editable?value:category(key,value))}" ${editable?'':'disabled'} /></div>`;
+// Keep the two persisted states independent. Only explicit choices change them.
+function formPatch(data,creating,form){
+ if(Object.hasOwn(data,'status')){
+  if(data.status==='Cancelled'){
+   data.licenseStatus='Cancelled';
+   if(creating)data.status='Inactive';else delete data.status;
+  }else if(creating||form.dataset.cancelled==='true')data.licenseStatus='Active';
+ }
+ if(data.emirateId&&(creating||form.dataset.emirateChanged==='true'))data.issuingEmirate=data.emirateId;
+ return data;
 }
-function locationFields(company,editable,creating=false){
- const prefix=creating?'':'edit-',id=creating?'company-emirate':'cd-profile-emirate';
- const items=AreaReference.emirates;
- const current=items.find(x=>x.id===company.emirateId)||items.find(x=>[x.id,x.legacy,x.ar,x.en].includes(company.emirate));
- const place=category('emirate',current?.id||company.emirate);
- const area=editable?'':category('region',AreaReference.companyAreaName(company));
- const summary=[...new Set([place,area].filter(Boolean))].map(esc).join(' · ');
- const options=creating?AreaReference.emirateOptions():items.map(x=>`<option value="${esc(x.legacy)}" ${x===current?'selected':''}>${esc(category('emirate',x.id))}</option>`).join('');
- const legacy=!creating&&!current?`<option value="${esc(company.emirate)}" selected>${esc(company.emirate)}</option>`:'';
- const picker=editable?`<div><label for="${id}">${getLocale()==='ar'?'إمارة مقر الشركة':'Company location emirate'}</label><select class="input" id="${id}" name="emirate">${legacy}${options}</select></div>${AreaReference.renderFields(prefix,creating?'':AreaReference.referenceForCompany(company))}`:`<p class="full">${t('currentLocation')}: ${summary||'—'}</p>`;
- return picker+textField('street',company,editable,localeText('street'))+
-  textField('address',company,editable,getLocale()==='ar'?'تفاصيل العنوان الإضافية':'Additional address details');
-}
-function licenseFields(company,editable){const ar=getLocale()==='ar',disabled=editable?'':'disabled';return textField('issuingAuthority',company,editable,localeText('issuingAuthority'))+`<div><label>${ar?'إمارة إصدار الرخصة':'Licence issuing emirate'}<select class="input" name="issuingEmirate" ${disabled}><option value="">—</option>${AreaReference.emirates.map(x=>`<option value="${x.id}" ${company.issuingEmirate===x.id?'selected':''}>${esc(ar?x.ar:x.en)}</option>`).join('')}</select></label></div><div><label>${ar?'حالة الرخصة':'Licence status'}<select class="input" name="licenseStatus" ${disabled}><option value="Active">${category('licenseStatus','Active')}</option><option value="Cancelled" ${company.licenseStatus==='Cancelled'?'selected':''}>${category('licenseStatus','Cancelled')}</option></select></label></div>`;}
-
-function generalFields(company,editable){
- const groups=[['general',['arabicName','englishName','shortName']],['legalLicense',['tradeLicenseNumber','issueDate','legalType','businessActivities']],['profileContact',['phone','email','website']],['documents',['taxNumber','entityNumber','establishmentDate','responsiblePerson','notes']]];
- const labelKeys={arabicName:'companyArabicName',englishName:'companyEnglishName'};
-
- const fields=groups.map(([title,keys])=>`<div class="full split-title">${['general','profileContact'].includes(title)?t(title):localeText(title)}</div>${title==='legalLicense'?licenseFields(company,editable):''}${keys.map(key=>{
-  const value=key==='englishName'?(company.englishName??company.name??''):(company[key]??''),id='cd-profile-'+key,disabled=editable?'':'disabled',label=localeText(labelKeys[key]||key);
-  if(key==='legalType')return textField(key,company,editable,label);
-  if(['notes','businessActivities'].includes(key))return `<div class="full"><label for="${id}">${label}</label><textarea class="input" id="${id}" name="${key}" ${disabled}>${esc(value)}</textarea></div>`;
-  return `<div><label for="${id}">${label}</label><input class="input" id="${id}" name="${key}" type="${profileDateKeys.includes(key)?'date':'text'}" value="${esc(value)}" ${disabled} /></div>`;
- }).join('')}`).join('');
- return `<div class="form-grid">${fields}<div class="full split-title">${t('location')}</div>${locationFields(company,editable)}${company.documents?.length?`<div class="full"><h3>${t('legacyDocuments')}</h3><p>${company.documents.map(esc).join(', ')}</p></div>`:''}</div>`;
+function companyFields(company,editable,creating=false){
+ const ar=getLocale()==='ar',s=getService(),id=company.id,prefix=creating?'new':'profile';
+ const disabled=editable?'':'disabled';
+ const field=(key,label,type='text',required=false,display)=>{
+  const value=display??company[key]??(key==='englishName'?company.name:'')??'';
+  const ref='cd-'+prefix+'-'+key;
+  return `<div><label for="${ref}">${label}</label><input class="input" id="${ref}" name="${key}" type="${type}" value="${esc(value)}" ${required?'required':''} ${codeKeys.includes(key)?'maxlength="64"':''} ${disabled}></div>`;
+ };
+ const emirates=AreaReference.emirates;
+ const current=emirates.find(x=>x.id===company.emirateId)||emirates.find(x=>[x.id,x.legacy,x.en,x.ar].includes(company.emirate))||emirates.find(x=>x.id===company.issuingEmirate);
+ const eid=creating?'company-emirate':'cd-profile-emirate';
+ const location=editable?`<div><label for="${eid}">${ar?'الإمارة':'Emirate'}</label><select class="input" name="emirate" id="${eid}">${!creating&&!current?'<option value="" selected>'+esc(company.emirate||'—')+'</option>':''}${emirates.map(x=>`<option value="${esc(x.legacy)}" ${x===current?'selected':''}>${esc(ar?x.ar:x.en)}</option>`).join('')}</select></div>${AreaReference.renderFields(creating?'':'edit-',creating?'':AreaReference.referenceForCompany(company))}`:
+  field('emirate',ar?'الإمارة':'Emirate','text',false,category('emirate',current?.id||company.emirate||''))+
+  `<div><label for="cd-area-display">${localeText('region')}</label><input class="input" id="cd-area-display" disabled value="${esc(AreaReference.companyAreaName(company))}"></div>`;
+ const status=company.licenseStatus==='Cancelled'?'Cancelled':company.status||'Active';
+ const states=['Active','Inactive','Suspended','Cancelled'].filter(x=>creating||x===status||x==='Cancelled'||(x==='Active'?s.canActivate(id):s.canDeactivate(id)));
+ const label=x=>x==='Cancelled'?(ar?'الرخصة ملغاة':'Licence cancelled'):category('status',x);
+ const statusField=`<div><label for="cd-${prefix}-status">${localeText('status')}</label><select id="cd-${prefix}-status" name="status" class="input" ${disabled}>${states.map(x=>`<option value="${x}" ${x===status?'selected':''}>${label(x)}</option>`).join('')}</select></div>`;
+ const upload=creating?canCreateFiles():editing&&s.canManageFiles(id);
+ const cards=types.map(type=>{
+  const file=!creating&&s.fileInfo(id,type.id),key='cd-'+prefix+'-file-'+type.id;
+  const name=type.id==='labourCard'?(ar?'بطاقة العمل':'Labour card'):t(type.id);
+  return `<section class="cd-document" data-company-document="${type.id}"><h4>${name}</h4>
+   <div data-current-document>${file?`<button type="button" class="ghost-btn" data-cd="view" data-type="${type.id}">${esc(file.name)}</button>`:creating?'':t(s.canFiles(id)?'noFile':'filesRestricted')}</div>
+   ${upload?`<div class="cd-upload"><label class="ghost-btn" for="${key}">${ar?'رفع أو استبدال المستند':'Upload or replace document'}</label><input id="${key}" name="cd-file-${type.id}" type="file" accept="image/png,image/jpeg,image/webp,application/pdf"></div>`:''}
+   ${type.id==='tradeLicense'?field('issueDate',ar?'تاريخ الإصدار':'Issue date','date'):type.id==='establishmentCard'?field('entityNumber',ar?'رقم بطاقة المنشأة':'Establishment card number'):''}
+   ${field(type.date,ar?'تاريخ الانتهاء':'Expiry date','date')}</section>`;
+ }).join('');
+ return `<div class="cd-sheet">
+  <h3>${ar?'البيانات الأساسية':'Basic information'}</h3>
+  <div class="cd-grid">${field('arabicName',ar?'الاسم التجاري بالعربية':'Trade name in Arabic','text',true)}${field('englishName',ar?'الاسم التجاري بالإنجليزية':'Trade name in English','text',true)}${field('tradeLicenseNumber',localeText('tradeLicenseNumber'),'text',true)}${location}${statusField}</div>
+  <h3>${ar?'الوثائق الرسمية':'Official documents'}</h3><div class="cd-grid cd-cards">${cards}</div>
+  <h3>${ar?'الأرقام المرجعية':'Reference numbers'}</h3><div class="cd-grid cd-refs">${field('taxNumber',ar?'الرقم الضريبي TRN':'Tax registration number (TRN)')}${field('trafficCode',ar?'الرقم المروري للشركة':'Company traffic number')}${field('salikAccountNumber',ar?'رقم حساب سالك':'Salik account number')}</div>
+ </div>`;
 }
 function auditDetails(detail){return `<p>${esc(({activated:localeText('enable'),deactivated:localeText('disable'),updated:t('metadataUpdated'),created:t('created')})[detail.operation]||detail.operation)}</p>${Object.entries(detail.changes).map(([key,change])=>`<div><strong>${esc(localeText(key)||t(key)||key)}</strong>: ${change.redacted?(getLocale()==='ar'?'قيمة محمية — لم تُسجل':'Protected value — not recorded'):(getLocale()==='ar'?'قبل: ':'Before: ')+esc(category(key,change.before??'—'))+(getLocale()==='ar'?'؛ بعد: ':'; After: ')+esc(category(key,change.after??'—'))}</div>`).join('')}`;}
-function renderProfile(){if(!selectedId)return '';const s=getService();let company;try{company=s.get(selectedId);}catch{return '';}const editable=editing&&s.canEdit(selectedId);return `<dialog id="company-profile-drawer" class="content-panel cd-profile record-drawer" aria-labelledby="company-profile-title"><div class="section-head"><h2 id="company-profile-title">${t('title')}: ${esc(getLocale()==='ar'?(company.arabicName||company.englishName):(company.englishName||company.name))}</h2><button type="button" class="ghost-btn" data-cd="close">${t('close')}</button></div><p class="company-desc">${t('demo')}</p><div class="register-actions">${!editing&&s.canEdit(selectedId)?`<button type="button" class="secondary-btn" data-cd="edit">${getLocale()==='ar'?'تعديل':'Edit'}</button>`:''}${(company.status==='Active'?s.canDeactivate(selectedId):s.canActivate(selectedId))?`<button type="button" class="ghost-btn" data-action="toggle-company-status" data-company-id="${esc(company.id)}" data-next-status="${company.status==='Active'?'Inactive':'Active'}" ${editing?'disabled':''}>${localeText(company.status==='Active'?'disable':'enable')}</button>`:''}<span class="badge" data-company-profile-status>${esc(category('status',company.status))}</span></div><form id="cd-profile-form" data-company-revision="${company.revision||''}" data-profile-editing="${editable}">${generalFields(company,editable)}<div class="form-grid">${types.map(type=>{const file=s.fileInfo(company.id,type.id);return `<div class="cd-document"><h3>${t(type.id)}</h3>${input(type.date,company[type.date]||'',!editable)}${editable&&s.canManageFiles(selectedId)?fileField(type.id,true):''}<p>${file?esc(file.name):t(s.canFiles(selectedId)?'noFile':'filesRestricted')}</p>${file?`<button class="secondary-btn" type="button" data-cd="view" data-type="${type.id}">${t('view')}</button>`:''}</div>`;}).join('')}${codeKeys.map(k=>input(k,company[k]||'',!editable)).join('')}</div>${editable?`<div class="register-actions"><button type="submit" class="primary-btn">${t('save')}</button><button type="button" class="ghost-btn" data-cd="cancel-edit">${getLocale()==='ar'?'إلغاء':'Cancel'}</button></div>`:''}</form><p id="cd-message" role="status" aria-live="polite">${notice?esc(t(notice)):''}</p></dialog>`;}
+function editableProfile(s){return s.canEdit(selectedId)||(globalThis.ABCentral?.enabled&&s.canManageFiles(selectedId));}
+function renderProfile(){if(!selectedId)return '';const s=getService();let company;try{company=s.get(selectedId);}catch{return '';}const editable=editing&&editableProfile(s);return `<dialog id="company-profile-drawer" class="content-panel cd-profile record-drawer" aria-labelledby="company-profile-title"><div class="section-head"><h2 id="company-profile-title">${t('title')}: ${esc(getLocale()==='ar'?(company.arabicName||company.englishName):(company.englishName||company.name))}</h2><button type="button" class="ghost-btn" data-cd="close">${t('close')}</button></div>${!editing&&editableProfile(s)?`<button type="button" class="secondary-btn" data-cd="edit">${getLocale()==='ar'?'تعديل':'Edit'}</button>`:''}<form id="cd-profile-form" data-cancelled="${company.licenseStatus==='Cancelled'}" data-company-revision="${company.revision||''}" data-profile-editing="${editable}">${companyFields(company,editable&&s.canEdit(selectedId))}${editable?`<div class="register-actions"><button type="submit" class="primary-btn">${t('save')}</button><button type="button" class="ghost-btn" data-cd="cancel-edit">${getLocale()==='ar'?'إلغاء':'Cancel'}</button></div>`:''}</form><p id="cd-message" role="status" aria-live="polite">${notice?esc(t(notice)):''}</p></dialog>`;}
 function leave(){const form=document.getElementById('cd-profile-form');if(form?.dataset.centralBusy){const node=document.getElementById('cd-message');if(node)node.textContent=getLocale()==='ar'?'جارٍ إتمام الحفظ؛ انتظر النتيجة قبل الإغلاق أو الإلغاء.':'Saving is in progress; wait for the result before closing or cancelling.';return false;}return !editing||RecordProfile.confirmLeave(form);}
 function cancelEdit(redraw=true){if(redraw&&document.getElementById('cd-profile-form')?.dataset.centralBusy){leave();return;}editing=false;notice='';if(redraw)render();}
 function closeProfile(){if(!leave())return;selectedId=null;editing=false;globalThis.ABCentral?.companyClosed?.();cleanupPreview();render();}
@@ -163,14 +175,14 @@ function table(rows,report=false){return `<div class="table-wrap"><table><thead>
 function renderAlerts(){const s=getService();if(!s.canRead())return '';return `<div class="cd-alerts"><h2>${t('alerts')}</h2><p class="muted">${t('alertNote')}</p>${table(s.alerts())}<p>${t('settingsNote')}</p>${s.canConfigure()?`<form id="cd-thresholds"><label for="cd-days">${t('thresholds')}</label><input class="input" id="cd-days" name="days" value="${s.thresholds().join(', ')}" aria-describedby="cd-days-help" /><p id="cd-days-help">${t('thresholdHelp')}</p><button class="secondary-btn" type="submit">${t('saveThresholds')}</button><p id="cd-threshold-message" role="status"></p></form>`:`<p>${t('thresholds')}: ${s.thresholds().join(', ')}</p>`}</div>`;}
 function renderReport(){const s=getService();return s.canRead()?`<div class="cd-report"><h2>${t('report')}</h2>${table(s.rows(),true)}</div>`:'';}
 function cleanupPreview(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;}
-function bind(){const s=getService();const drawer=document.getElementById('company-profile-drawer');if(drawer&&!drawer.open){FloatingRecords.open(drawer,{close:closeProfile});void FloatingRecords.related(drawer,'company',selectedId,selectedId);drawer.addEventListener('cancel',event=>{event.preventDefault();closeProfile();});} if(document.getElementById('cd-profile-form')?.elements.emirate)AreaReference.bind('cd-profile-form','edit-');const profileForm=document.getElementById('cd-profile-form');const originalValues=profileForm?Object.fromEntries([...profileForm.elements].filter(e=>e.name&&!['file','hidden'].includes(e.type)).map(e=>[e.name,e.value])):{};if(profileForm){RecordProfile.capture(profileForm);profileForm.addEventListener('input',()=>{notice='';const node=document.getElementById('cd-message');if(node)node.textContent='';});profileForm.dataset.locationDirty='';['emirate','areaId'].forEach(key=>profileForm.elements[key]?.addEventListener('change',()=>{profileForm.dataset.locationDirty='true';}));}const run=fn=>{try{fn();}catch(error){const node=document.getElementById('cd-message');if(node)node.textContent=t(error.message);}};
- document.querySelectorAll('[data-cd]').forEach(button=>button.addEventListener('click',()=>run(()=>{const action=button.dataset.cd;if(action==='profile'){s.get(button.dataset.company);selectedId=button.dataset.company;editing=false;notice='';cleanupPreview();render();document.querySelector('.cd-profile')?.scrollIntoView({block:'start'});}if(action==='close')closeProfile();if(action==='edit'&&s.canEdit(selectedId)){editing=true;notice='';render();WorkspaceUI.revealEditor('#cd-profile-form');}if(action==='cancel-edit')cancelEdit();if(action==='view'){AttachmentViewer.show([{name:button.dataset.type,load:async()=>s.file(selectedId,button.dataset.type)}]);}if(action==='close-preview'){document.getElementById('cd-preview').close();cleanupPreview();}})));
+function bind(){const s=getService();const drawer=document.getElementById('company-profile-drawer');if(drawer&&!drawer.open){FloatingRecords.open(drawer,{close:closeProfile});void FloatingRecords.related(drawer,'company',selectedId,selectedId);drawer.addEventListener('cancel',event=>{event.preventDefault();closeProfile();});} if(document.getElementById('cd-profile-form')?.elements.areaId)AreaReference.bind('cd-profile-form','edit-');const profileForm=document.getElementById('cd-profile-form');const originalValues=profileForm?Object.fromEntries([...profileForm.elements].filter(e=>e.name&&!['file','hidden'].includes(e.type)).map(e=>[e.name,e.value])):{};if(profileForm){RecordProfile.capture(profileForm);profileForm.addEventListener('input',()=>{notice='';const node=document.getElementById('cd-message');if(node)node.textContent='';});profileForm.dataset.locationDirty='';['emirate','areaId'].forEach(key=>profileForm.elements[key]?.addEventListener('change',()=>{profileForm.dataset.locationDirty='true';if(key==='emirate')profileForm.dataset.emirateChanged='true';}));}const run=fn=>{try{fn();}catch(error){const node=document.getElementById('cd-message');if(node)node.textContent=t(error.message);}};
+ document.querySelectorAll('[data-cd]').forEach(button=>button.addEventListener('click',()=>run(()=>{const action=button.dataset.cd;if(action==='profile'){s.get(button.dataset.company);selectedId=button.dataset.company;editing=false;notice='';cleanupPreview();render();document.querySelector('.cd-profile')?.scrollIntoView({block:'start'});}if(action==='close')closeProfile();if(action==='edit'&&editableProfile(s)){editing=true;notice='';render();WorkspaceUI.revealEditor('#cd-profile-form');}if(action==='cancel-edit')cancelEdit();if(action==='view'){AttachmentViewer.show([{name:button.dataset.type,load:async()=>s.file(selectedId,button.dataset.type)}]);}if(action==='close-preview'){document.getElementById('cd-preview').close();cleanupPreview();}})));
  document.getElementById('cd-preview')?.addEventListener('close',cleanupPreview);
  document.getElementById('cd-profile-form')?.addEventListener('submit',async event=>{event.preventDefault();const form=event.target,button=form.querySelector('button[type=submit]');if(button.disabled)return;button.disabled=true;notice='';document.getElementById('cd-message').textContent='';try{
  const patch={};for(const key of [...types.map(t=>t.date),...codeKeys,...profileTextKeys,...profileDateKeys,'status']){const field=form.elements[key];if(field&&field.value!==originalValues[key])patch[key]=field.value;}
  if(form.dataset.locationDirty==='true')Object.assign(patch,AreaReference.selected(form));
  const logo=form.elements.profileLogo?.files[0];if(logo){if(!logo.type.startsWith('image/')||!logo.size||logo.size>10*1024*1024)throw new Error('invalidFile');patch.logo=await readFileAsDataUrl(logo);}
- s.update(selectedId,patch,readFiles(form));editing=false;notice='saved';render();
+ s.update(selectedId,formPatch(patch,false,form),readFiles(form));editing=false;notice='saved';render();
  }catch(error){notice=error.message;const node=document.getElementById('cd-message');if(node)node.textContent=t(error.message);button.disabled=false;}});
  document.getElementById('cd-code-filters')?.addEventListener('submit',event=>{event.preventDefault();const data=new FormData(event.target);app.state.companyFilters={...app.state.companyFilters,trafficCode:String(data.get('trafficCode')||''),salikAccountNumber:String(data.get('salikAccountNumber')||''),licenseStatus:String(data.get('licenseStatus')||'all')};saveState();render();});
  document.getElementById('cd-thresholds')?.addEventListener('submit',event=>{event.preventDefault();try{s.configure(event.target.elements.days.value);render();document.getElementById('cd-threshold-message').textContent=t('thresholdsSaved');}catch(error){document.getElementById('cd-threshold-message').textContent=t(error.message);}});
@@ -192,5 +204,5 @@ return {canAction(action,id){
   case 'manageFiles':return s.canManageFiles(id);
   default:return false;
  }
-},leave,cancelEdit,isEditing:()=>editing,updateStatus(id,status){getService().update(id,{status});},category,locationFields,licenseData,licenseFields,centralSelect(id){selectedId=id;editing=false;service=undefined;},beginCreate,escape:esc,markCreated:()=>{listNotice='created';},renderSaveNotice,types,validDate,daysUntil,alertDays,matches,codeSearch,normalizeCode,createService,creationFields,prepareCreation,captureNew:(id,files)=>getService().captureNew(id,files),filterFields,matchesFilters,profileButton,renderProfile,renderAlerts,renderReport,bind,logout,cleanupPreview,text:t};
+},leave,cancelEdit,isEditing:()=>editing,updateStatus(id,status){getService().update(id,{status});},category,formPatch,licenseData,centralSelect(id){selectedId=id;editing=false;service=undefined;},beginCreate,escape:esc,markCreated:()=>{listNotice='created';},renderSaveNotice,types,validDate,daysUntil,alertDays,matches,codeSearch,normalizeCode,createService,creationFields,prepareCreation,captureNew:(id,files)=>getService().captureNew(id,files),filterFields,matchesFilters,profileButton,renderProfile,renderAlerts,renderReport,bind,logout,cleanupPreview,text:t};
 });

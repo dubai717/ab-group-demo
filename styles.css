@@ -1877,3 +1877,40 @@ dialog.training-cycle {width:min(92vw,48rem);max-height:85dvh;overflow:auto;bord
 .training-cycle :is(th,td):first-child {width:45%;text-align:start}
 .training-cycle code {overflow-wrap:anywhere}
 .training-cycle summary {cursor:pointer}
+
+/* Shared company creation and profile layout, sized to the floating window. */
+.cd-sheet {container:company-sheet / inline-size; min-width:0}
+.cd-sheet h3 {font-size:1rem; color:var(--primary); margin:1rem 0 .6rem; border-block-end:1px solid var(--line); padding-bottom:.4rem}
+.cd-sheet .cd-grid {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem; align-items:start}
+.cd-sheet .cd-cards {align-items:stretch}
+.cd-sheet .cd-grid > * {min-width:0; grid-column:auto; margin:0}
+.cd-sheet .cd-document {display:flex; flex-direction:column; gap:.55rem; padding:.8rem}
+.cd-sheet .cd-document > div:last-child {margin-top:auto}
+.cd-sheet .cd-document h4 {margin:0; color:var(--primary)}
+.cd-sheet .cd-document [data-current-document]:empty,.cd-sheet .area-reference > .company-desc,.cd-sheet .area-history,.cd-sheet .area-reference p:empty {display:none}
+.cd-sheet .cd-document [data-current-document] {font-size:.86rem; overflow-wrap:anywhere}
+.cd-sheet .cd-document button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
+.cd-sheet .cd-grid label {display:block; margin:0 0 .35rem; font-size:.91rem}
+.cd-sheet .cd-grid input,.cd-sheet .cd-grid select {width:100%; min-width:0; max-width:100%; box-sizing:border-box}
+.cd-sheet .area-picker {gap:.35rem}
+.cd-sheet .area-picker > button {padding-inline:.45rem}
+.cd-sheet .area-combobox summary {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.cd-sheet .area-dropdown {min-width:0; max-width:100%}
+.cd-sheet + .register-actions,.company-form > .controls-row {margin-top:1rem}
+@container company-sheet (max-width:740px){
+ .cd-sheet .cd-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .cd-sheet .cd-cards {grid-template-columns:1fr}
+ .cd-sheet .cd-document {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end}
+ .cd-sheet .cd-document h4 {grid-column:1/-1}
+}
+@container company-sheet (max-width:510px){
+ .cd-sheet .cd-grid,.cd-sheet .cd-document {grid-template-columns:minmax(0,1fr)}
+}
+.cd-sheet .cd-grid .area-picker .area-select-label {margin-top:0; font-weight:700}
+.cd-sheet .cd-grid .area-picker {align-items:flex-end}
+.cd-sheet .cd-grid .area-combobox {margin:0}
+.cd-sheet .cd-grid .cd-upload {position:relative}
+.cd-sheet .cd-grid .cd-upload label {text-align:center; cursor:pointer; margin:0; padding:.5rem; font-size:.86rem}
+.cd-sheet .cd-upload input[type=file] {position:absolute; inline-size:1px; block-size:1px; opacity:0; inset-block-start:0; inset-inline-start:0}
+.cd-sheet .cd-upload:focus-within label {outline:2px solid var(--primary); outline-offset:2px}
+@media(max-width:640px){.cd-sheet .cd-grid .area-picker {align-items:stretch}}

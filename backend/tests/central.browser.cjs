@@ -91,10 +91,10 @@ const { chromium } = require("playwright"),
     assert.equal(await p.locator("#company-form").count(),0);
     await recordRow(p.locator('[data-cd="profile"][data-company="'+companyId+'"]')).click();
     await p.locator("#cd-profile-form").waitFor();
-    assert(await p.locator('#cd-profile-form [name=notes]').isDisabled());await p.locator('[data-cd=edit]').click();
+    assert(await p.locator('#cd-profile-form [name=entityNumber]').isDisabled());await p.locator('[data-cd=edit]').click();
     await p
-      .locator('#cd-profile-form [name="notes"]')
-      .fill("Persisted central note");
+      .locator('#cd-profile-form [name="entityNumber"]')
+      .fill("000337");
     await p.locator("#cd-profile-form button[type=submit]").click();
     await p
       .locator("#central-notice")
