@@ -13,7 +13,7 @@ export function indexedFiles(state:any,files:any[],clean=new Set<string>()){
    const p=f.parts[index];requireOk(p,409,'attachmentMismatch');
    parts.push({index,digest:p.digest,bytes:p.bytes});
   }
-  const kind=({'ownership':'ownership','insurance':'insurance','Photo':'photo','Costomer PIC':'photo','Passport Copy':'passport','Driving LIC Copy':'driving','Natonal ID':'emiratesId'} as any)[a.field]||'other';
+  const kind=({'Recestration':'ownership','ownership':'ownership','insurance':'insurance','Photo':'photo','Costomer PIC':'photo','Passport Copy':'passport','Driving LIC Copy':'driving','Natonal ID':'emiratesId'} as any)[a.field]||'other';
   const name=String(a.originalMetadata?.FileName||a.path||a.field||'document').split(/[\\/]/).pop()!.replace(/[\x00-\x1f]/g,'').slice(-200)||'document';
   const format=String(a.detectedFormat||name.split('.').pop()).toLowerCase();
   const mime=({pdf:'application/pdf',png:'image/png',jpeg:'image/jpeg',jpg:'image/jpeg',bmp:'image/bmp',webp:'image/webp'} as any)[format]||'application/octet-stream';

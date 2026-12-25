@@ -38,3 +38,14 @@ test('chunk metadata is checked even with a valid aggregate digest',async()=>{
  assert.equal(page.rows[0].archive.files[0].originalMetadata.FileName,'scan.jpg');
  await assert.rejects(run(sha('ib')),/attachmentMismatch/);
 });
+
+test('Access service records retain unknown branches without using the selected company',async()=>{
+ const original={fileNumber:'72',originalCustomerFileNumber:'19',legacyCompanyName:null,raw:{'Servece ID':72,'Costomer ID':19,'Vhicel Branch':null}};
+ const read=async(companyName?:string)=>{
+  const frame=Buffer.from(JSON.stringify({kind:'vehicles',original,attachments:[],record:{kind:'vehicles',customerFileNumber:'19',fileNumber:'72',companyName,accessReview:'v1'}}));
+  const buf=Buffer.concat([Buffer.alloc(4),frame]);buf.writeUInt32BE(frame.length);
+  return sectionPage({size:buf.length,name:'v.abpack',read:async(p,n)=>buf.subarray(p,p+n)},0,'vehicles',25,[{id:'A',englishName:'A'}],'A');
+ };
+ assert.equal((await read()).rows[0].record.companyId,undefined);
+ await assert.rejects(read('A'));
+});

@@ -40,10 +40,19 @@ export async function sectionPage(source:Reader,start:number,kind:string,limit:n
   const r=data.record;
   requireOk(data.kind===kind&&r.kind===kind,422,'companyMismatch');
   const labels=[r.companyId,r.companyName,kind==='vehicles'?r.registrationLicense:null].filter(x=>norm(x));
-  const matches=companies.filter(co=>labels.length?labels.every(x=>kind==='vehicles'?legacyCompany(x,companies)?.id===co.id:[co.id,co.arabicName,co.englishName,co.tradeLicenseNumber].some(y=>norm(x)===norm(y))):co.id===selected);
-  requireOk(matches.length===1,422,'companyMismatch');
+  const review=kind==='vehicles'&&r.accessReview==='v1';
+  if(review){
+   const raw:any=data.original.raw,customer=data.original.originalCustomerFileNumber;
+   requireOk(raw&&String(raw['Servece ID'])===r.fileNumber&&data.original.fileNumber===r.fileNumber&&
+    String(customer??'')===r.customerFileNumber&&String(raw['Costomer ID']??'')===r.customerFileNumber&&
+    norm(raw['Vhicel Branch'])===norm(r.companyName)&&norm(data.original.legacyCompanyName)===norm(r.companyName)&&
+    !r.companyId&&!r.registrationLicense,422,'invalidHistoricalRow');
+  }
+  const matches=companies.filter(co=>labels.length?labels.every(x=>kind==='vehicles'?legacyCompany(x,companies)?.id===co.id:[co.id,co.arabicName,co.englishName,co.tradeLicenseNumber].some(y=>norm(x)===norm(y))):!review&&co.id===selected);
+  requireOk(review||matches.length===1,422,'companyMismatch');
   const co=matches[0];
-  delete r.companyName;r.companyId=co.id;
+  const companyName=co?.arabicName||co?.englishName||String(r.companyName||"");
+  delete r.companyName;if(co)r.companyId=co.id;
   const files=[],seen=new Set<string>();
   for(const a of data.attachments){
    requireOk(a.reference===(kind==='vehicles'?r.fileNumber:r.sourceKey)&&pos+a.bytes<=source.size&&
@@ -75,7 +84,7 @@ export async function sectionPage(source:Reader,start:number,kind:string,limit:n
     detectedFormat:detected||meta.detectedFormat||String(meta.mime||meta.mimeType||'').split('/')[1],field:typeof a.metadata.field==="string"?a.metadata.field.slice(0,180):undefined,metadata:a.metadata});
    attachments++;if(!a.bytes)empty++;
   }
-  rows.push({record:r,companyName:co.arabicName||co.englishName,archive:{offset,end:pos,files,original:data.original}});
+  rows.push({record:r,companyName,archive:{offset,end:pos,files,original:data.original}});
  }
  requireOk(rows.length>0,422,'emptyBatch');
  return {rows,end:pos,attachments,empty,packed};

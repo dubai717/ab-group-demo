@@ -11,7 +11,7 @@ const companyNames:Record<string,string[]>={
  '537194':[],
  '579355':[]
 };
-for(const prefix of ['77','Seventy Seven','Saba Wasabein','Saba Wasabin','سبعة وسبعين','سبعه وسبعين','سبهة وسبعين']){
+for(const prefix of ['77','Seventy Seven','Saba Wasabein','Saba Wasabeein','Saba Wasabin','سبعة وسبعين','سبعه وسبعين','سبهة وسبعين']){
  for(const suffix of ['General Land Transport','Gen Land Transport','Land Transport','General Transport','Transport','للنقل البري العام','للنقل البري','نقل بري عام','للنقل العام'])companyNames['537194'].push(prefix+suffix);
  for(const suffix of ['Bus','Buses','Bus Rental','Buses Rental','Bus Rentals','Rent a Bus','لتأجير الحافلات','تأجير الحافلات','للحافلات','للباصات','باصات'])companyNames['579355'].push(prefix+suffix);
 }

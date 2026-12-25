@@ -33,7 +33,7 @@ test('scoped cross-chunk retained attachment never exposes locators, empty or un
 import {legacyCompany,applyVisa} from '../src/legacy-company.js';
 const group=['537194','579355','580217'].map((tradeLicenseNumber,i)=>({id:'legal-'+i,tradeLicenseNumber}));
 test('registration and Visa Branch resolve independently to one licence only',()=>{
- for(const [name,i] of [['٧٧ للنقل البري العام',0],['SABA WASABEIN GEN. LAND TRANSPORT',0],['77 Bus Rental',1],['سبعة وسبعين لتأجير الحافلات',1],['دار بار',2],['Darbar Transport',2],['579355',1]] as const)
+ for(const [name,i] of [['SABA WASABEEIN BUS RENTAL',1],['SABA WASABEEIN LAND TRANSPORT',0],['٧٧ للنقل البري العام',0],['SABA WASABEIN GEN. LAND TRANSPORT',0],['77 Bus Rental',1],['سبعة وسبعين لتأجير الحافلات',1],['دار بار',2],['Darbar Transport',2],['579355',1]] as const)
   assert.equal(legacyCompany(name,group),group[i]);
  for(const name of ['77','دار','77 Other','77 Bus Transport',null,''])assert.equal(legacyCompany(name,group),null);
  assert.equal(legacyCompany('77 Bus Rental',[...group,{id:'other',englishName:'77 Bus Rental'}]),null);

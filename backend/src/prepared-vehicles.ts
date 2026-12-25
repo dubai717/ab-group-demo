@@ -39,26 +39,40 @@ export function registerPreparedVehicles(app:any,route:any,store:LegacySourceInt
   const state=(await c.query('select state_cipher,company_id,next_byte,imported_rows from ab.initial_sources where id=$1 and current_source for update',[id])).rows[0];
   requireOk(state&&(!state.company_id||state.company_id===co),409,'companyMismatch');
   const scan=await wholeImport(c,cipher,id,d,state,source.size);
-  const start=scan.start,seen=new Set<string>(),batch=[];
+  const start=scan.start,seen=new Set<string>(),conflicts:string[]=[],batch:any[]=[];
   const page=await sectionPage(source,start,p.kind,25,m.state.companies,co);
   const pos=page.end-start;
   for(const {record,archive,companyName} of page.rows){
+   const access=archive&&record.accessReview==='v1';
+   if(access){
+    const number=vehicleLine.shape.fileNumber.parse(record.fileNumber);
+    const missing=['companyId','customerFileNumber','vehicleType','financeType','status'].filter(key=>!record[key]);
+    if(record.identityConflict)missing.push('identity');
+    if(missing.length){
+     requireOk(!d.confirmed,409,'reviewLatestBatch');
+     requireOk(!seen.has('n:'+number),409,'duplicate');seen.add('n:'+number);
+     conflicts.push(number);
+     batch.push({row:{...record,missing},archive,companyName,ownershipHistory:ownerEvents(archive.original,number)});
+     continue;
+    }
+   }
    const row=vehicleLine.parse(record);
    if(!page.packed)requireOk(row.companyId===d.companyId,422,'companyMismatch');
    const co=row.companyId;
    authorize(m,co);
-   const prepared=await adapter.prepare(c,m,co,row);
+   const prepared=await adapter.prepare(c,m,co,row,!!access);
    const keys=['n:'+row.fileNumber];
-   if(row.vin)keys.push('v:'+row.vin.replace(/[^a-z0-9]/gi,'').toUpperCase());
-   if(row.plate)keys.push('p:'+(row.plateCode||'')+':'+row.plate.normalize('NFKC').trim().toLowerCase());
+   const past=access&&row.status==='Terminated';
+   if(!past&&row.vin)keys.push('v:'+row.vin.replace(/[^a-z0-9]/gi,'').toUpperCase());
+   if(!past&&row.plate)keys.push('p:'+(row.plateCode||'')+':'+row.plate.normalize('NFKC').trim().toLowerCase());
    for(const key of keys){requireOk(!seen.has(key),409,'duplicate');seen.add(key);}
-   requireOk(!(await adapter.find(c,m,co,row,prepared)),409,'duplicate');
+   requireOk(!(await adapter.find(c,m,co,row,prepared,access?id:undefined)),409,'duplicate');
    if(archive)prepared.legacyData={...prepared.legacyData,sourceArchive:id,sourceOffset:String(archive.offset),sourceEnd:String(archive.end),attachmentCount:String(archive.files.length)};
    batch.push({row,prepared,archive,companyName,ownershipHistory:archive?ownerEvents(archive.original,row.fileNumber):[]});
   }
   requireOk(batch.length>0,422,'emptyBatch');
   const last=start+pos===source.size,token=cipher.digest(JSON.stringify([p,id,d.manifestDigest,start,co,batch]));
-  const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,ownershipHistory:x.ownershipHistory,attachments:x.archive.files.length}:x.row),[...seen],[],page.attachments,page.empty);
+  const result=await scan.page(start+pos,token,batch.map(x=>x.archive?{...x.row,companyName:x.companyName,ownershipHistory:x.ownershipHistory,attachments:x.archive.files.length}:x.row),[...seen],conflicts,page.attachments,page.empty);
   if(!d.confirmed)return result;
   for(const {row,prepared,archive,ownershipHistory} of batch){
    const co=row.companyId;
