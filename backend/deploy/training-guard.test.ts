@@ -8,7 +8,11 @@ test('only the catalogue insert receives transaction-local scope',async()=>{
   const calls:string[]=[];
   const db:any={query:async(sql:string,args?:unknown[])=>{
     if(sql.startsWith('select id')){
-      assert.deepEqual(args,[trainingTenant]);
+      assert.equal(args?.[0],trainingTenant);
+      assert.match(String(args?.[1]),/^[a-f0-9]{64}$/);
+      assert.doesNotMatch(sql,/username/);
+      assert.match(sql,/role_id='owner' and status='Active'/);
+      assert.match(sql,/tenant_id::text.*id::text/);
       return {rowCount:1,rows:[{id:'synthetic-owner'}]};
     }
     if(sql.startsWith('select ab.tenant'))return {rows:[{ok:true}]};

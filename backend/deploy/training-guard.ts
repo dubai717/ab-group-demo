@@ -1,3 +1,4 @@
+import {activeOwnerWhere,ownerParams} from '../src/owner-identity.js';
 import type {PoolClient} from 'pg';
 import {retain,trainingTenant} from '../src/training-cycle.js';
 
@@ -15,8 +16,7 @@ export async function insertRetained(c:PoolClient,table:string,columns:string,bo
     if(table==='finance_items'){
       // The original immutable company scopes must pass the real catalogue trigger.
       // The owner is the one already copied from the approved five-user snapshot.
-      const owner=await c.query(`select id from ab.users where tenant_id=$1 and role_id='owner'
-        and status='Active' and username='trial_4db27b82b8bf'`,[trainingTenant]);
+      const owner=await c.query("select id from ab.users where "+activeOwnerWhere,ownerParams());
       if(owner.rowCount!==1){
         console.error('TRAINING_STOP stage=catalogue reason=active_owner_missing_or_ambiguous');
         throw Error();
